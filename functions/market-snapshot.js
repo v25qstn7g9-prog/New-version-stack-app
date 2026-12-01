@@ -12,11 +12,12 @@
  *                           - 08:00 準備（行事曆＋前 5 日＋權重）1 次；08:00 沒跑到時由第一個盤中排程補 1 次
  *                           - 08:30–08:59 盤前：MIS 每分鐘打，但每 5 分鐘一格最多寫 1 次（≤6 次），
  *                             前 5 日或權重不齊時的補抓也併在這幾次裡，不會單獨為它們寫
- *                           - 盤中 0 次：補建只寫進 intraday 那一次 put
+ *                           - 盤中 0 次：補建只寫進 intraday 那一次 put；唯一例外是盤前行事曆失敗、
+ *                             盤中才查到休市，補記休市 1 次（recordMarketClosed）
  *                           - 收盤後（14:00、15:00–19:30 每 30 分）：盤中補建落地；MI_5MINS、MI_INDEX、期交所日報
  *                             各自重試到定案。最多 3 次（closeWrites 計數）：有新資料才寫、最後一次留給全部定案
  *                             或 19:30 收尾；失敗原因變了不單獨寫
- *                           一天最多 1＋6＋3 次；休市平日 1 次。
+ *                           一天最多 1＋6＋3 次；休市平日 1 次（盤前沒查到時改由盤中或收盤後補記，仍是 1 次）。
  *
  * 資料只供個人使用，不轉散布。
  */
@@ -188,12 +189,13 @@ function pickTurnover(daily, day, market, block) {
 const prev5Days = (doc) => doc?.prev5?.twse?.comparisonDays ?? -1;
 
 /**
- * 影響下一次排程決策的前 5 日狀態：哪幾天、到哪一分鐘、哪幾天確認沒資料、最近的失敗原因。
+ * 影響下一次排程決策的前 5 日狀態：哪幾天、到哪一分鐘、哪幾天確認沒資料、哪幾天當非交易日跳過、最近的失敗原因。
  * 這些有變才寫；fetchedAt 不算，免得每次重試都寫一樣的內容。
  */
 const prev5Key = (b) => JSON.stringify([
   (b?.days || []).map((d) => [d.day, d.minutes?.[d.minutes.length - 1]?.[0] ?? null]),
   b?.missingDays || [],
+  b?.noDataDays || [],
   b?.error || null,
 ]);
 
@@ -352,7 +354,8 @@ async function knownDaysFromKv(env, candidates) {
  *      其餘（行事曆說開市或不明）先佔位。這一階段只讀 KV 與行事曆，不打 MI_5MINS。
  *   2. 依序補抓佔位的日子，每次最多 MI5_FETCHES_PER_RUN 份；遇到錯誤只停掉後面的外部請求，
  *      第 1 階段已定案的日子照用，沒補到的留缺口、標 partial，下次排程再補。
- * 行事曆不明且 MI_5MINS 沒資料的日子不算交易日，範圍再往前多走一天。
+ * 行事曆不明且 MI_5MINS 沒資料的日子不算交易日，範圍再往前多走一天；這些日子記在 noDataDays，
+ * 下一次排程直接跳過，不然每次都把額度花在同樣幾天上，永遠走不到更早的交易日。
  */
 async function collectPrev5(env, today, existing, now, deps) {
   const fetchImpl = deps.fetchImpl || fetch;
@@ -368,6 +371,8 @@ async function collectPrev5(env, today, existing, now, deps) {
   for (const d of existing?.days || []) if (completeMinutes(d?.minutes)) known.set(d.day, d.minutes);
   // 同一天稍早已確認沒資料的不再重打，免得每次都吃掉抓取額度。
   const knownMissing = new Set(existing?.missingDays || []);
+  const knownNoData = new Set(existing?.noDataDays || []);
+  const noDataDays = [];
 
   // slot：{ day, minutes } 已有資料／{ day, missing } 確認開市但沒資料／{ day, open, latest } 待補抓。
   // latest：比它新的平日全是行事曆確認的休市日、它自己確認開市 → 確定是最近交易日，才可用 OpenAPI 備援。
@@ -383,7 +388,10 @@ async function collectPrev5(env, today, existing, now, deps) {
         const cal = await closedStatus(day).catch(() => ({ closed: null }));
         if (cal?.closed === true) continue;
         const open = cal?.closed === false;
-        slots.push({ day, open, latest: onlyClosedSoFar && open });
+        // 稍早已確認沒資料：行事曆仍不明就照舊跳過；行事曆後來確認開市，改當開市沒資料的缺口，不再重打。
+        if (knownNoData.has(day) && !open) { noDataDays.push(day); onlyClosedSoFar = false; continue; }
+        if (knownNoData.has(day)) slots.push({ day, missing: true });
+        else slots.push({ day, open, latest: onlyClosedSoFar && open });
       }
       onlyClosedSoFar = false;
     }
@@ -406,7 +414,7 @@ async function collectPrev5(env, today, existing, now, deps) {
     if (got.noData) {
       // 行事曆確認開市卻沒資料：留缺口，不往前拿第六天補。行事曆不明：當作非交易日，範圍往前補一天。
       if (slot.open) slot.missing = true;
-      else { slots.splice(i--, 1); await fillSlots(); }
+      else { noDataDays.push(slot.day); slots.splice(i--, 1); await fillSlots(); }
       continue;
     }
     if (got.error) { error = `${slot.day} ${got.error}`; continue; }
@@ -423,6 +431,7 @@ async function collectPrev5(env, today, existing, now, deps) {
     comparisonDays: days.length,
     days,
     ...(missingDays.length ? { missingDays } : {}),
+    ...(noDataDays.length ? { noDataDays: noDataDays.sort().reverse() } : {}),
     ...(error ? { error } : {}),
   };
   return { block, fetches };
@@ -538,6 +547,31 @@ export async function ensureMarketDaily(env, deps = {}) {
     ? { calendar: doc.calendar || null, prev5: doc.prev5 || null, ...(doc.weights ? { weights: doc.weights } : {}) }
     : null;
   return { ok: true, ...info, prep };
+}
+
+/**
+ * 盤中排程查到今天休市時呼叫（它在那之後就直接返回，不會走到 ensureMarketDaily）：
+ * 盤前行事曆失敗時 market-daily 還是 unknown，這裡把確認的休市補進去，讀取端才不會整個盤中都回 unknown。
+ * 已記成休市就只多一次 KV 讀取；讀取失敗時不寫，免得每分鐘重寫。一天最多寫一次。
+ * status 是呼叫端已查到的 marketClosedStatus 結果，不再重查。
+ */
+export async function recordMarketClosed(env, status, deps = {}) {
+  const now = deps.now ? deps.now() : new Date();
+  if (!env?.health_kv) return { ok: false, reason: "no_kv" };
+  if (status?.closed !== true) return { ok: true, skipped: "not_closed" };
+  const day = taipeiParts(now).day;
+  let doc;
+  try {
+    const raw = await env.health_kv.get(DAILY_PREFIX + day);
+    doc = raw ? JSON.parse(raw) : null;
+  } catch {
+    return { ok: false, reason: "kv_read_failed" };
+  }
+  if (doc?.day !== day) doc = { v: 1, day };
+  if (doc.calendar?.closed === true) return { ok: true, skipped: "already_recorded", wrote: false };
+  doc.calendar = { closed: true, reason: status.reason || null, source: status.source || null, checkedAt: now.toISOString() };
+  await writeDaily(env, doc);
+  return { ok: true, wrote: true };
 }
 
 function mergePreOpenMarket(prev, parsed, fetchedAt) {
