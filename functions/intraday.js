@@ -20,7 +20,7 @@
 import { onRequestGet as quoteGet } from "./quote.js";
 import { marketClosed } from "./market-calendar.js";
 import { setPriceQualityCard } from "./health-check.js";
-import { fetchMarketMinute, failedMinute, mergeMarket } from "./market-snapshot.js";
+import { fetchMarketMinute, failedMinute, mergeMarket, ensureMarketDaily } from "./market-snapshot.js";
 
 // 每分鐘一次的盤中 cron（UTC 01:00–05:59 = 台北 09:00–13:59；程式內再收斂到 13:45）。
 // 星期欄一定要用 MON-FRI：Cloudflare 的數字星期 1 = 週日，寫 1-5 會變成週日到週四、週五不跑。
@@ -282,9 +282,12 @@ export async function recordIntradayMinute(env, deps = {}) {
   const fetchQuotes = deps.fetchQuotes || ((syms) => defaultFetchQuotes(env, syms));
   const sleep = deps.sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
   const start = taipei(now);
-  // 大盤 MIS 批次一分鐘只打一次，結果併進下面同一次 put（不增加 KV 寫入次數）。
+  // 大盤 MIS 批次一分鐘只打一次；行事曆／前 5 日／權重的盤中補建也不另寫 market-daily。
+  // 兩者都併進下面同一次 put（盤中所有 key 加總每分鐘一次寫入）。
   const marketTask = (deps.fetchMarket || ((day) => fetchMarketMinute(env, day)))(start.day)
     .catch((e) => failedMinute(String(e?.message || e)));
+  const prepTask = (deps.prepareMarket || (() => ensureMarketDaily(env, { now: () => now })))()
+    .then((r) => r?.prep || null, () => null);
 
   // 一次取價就寫。Cron 若在函式裡睡 45 秒，免費方案常在 put 之前被掐掉。
   const samples = Object.fromEntries(symbols.map((s) => [s, []]));
@@ -314,37 +317,42 @@ export async function recordIntradayMinute(env, deps = {}) {
     if (bar) bars[sym] = bar;
   }
   const key = KV_PREFIX + start.day;
+  // KV 暫時讀不到時這一分鐘不寫：拿空白文件寫回去會清掉今天的分 K、品質狀態與大盤快照。
   const readDoc = async () => {
+    let text;
+    try {
+      text = await env.health_kv.get(key);
+    } catch {
+      return null;
+    }
     let d = null;
     try {
-      const text = await env.health_kv.get(key);
       d = text ? JSON.parse(text) : null;
     } catch {
       d = null;
     }
     return !d || d.day !== start.day || typeof d.bars !== "object" ? { v: 1, day: start.day, bars: {} } : d;
   };
+  const KV_READ_FAILED = { ok: false, error: "kv_read_failed" };
+  const [market, prep] = await Promise.all([marketTask, prepTask]);
   if (!Object.keys(bars).length) {
     // 這一分鐘完全沒有可用報價：盤中仍要記品質（連續失敗也要警示）；
-    // 開盤前幾分鐘與收盤集合競價時個股常沒有成交價，但大盤 MIS 有新值要存，
-    // 已有大盤快取時失敗也要存，讀取端才看得到 stale 與原因。仍是這一分鐘唯一一次寫入。
-    const market = await marketTask;
-    // 寫入條件維持 PR-1（大盤有新值、或已有大盤快取）；類股、權值股、期貨只搭這次寫入，不單獨觸發。
-    const marketFresh = ["twse", "tpex"].some((k) => market?.[k] && !market[k].error);
+    // 開盤前幾分鐘與收盤集合競價時個股常沒有成交價，但大盤 MIS（含類股、權值股、期貨）的新值或失敗原因都要存——
+    // 當天還沒有快取時，讀取端退回前一交易日也要看得到這次的 error。仍是這一分鐘唯一一次寫入。
     const marketError = market?.twse?.error || market?.tpex?.error || null;
     const doc = await readDoc();
-    if (checkQuality || marketFresh || doc.market) {
-      await applyQuality(doc);
-      doc.market = mergeMarket(doc.market, market, now);
-      await env.health_kv.put(key, JSON.stringify(doc), { expirationTtl: TTL_SECONDS });
-    }
+    if (!doc) return KV_READ_FAILED;
+    await applyQuality(doc);
+    doc.market = mergeMarket(doc.market, market, now, prep);
+    await env.health_kv.put(key, JSON.stringify(doc), { expirationTtl: TTL_SECONDS });
     return { ok: true, skipped: "no_fresh_quotes", ...(marketError ? { marketError } : {}) };
   }
 
   const doc = await readDoc();
+  if (!doc) return KV_READ_FAILED;
   for (const [sym, bar] of Object.entries(bars)) doc.bars[sym] = mergeBar(doc.bars[sym], bar);
   await applyQuality(doc);
-  doc.market = mergeMarket(doc.market, await marketTask, now);
+  doc.market = mergeMarket(doc.market, market, now, prep);
 
   await env.health_kv.put(key, JSON.stringify(doc), { expirationTtl: TTL_SECONDS });
   return { ok: true, recorded: Object.keys(bars), minute: start.label };

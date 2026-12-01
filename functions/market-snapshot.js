@@ -3,19 +3,21 @@
  *
  * KV（health_kv）：
  *   intraday:<day>.market   盤中每分鐘那一次寫入裡順便帶（不增加寫入次數）：
- *                           { v, twse, tpex, sectors, weights, futures, breadth }
- *                           twse／tpex 含指數欄位與 turnover [[HH:MM, 張, 筆], ...]
- *                           breadth 是漲跌家數：每批最近一次的家數＋每 5 分鐘一輪的加總
+ *                           { v, twse, tpex, sectors, weights, futures, breadth, prep? }
+ *                           twse／tpex 含指數欄位與 turnover [[HH:MM, 張, 筆], ...]；
+ *                           breadth 是漲跌家數：每批最近一次的家數＋每 5 分鐘一輪的加總；
+ *                           prep = 盤中補建的 { calendar, prev5, weights, breadthCodes }，讀取時與 market-daily 合併
  *   market-daily:<day>      { v, day, calendar, prev5:{ twse, tpex }, weights, breadthCodes:{ twse, tpex }, preOpen:{ twse, tpex, slot },
  *                             final:{ twse, sectors, futures, breadth:{ twse, tpex } } }
  *                           寫入次數（一天）：
  *                           - 08:00 準備（行事曆＋前 5 日＋權重＋漲跌家數代號清單）1 次；08:00 沒跑到時由第一個盤中排程補 1 次
  *                           - 08:30–08:59 盤前：MIS 每分鐘打，但每 5 分鐘一格最多寫 1 次（≤6 次），
  *                             前 5 日、權重或代號清單不齊時的補抓也併在這幾次裡，不會單獨為它們寫
- *                           - 盤中只有在行事曆仍未知或前 5 日仍不齊時，每 10 分鐘補一次，有進展才寫
- *                           - 收盤後 MI_5MINS、MI_INDEX、期交所日報、上市／上櫃漲跌家數各自重試；某次有新來源成功就寫，
- *                             已寫進 final 的來源不再抓，所以每個來源最多帶出 1 次寫入（≤5 次），同一次成功的合併寫
- *                           正常一天 8–9 次（1＋6＋1～2）；休市平日 1 次。
+ *                           - 盤中 0 次：補建只寫進 intraday 那一次 put
+ *                           - 收盤後（14:00、15:00–19:30 每 30 分）：盤中補建落地；MI_5MINS、MI_INDEX、期交所日報、
+ *                             上市／上櫃漲跌家數各自重試到定案。最多 3 次（closeWrites 計數）：有新資料才寫、
+ *                             最後一次留給全部定案或 19:30 收尾；失敗原因變了不單獨寫
+ *                           一天最多 1＋6＋3 次；休市平日 1 次。
  *
  * 資料只供個人使用，不轉散布。
  */
@@ -23,10 +25,10 @@ import { marketClosedStatus } from "./market-calendar.js";
 import { fetchReport as fetchTaifexReport, regularCloseOf } from "./taifex-tx.js";
 import {
   taipeiParts, labelToMinute, minuteToLabel, marketState, freshness, isLiveSession, parseMisIndices, parsePreOpenMis,
-  mergeMarketMinute, parseMi5Rwd, parseMi5OpenApi, minuteLookup, turnoverComparison, MIS_CHANNELS,
+  mergeMarketMinute, parseMi5Rwd, parseMi5OpenApi, minuteLookup, turnoverComparison, mi5Missing, priceChange, MIS_CHANNELS,
   SECTOR_CODES, parseMisSectors, mergeSectors, parseMiIndexSectors,
   computeWeights, parseMisStocks, mergeWeights, WEIGHT_TOP,
-  parseMisFutures, mergeFutures, basisOf, settlementDateOf, contractCodeOf,
+  parseMisFutures, mergeFutures, basisOf, settlementDateOf, contractCodeOf, futuresSession, futuresCloseLabel,
   breadthCodesFrom, breadthBatches, breadthSlot, countBreadth, mergeBreadth, parseTwseBreadthClose, parseTpexBreadthClose,
   BREADTH_MARKETS, BREADTH_BLOCKED,
 } from "./market-data.js";
@@ -84,10 +86,8 @@ const WEIGHTS_NOTE = "估算，不是證交所公布的數字：貢獻點數 ≈
 const FINAL_PENDING = {
   sectors: "收盤後的證交所 MI_INDEX 還沒取得，數字是盤中最後一筆。",
   futures: "收盤後的期交所日報還沒取得，數字是盤中最後一筆。",
-  breadth: {
-    twse: "收盤後的證交所 MI_INDEX 漲跌家數還沒取得，數字是盤中最後一輪 MIS 統計。",
-    tpex: "收盤後的櫃買中心漲跌家數還沒取得，數字是盤中最後一輪 MIS 統計。",
-  },
+  breadthTwse: "收盤後的證交所 MI_INDEX 漲跌家數還沒取得，數字是盤中最後一輪 MIS 統計。",
+  breadthTpex: "收盤後的櫃買中心漲跌家數還沒取得，數字是盤中最後一輪 MIS 統計。",
 };
 const TPEX_PREV5 = {
   source: null,
@@ -124,15 +124,113 @@ async function fetchJson(url, opts) {
 }
 
 async function readJson(env, key) {
+  return (await kvRead(env, key)).value;
+}
+
+/** KV 讀取失敗（暫時性）回 { value: null, error }；不存在或內容壞掉回 { value: null }。 */
+async function kvRead(env, key) {
+  let raw;
   try {
-    const raw = await env.health_kv.get(key);
-    return raw ? JSON.parse(raw) : null;
+    raw = await env.health_kv.get(key);
   } catch {
-    return null;
+    return { value: null, error: "kv_read_failed" };
+  }
+  try {
+    return { value: raw ? JSON.parse(raw) : null };
+  } catch {
+    return { value: null };
   }
 }
 
 const writeDaily = (env, doc) => env.health_kv.put(DAILY_PREFIX + doc.day, JSON.stringify(doc), { expirationTtl: DAILY_TTL_SECONDS });
+
+// 收盤補的 final 可能只有失敗原因、沒有分鐘列；有分鐘列才算「有這一天的資料」。
+const usableFinal = (daily, market) => (daily?.final?.[market]?.minutes?.length ? daily.final[market] : null);
+const finalMissing = (final) => mi5Missing(final?.minutes);
+const completeMinutes = (minutes) => Boolean(minutes?.length) && !mi5Missing(minutes).length;
+
+/**
+ * 分鐘列最後一列的來源時間（ms）。分鐘標籤是「累計到 HH:MM:00」，13:29:55 也標 13:30，
+ * 所以比新舊一律看第 5 欄的秒數；舊格式沒有秒數時只知道落在 (HH:MM-1:00, HH:MM:00]，取最早的 5 秒格，寧可當舊。
+ */
+function minutesSourceMs(day, minutes) {
+  const last = minutes?.[minutes.length - 1];
+  if (!last) return -Infinity;
+  const time = typeof last[4] === "string" ? last[4] : `${minuteToLabel(labelToMinute(last[0]) - 1)}:05`;
+  return Date.parse(`${day}T${time}+08:00`);
+}
+
+/**
+ * 兩份資料該留哪一份，所有比較點都走這裡，順序固定：
+ * 1. 候選的來源時間早於現有的 → "regressed"，不管它缺項少多少；
+ * 2. 再比缺項數：候選缺得多 → "less_complete"；
+ * 3. 缺得少、或一樣多但較新 → "take"；時間與缺項都一樣 → "same"（由呼叫端決定要不要換）。
+ * 參數是 { at: 來源時間 ms, missing: 缺項數 }；現有的沒有來源時間時視為最舊。
+ */
+function judgeCandidate(kept, candidate) {
+  if (!kept) return "take";
+  const keptAt = Number.isFinite(kept.at) ? kept.at : -Infinity;
+  if (!(candidate.at >= keptAt)) return "regressed";
+  if (candidate.missing > kept.missing) return "less_complete";
+  return candidate.missing < kept.missing || candidate.at > keptAt ? "take" : "same";
+}
+
+// 收盤報表和 MIS 比的時候，金額不算缺項：MIS 本來就沒有金額，算進去會讓舊報表永遠贏過較新的 MIS。
+const turnoverMissing = (minutes) => mi5Missing(minutes).filter((k) => k !== "cumValueMillion").length;
+
+/**
+ * 當日累計量用哪一份：以 MI_5MINS 為現有值、MIS 為候選，照 judgeCandidate 決定。
+ * 完整報表有收盤列，MIS 沒有，所以只要 MIS 不是缺項更少就用報表；同一時刻也用報表（有官方筆數）。
+ * 回傳 { final, complete }，final 為 null 表示用 MIS。
+ */
+function pickTurnover(daily, day, market, block) {
+  const final = daily?.day === day ? usableFinal(daily, market) : null;
+  if (!final) return { final: null, complete: false };
+  const complete = !finalMissing(final).length;
+  if (!block?.turnover?.length) return { final, complete };
+  const verdict = judgeCandidate(
+    { at: minutesSourceMs(day, final.minutes), missing: turnoverMissing(final.minutes) },
+    { at: Date.parse(block.asOf || ""), missing: turnoverMissing(block.turnover) },
+  );
+  return verdict === "take" ? { final: null, complete: false } : { final, complete };
+}
+
+const prev5Days = (doc) => doc?.prev5?.twse?.comparisonDays ?? -1;
+
+/**
+ * 影響下一次排程決策的前 5 日狀態：哪幾天、到哪一分鐘、哪幾天確認沒資料、最近的失敗原因。
+ * 這些有變才寫；fetchedAt 不算，免得每次重試都寫一樣的內容。
+ */
+const prev5Key = (b) => JSON.stringify([
+  (b?.days || []).map((d) => [d.day, d.minutes?.[d.minutes.length - 1]?.[0] ?? null]),
+  b?.missingDays || [],
+  b?.error || null,
+]);
+
+/**
+ * market-daily 與盤中補建（intraday:<day>.market.prep）合併：行事曆取有定論的；
+ * 前 5 日照 judgeCandidate：較舊的補建不採用，較新但天數較少的也不能蓋掉較完整的舊結果；
+ * 權重與漲跌家數代號清單 market-daily 沒有才用盤中補的（代號清單逐市場）。
+ */
+function withPrep(daily, prep, day) {
+  const base = daily?.day === day ? daily : { v: 1, day };
+  if (!prep) return base;
+  const out = { ...base };
+  if (prep.calendar && base.calendar?.closed == null && (prep.calendar.closed != null || !base.calendar)) out.calendar = prep.calendar;
+  const side = (doc) => ({ at: Date.parse(doc.prev5.twse?.fetchedAt || ""), missing: PREV_DAYS - Math.max(prev5Days(doc), 0) });
+  if (prep.prev5 && judgeCandidate(base.prev5 ? side(base) : null, side(prep)) === "take") out.prev5 = prep.prev5;
+  if (prep.weights?.pool?.length && !base.weights?.pool?.length) out.weights = prep.weights;
+  if (prep.breadthCodes) out.breadthCodes = mergeCodeLists(base.breadthCodes, prep.breadthCodes);
+  return out;
+}
+
+/** 漲跌家數代號清單逐市場合併：market-daily 有的市場用它的，沒有才用盤中補的。 */
+function mergeCodeLists(daily, prep) {
+  if (!prep) return daily || null;
+  const out = { ...(daily || {}) };
+  for (const m of Object.keys(BREADTH_MARKETS)) if (!out[m]?.codes?.length && prep[m]?.codes?.length) out[m] = prep[m];
+  return out;
+}
 
 function shiftDay(day, delta) {
   return new Date(Date.parse(`${day}T00:00:00Z`) + delta * 86400000).toISOString().slice(0, 10);
@@ -148,13 +246,29 @@ function isWeekend(day) {
 export const failedMinute = (error) => ({ twse: { error }, tpex: { error }, sectors: { error }, weights: { error }, futures: { error } });
 
 /**
- * 每分鐘一次：getStockInfo 一個批次（45 個 channel）＋ futures_side.txt，兩者並行；之後再循序送漲跌家數的批次。
- * 權值股名單取自當天 market-daily 的 weights（08:00 算好），沒有就只抓指數。
+ * 這一分鐘要用的名單：權值股取當天 market-daily 的 weights（08:00 算好），沒有就看盤中補建的 prep.weights；
+ * 漲跌家數代號清單也一樣，逐市場先看 market-daily、再看 prep。
+ * 讀不到 KV（暫時失敗）和「還沒算好」要分開：前者帶 basisError，合併時保留上一次的估算。
  */
+async function minuteBasis(env, today) {
+  if (!env?.health_kv) return { basis: null, breadthCodes: null };
+  const daily = await kvRead(env, DAILY_PREFIX + today);
+  const doc = daily.value?.day === today ? daily.value : null;
+  const fromDaily = doc?.weights?.pool?.length ? doc.weights : null;
+  const codesReady = (codes) => Object.keys(BREADTH_MARKETS).every((m) => codes?.[m]?.codes?.length);
+  if (fromDaily && codesReady(doc.breadthCodes)) return { basis: fromDaily, breadthCodes: doc.breadthCodes };
+  const intraday = await kvRead(env, INTRADAY_PREFIX + today);
+  const prep = intraday.value?.market?.prep;
+  const breadthCodes = mergeCodeLists(doc?.breadthCodes, prep?.breadthCodes);
+  const basis = fromDaily || (prep?.weights?.pool?.length ? prep.weights : null);
+  if (basis) return { basis, breadthCodes };
+  return daily.error || intraday.error ? { basis: null, basisError: daily.error || intraday.error, breadthCodes } : { basis: null, breadthCodes };
+}
+
+/** 每分鐘一次：getStockInfo 一個批次（45 個 channel）＋ futures_side.txt，兩者並行；之後再循序送漲跌家數的批次。 */
 export async function fetchMarketMinute(env, today, { fetchImpl = fetch, now = () => new Date(), sleep = defaultSleep } = {}) {
   const startedAt = now().getTime();
-  const daily = env?.health_kv ? await readJson(env, DAILY_PREFIX + today) : null;
-  const basis = daily?.day === today && daily.weights?.pool?.length ? daily.weights : null;
+  const { basis, basisError, breadthCodes } = await minuteBasis(env, today);
   const codes = basis ? basis.pool.slice(0, WEIGHT_TOP).map((p) => p.code) : [];
   const headers = { referer: MIS_REFERER };
   const [batch, futures] = await Promise.allSettled([
@@ -165,11 +279,10 @@ export async function fetchMarketMinute(env, today, { fetchImpl = fetch, now = (
     ? {
       ...parseMisIndices(batch.value.json, today),
       sectors: parseMisSectors(batch.value.json, today),
-      weights: { basis, stocks: parseMisStocks(batch.value.json, today, codes) },
+      weights: { basis, ...(basisError ? { basisError } : {}), stocks: parseMisStocks(batch.value.json, today, codes) },
     }
     : failedMinute(errText(batch.reason));
   out.futures = futures.status === "fulfilled" ? parseMisFutures(futures.value.json, today) : { error: errText(futures.reason) };
-  const breadthCodes = daily?.day === today ? daily.breadthCodes : null;
   out.breadth = await fetchBreadthMinute(breadthCodes, today, batch.status === "fulfilled" ? null : errText(batch.reason), { fetchImpl, now, sleep, startedAt });
   return out;
 }
@@ -185,9 +298,13 @@ export async function fetchPreOpenMis(today, { fetchImpl = fetch } = {}) {
   }
 }
 
-/** 權值股與基差都用「這一分鐘併好的大盤」：status 不是 ok 時它們不拿舊指數重算。 */
-export function mergeMarket(prev, parsed, now) {
+/**
+ * 權值股與基差都用「這一分鐘併好的大盤」：大盤沒有新值時它們不拿舊指數重算。
+ * prep 是這一分鐘的盤中補建結果；沒有就沿用上一次的，收盤後由 fillMarketClose 落地。
+ */
+export function mergeMarket(prev, parsed, now, prep = null) {
   const twse = mergeMarketMinute(prev?.twse, parsed?.twse, now);
+  const keptPrep = prep || prev?.prep;
   return {
     v: 1,
     twse,
@@ -196,6 +313,7 @@ export function mergeMarket(prev, parsed, now) {
     weights: mergeWeights(prev?.weights, parsed?.weights, twse, now),
     futures: mergeFutures(prev?.futures, parsed?.futures, twse, now),
     breadth: mergeBreadth(prev?.breadth, parsed?.breadth, now),
+    ...(keptPrep ? { prep: keptPrep } : {}),
   };
 }
 
@@ -275,22 +393,42 @@ async function fetchMi5OpenApi(day, now, fetchImpl) {
   }
 }
 
+/**
+ * 前幾日的報表沒到 13:30 或缺累計欄位（例如只發布到 10:20）就不能當完整交易日：
+ * 當成這一天的錯誤處理（停下、記原因、下次排程再補），不進比較天數。
+ */
+function completeOrError(got) {
+  if (!got.minutes) return got;
+  const missing = mi5Missing(got.minutes);
+  return missing.length ? { error: `mi5_incomplete:${missing.join(",")}` } : got;
+}
+
+/**
+ * KV 裡各日 market-daily 已完整的日子（當天收盤補的 final、它的前 5 日）。每份文件只存當時抓到的部分，
+ * 要把範圍內每一份都合併；已經有 PREV_DAYS 個完整交易日比下一份文件的日期新，再舊的就不可能落在前 5 日內，才停。
+ */
 async function knownDaysFromKv(env, candidates) {
   const known = new Map();
   for (const day of candidates) {
+    let newer = 0;
+    for (const d of known.keys()) if (d > day) newer++;
+    if (newer >= PREV_DAYS) break;
     const doc = await readJson(env, DAILY_PREFIX + day);
-    if (!doc) continue;
-    const final = doc.final?.twse;
-    if (final?.minutes?.length) known.set(day, final.minutes);
-    for (const d of doc.prev5?.twse?.days || []) if (d?.minutes?.length && !known.has(d.day)) known.set(d.day, d.minutes);
-    if (doc.prev5?.twse?.days?.length) break;
+    if (doc?.day !== day) continue;
+    const final = usableFinal(doc, "twse");
+    if (final && completeMinutes(final.minutes) && !known.has(day)) known.set(day, final.minutes);
+    for (const d of doc.prev5?.twse?.days || []) if (completeMinutes(d?.minutes) && !known.has(d.day)) known.set(d.day, d.minutes);
   }
   return known;
 }
 
 /**
- * 前 5 個交易日。先用 KV 裡昨天以前的 market-daily（前一天的 prev5 + 前一天收盤補的 final），
- * 缺的才打 MI_5MINS；遇到錯誤就停，不連續硬打。
+ * 前 5 個交易日，分兩階段：
+ *   1. 往回走出「前 5 個交易日」的範圍：KV 裡已完整的日子、稍早確認沒資料的日子直接定案，
+ *      其餘（行事曆說開市或不明）先佔位。這一階段只讀 KV 與行事曆，不打 MI_5MINS。
+ *   2. 依序補抓佔位的日子，每次最多 MI5_FETCHES_PER_RUN 份；遇到錯誤只停掉後面的外部請求，
+ *      第 1 階段已定案的日子照用，沒補到的留缺口、標 partial，下次排程再補。
+ * 行事曆不明且 MI_5MINS 沒資料的日子不算交易日，範圍再往前多走一天。
  */
 async function collectPrev5(env, today, existing, now, deps) {
   const fetchImpl = deps.fetchImpl || fetch;
@@ -303,38 +441,57 @@ async function collectPrev5(env, today, existing, now, deps) {
   }
   const kvFloor = shiftDay(today, -KV_LOOKBACK_DAYS);
   const known = await knownDaysFromKv(env, candidates.filter((d) => d >= kvFloor));
-  for (const d of existing?.days || []) if (d?.minutes?.length) known.set(d.day, d.minutes);
-
-  const days = [];
-  // 行事曆確認開市、MI_5MINS 卻沒有資料的日子：留缺口、降 comparisonDays，不往前拿第六天補。
-  const missingDays = [];
+  for (const d of existing?.days || []) if (completeMinutes(d?.minutes)) known.set(d.day, d.minutes);
   // 同一天稍早已確認沒資料的不再重打，免得每次都吃掉抓取額度。
   const knownMissing = new Set(existing?.missingDays || []);
+
+  // slot：{ day, minutes } 已有資料／{ day, missing } 確認開市但沒資料／{ day, open, latest } 待補抓。
+  // latest：比它新的平日全是行事曆確認的休市日、它自己確認開市 → 確定是最近交易日，才可用 OpenAPI 備援。
+  const slots = [];
+  let next = 0;
+  let onlyClosedSoFar = true;
+  const fillSlots = async () => {
+    while (slots.length < PREV_DAYS && next < candidates.length) {
+      const day = candidates[next++];
+      if (known.has(day)) slots.push({ day, minutes: known.get(day) });
+      else if (knownMissing.has(day)) slots.push({ day, missing: true });
+      else {
+        const cal = await closedStatus(day).catch(() => ({ closed: null }));
+        if (cal?.closed === true) continue;
+        const open = cal?.closed === false;
+        slots.push({ day, open, latest: onlyClosedSoFar && open });
+      }
+      onlyClosedSoFar = false;
+    }
+  };
+  await fillSlots();
+
   let fetches = 0;
   let error = null;
-  let tradingSeen = 0;
-  for (const day of candidates) {
-    if (days.length + missingDays.length >= PREV_DAYS) break;
-    if (known.has(day)) { days.push({ day, minutes: known.get(day) }); tradingSeen++; continue; }
-    if (knownMissing.has(day)) { missingDays.push(day); tradingSeen++; continue; }
-    const cal = await closedStatus(day).catch(() => ({ closed: null }));
-    if (cal?.closed === true) continue;
-    if (fetches >= MI5_FETCHES_PER_RUN) break;
+  for (let i = 0; i < slots.length; i++) {
+    const slot = slots[i];
+    if (slot.minutes || slot.missing) continue;
+    if (error || fetches >= MI5_FETCHES_PER_RUN) continue;
     if (fetches) await sleep(TWSE_GAP_MS);
     fetches++;
-    let got = await fetchMi5(day, fetchImpl);
-    if (got.error && tradingSeen === 0) {
-      const fallback = await fetchMi5OpenApi(day, now, fetchImpl);
+    let got = completeOrError(await fetchMi5(slot.day, fetchImpl));
+    if (got.error && slot.latest) {
+      const fallback = completeOrError(await fetchMi5OpenApi(slot.day, now, fetchImpl));
       if (fallback.minutes) got = { ...fallback, source: "twse-mi5mins-openapi" };
     }
     if (got.noData) {
-      if (cal?.closed === false) { missingDays.push(day); tradingSeen++; }
+      // 行事曆確認開市卻沒資料：留缺口，不往前拿第六天補。行事曆不明：當作非交易日，範圍往前補一天。
+      if (slot.open) slot.missing = true;
+      else { slots.splice(i--, 1); await fillSlots(); }
       continue;
     }
-    if (got.error) { error = `${day} ${got.error}`; break; }
-    days.push({ day, minutes: got.minutes, ...(got.source ? { source: got.source } : {}) });
-    tradingSeen++;
+    if (got.error) { error = `${slot.day} ${got.error}`; continue; }
+    slot.minutes = got.minutes;
+    if (got.source) slot.source = got.source;
   }
+
+  const days = slots.filter((s) => s.minutes).map(({ day, minutes, source }) => ({ day, minutes, ...(source ? { source } : {}) }));
+  const missingDays = slots.filter((s) => s.missing).map((s) => s.day);
   const block = {
     source: MI5_SOURCE,
     fetchedAt: now.toISOString(),
@@ -347,10 +504,17 @@ async function collectPrev5(env, today, existing, now, deps) {
   return { block, fetches };
 }
 
+/**
+ * 要寫回 market-daily 前的讀取。KV 暫時讀不到時回 null，呼叫端這一輪不寫：
+ * 拿空白文件寫回去會把已有的行事曆、前 5 日、權重、盤前試撮與收盤定案一起清掉。
+ */
 async function readDaily(env, day) {
-  const doc = await readJson(env, DAILY_PREFIX + day);
-  return doc?.day === day ? doc : { v: 1, day };
+  const { value, error } = await kvRead(env, DAILY_PREFIX + day);
+  if (error) return null;
+  return value?.day === day ? value : { v: 1, day };
 }
+
+const KV_READ_FAILED = { ok: false, error: "kv_read_failed", wrote: false };
 
 /**
  * openapi 只有最近一個交易日，08:00 應該是前一交易日。basisDay 到今天之間只要有一天行事曆確定開盤，
@@ -405,6 +569,7 @@ async function prepareBreadthCodes(today, now, fetchImpl, closedStatus, dayAllTa
 /**
  * 記今天的行事曆、補齊權重、漲跌家數代號清單與前 5 日同時間；只改 doc，回傳要不要寫。
  * 權重與代號清單補到了不算 changed：它們只搭行事曆／前 5 日／盤前試撮本來就要的那次寫入，不單獨多寫。
+ * 另外回 weightsAdded／codesAdded，盤中補建靠它們把結果放進 prep，搭 intraday 那一次寫入。
  */
 async function prepareDoc(env, doc, p, now, deps) {
   const closedStatus = deps.marketClosedStatus || marketClosedStatus;
@@ -425,18 +590,19 @@ async function prepareDoc(env, doc, p, now, deps) {
   if (needWeights) {
     const w = await prepareWeights(p.day, now, fetchImpl, closedStatus, dayAll);
     info.weights = w.error ? { error: w.error } : { basisDay: w.basisDay, top: w.pool.slice(0, WEIGHT_TOP).map((x) => x.code) };
-    if (!w.error) doc.weights = w;
+    if (!w.error) { doc.weights = w; info.weightsAdded = true; }
   }
   if (needCodes) {
     const codes = await prepareBreadthCodes(p.day, now, fetchImpl, closedStatus, dayAll, doc.breadthCodes);
     info.breadthCodes = codes.summary;
-    if (codes.changed) doc.breadthCodes = codes.value;
+    if (codes.changed) { doc.breadthCodes = codes.value; info.codesAdded = true; }
   }
   const prevTwse = doc.prev5?.twse;
   if (prevTwse?.comparisonDays >= PREV_DAYS) return { changed: calendarChanged, skipped: "already_prepared", ...info };
   const { block, fetches } = await collectPrev5(env, p.day, prevTwse, now, deps);
   Object.assign(info, { comparisonDays: block.comparisonDays, fetches, error: block.error || null });
-  if (prevTwse && !(block.comparisonDays > (prevTwse.comparisonDays || 0))) return { changed: calendarChanged, ...info };
+  // block 已包含既有的完整天數；天數、缺日、失敗原因任一項變了就要存，下一次排程才不會重抓同一批日子。
+  if (prevTwse && prev5Key(block) === prev5Key(prevTwse)) return { changed: calendarChanged, ...info };
   doc.prev5 = { twse: block, tpex: TPEX_PREV5 };
   return { changed: true, ...info };
 }
@@ -448,39 +614,66 @@ export async function prepareMarketDaily(env, deps = {}) {
   const p = taipeiParts(now);
   if (p.weekday === 0 || p.weekday === 6) return { ok: true, skipped: "weekend" };
   const doc = await readDaily(env, p.day);
-  const { changed, ...info } = await prepareDoc(env, doc, p, now, deps);
+  if (!doc) return KV_READ_FAILED;
+  const { changed, weightsAdded, codesAdded, ...info } = await prepareDoc(env, doc, p, now, deps);
   if (changed) await writeDaily(env, doc);
   return { ok: true, ...info, wrote: changed };
 }
 
 /**
- * 盤中排程每分鐘呼叫：今天的 market-daily 不存在就補準備；行事曆仍未知（null）或前 5 日不齊時
- * 每 10 分鐘再試，否則整個盤中會一直停在 unknown／partial。已準備好只多一次 KV 讀取。
+ * 盤中排程每分鐘呼叫：今天的行事曆仍未知、前 5 日不齊、權重或漲跌家數代號清單沒準備好時補建（還沒有任何行事曆紀錄時每分鐘、
+ * 之後每 10 分鐘），否則整個盤中會一直停在 unknown／partial。不寫 KV：有進展就回 prep，由呼叫端併進
+ * intraday:<day> 那一次寫入；收盤後 fillMarketClose 再落到 market-daily。已準備好只多一次 KV 讀取。
+ * KV 讀取暫時失敗時不補建：看不到已有的結果，補了也只會白打一輪外部來源。
  */
 export async function ensureMarketDaily(env, deps = {}) {
   const now = deps.now ? deps.now() : new Date();
   if (!env?.health_kv) return { ok: false, reason: "no_kv" };
   const p = taipeiParts(now);
-  const doc = await readJson(env, DAILY_PREFIX + p.day);
-  const closed = doc?.calendar?.closed;
-  if (closed === true || (closed === false && doc.prev5?.twse?.comparisonDays >= PREV_DAYS)) return { ok: true, skipped: "already_prepared" };
-  if (doc?.calendar && p.minuteOfDay % PREP_RETRY_EVERY !== 0) return { ok: true, skipped: "retry_later" };
-  return prepareMarketDaily(env, { ...deps, now: () => now });
+  if (p.weekday === 0 || p.weekday === 6) return { ok: true, skipped: "weekend" };
+  const daily = await kvRead(env, DAILY_PREFIX + p.day);
+  if (daily.error) return { ok: false, error: daily.error, prep: null };
+  const done = (d) => d?.calendar?.closed === true
+    || (d?.calendar?.closed === false && prev5Days(d) >= PREV_DAYS && d.weights?.pool?.length > 0
+      && Object.keys(BREADTH_MARKETS).every((m) => d.breadthCodes?.[m]?.codes?.length));
+  if (done(daily.value)) return { ok: true, skipped: "already_prepared" };
+  const intraday = await kvRead(env, INTRADAY_PREFIX + p.day);
+  if (intraday.error) return { ok: false, error: intraday.error, prep: null };
+  const doc = withPrep(daily.value, intraday.value?.market?.prep || null, p.day);
+  if (done(doc)) return { ok: true, skipped: "already_prepared" };
+  if (doc.calendar && p.minuteOfDay % PREP_RETRY_EVERY !== 0) return { ok: true, skipped: "retry_later" };
+  const { changed, weightsAdded, codesAdded, ...info } = await prepareDoc(env, doc, p, now, deps);
+  const prep = changed || weightsAdded || codesAdded
+    ? {
+      calendar: doc.calendar || null,
+      prev5: doc.prev5 || null,
+      ...(doc.weights ? { weights: doc.weights } : {}),
+      ...(doc.breadthCodes ? { breadthCodes: doc.breadthCodes } : {}),
+    }
+    : null;
+  return { ok: true, ...info, prep };
 }
 
 function mergePreOpenMarket(prev, parsed, fetchedAt) {
   if (!parsed || parsed.error) {
     return { ...(prev || {}), source: "twse-mis", fetchedAt, status: "stale", error: parsed?.error || "fetch_failed" };
   }
-  // 邊緣快取偶爾回前一交易日或較早的一分鐘，不能蓋掉已拿到的試撮值。
-  const prevAsOf = Date.parse(prev?.asOf || "");
-  if (Number.isFinite(prevAsOf) && !(Date.parse(parsed.asOf || "") >= prevAsOf)) {
-    return { ...prev, source: "twse-mis", fetchedAt, status: "stale", error: "source_time_regressed" };
+  // 邊緣快取偶爾回前一交易日或較早的一分鐘，不能蓋掉已拿到的試撮值；
+  // 較新的回應少了 z 也不能把價格洗成 null：都保留舊值與它的 asOf。
+  const side = (b) => ({ at: Date.parse(b?.asOf || ""), missing: b?.price == null ? 1 : 0 });
+  const verdict = Number.isFinite(Date.parse(prev?.asOf || "")) ? judgeCandidate(side(prev), side(parsed)) : "take";
+  if (verdict === "regressed") return { ...prev, source: "twse-mis", fetchedAt, status: "stale", error: "source_time_regressed" };
+  if (verdict === "less_complete") return { ...prev, source: "twse-mis", fetchedAt, status: "stale", error: parsed.reason || "no_trial_price" };
+  const out = { source: "twse-mis", fetchedAt, ...parsed };
+  // 這一筆缺昨收：沿用上一筆的昨收重算漲跌，維持 partial 並保留 missing。
+  if (parsed.prevClose == null && prev?.prevClose != null) {
+    out.prevClose = prev.prevClose;
+    if (out.price != null) Object.assign(out, priceChange(out.price, out.prevClose));
   }
-  return { source: "twse-mis", fetchedAt, ...parsed };
+  return out;
 }
 
-const preOpenKey = (b) => JSON.stringify([b?.status, b?.asOf, b?.price, b?.prevClose, b?.reason, b?.error]);
+const preOpenKey = (b) => JSON.stringify([b?.status, b?.asOf, b?.price, b?.prevClose, b?.reason, b?.error, b?.missing]);
 
 /**
  * 盤前 08:30–08:59 每分鐘：MIS 試撮每分鐘打，寫入以 5 分鐘一格、一格最多一次（≤6 次），
@@ -492,6 +685,7 @@ export async function runPreOpen(env, deps = {}) {
   const p = taipeiParts(now);
   if (p.weekday === 0 || p.weekday === 6) return { ok: true, skipped: "weekend" };
   const doc = await readDaily(env, p.day);
+  if (!doc) return KV_READ_FAILED;
   const slot = minuteToLabel(p.minuteOfDay - (p.minuteOfDay % PRE_OPEN_WRITE_EVERY));
   const canWrite = doc.preOpen?.slot !== slot;
 
@@ -537,62 +731,167 @@ async function fetchTaifexClose(day, fetchImpl) {
   }
 }
 
-const FINAL_KEYS = ["twse", "sectors", "futures"];
+// 收盤後 market-daily 一天最多寫 3 次（計數存在 doc.closeWrites）。有新資料才寫，並留最後一次給
+// 「全部定案」或 19:30 的收尾；失敗原因、補建資料的變動只搭這幾次寫入，不單獨寫。
+const CLOSE_WRITE_BUDGET = 3;
+const LAST_CLOSE_RUN = 19 * 60 + 30;
+const FUTURES_FINAL_FIELDS = ["change", "changePct", "open", "high", "low"];
 
-/** 收盤三個來源各抓一次；已經在 doc.final 的不重抓。回傳 { 來源: 區塊 } 與各自的錯誤。 */
-async function fetchFinals(day, missing, now, fetchImpl, sleep) {
-  const fetchedAt = now.toISOString();
-  const got = {};
-  const errors = {};
-  if (missing.includes("twse")) {
-    const mi5 = await fetchMi5(day, fetchImpl);
-    if (mi5.minutes) {
-      const last = mi5.minutes[mi5.minutes.length - 1];
-      got.twse = {
-        source: MI5_SOURCE,
-        asOf: new Date(`${day}T${last[0]}:00+08:00`).toISOString(),
-        fetchedAt,
-        status: "ok",
+/** 逐欄合併：新的有值就用新的，新的缺（null／沒有這欄）就保留舊值。 */
+function mergeFields(old, cur) {
+  const out = { ...(old || {}) };
+  for (const [k, v] of Object.entries(cur)) if (v != null || !(k in out)) out[k] = v;
+  return out;
+}
+
+/** MI_5MINS 同一分鐘逐欄合併：來源時間較新的那列優先，它缺的欄位用另一列補。 */
+function mergeMinuteRows(old, cur) {
+  const byLabel = new Map((old || []).map((r) => [r[0], r]));
+  for (const r of cur) {
+    const o = byLabel.get(r[0]);
+    if (!o) { byLabel.set(r[0], r); continue; }
+    const [a, b] = (r[4] || "") >= (o[4] || "") ? [r, o] : [o, r];
+    byLabel.set(r[0], Array.from({ length: Math.max(a.length, b.length) }, (_, i) => a[i] ?? b[i] ?? null));
+  }
+  return [...byLabel.values()].sort((x, y) => labelToMinute(x[0]) - labelToMinute(y[0]));
+}
+
+/** 收盤漲跌家數：上市 MI_INDEX MS、上櫃 highlight。解析器只在欄位齊全時回值，所以沒有缺欄要補。 */
+function breadthFinal(market, source, prefix, url, parse, rwd) {
+  return {
+    source,
+    prefix,
+    at: ["breadth", market],
+    rwd,
+    has: (f) => Number.isFinite(f?.up),
+    async fetch(day, fetchImpl) {
+      try {
+        const got = parse((await fetchJson(url(day), { fetchImpl })).json, day);
+        if (got.error || got.noData) return got;
+        return { data: Object.fromEntries(BREADTH_CLOSE_FIELDS.map((k) => [k, got[k]])) };
+      } catch (e) {
+        return { error: errText(e) };
+      }
+    },
+    merge: (kept, data) => data,
+    fields: (day, data) => ({ asOf: new Date(`${day}T13:30:00+08:00`).toISOString(), ...data }),
+    gaps: () => [],
+  };
+}
+const BREADTH_CLOSE_FIELDS = ["up", "down", "flat", "noTrade", "limitUp", "limitDown", "covered"];
+
+/**
+ * 收盤來源共用一套規則，之後加來源照這張表加：
+ *   fetch  → { data } | { noData } | { error }
+ *   merge  同一天同一列（分鐘／類股／合約）逐欄合併，新報表缺的欄位保留舊值，不整份替換
+ *   fields 合併後的資料 → 存進 final 的欄位（含 asOf）
+ *   gaps   跟已知集合比還缺什麼；空陣列才算定案，否則之後的排程再補
+ */
+const FINAL = {
+  twse: {
+    source: MI5_SOURCE,
+    prefix: "mi5",
+    rwd: true,
+    has: (f) => f?.minutes?.length > 0,
+    async fetch(day, fetchImpl) {
+      const got = await fetchMi5(day, fetchImpl);
+      return got.minutes ? { data: { minutes: got.minutes } } : got;
+    },
+    merge: (kept, data) => ({ minutes: mergeMinuteRows(kept?.minutes, data.minutes) }),
+    fields(day, { minutes }) {
+      const last = minutes[minutes.length - 1];
+      return {
+        asOf: new Date(minutesSourceMs(day, minutes)).toISOString(),
         cumLots: last[1],
         cumTrades: last[2],
-        cumValueMillion: last[3],
-        minutes: mi5.minutes,
+        cumValueMillion: last[3] ?? null,
+        minutes,
       };
-    } else errors.twse = mi5.error || "not_published_yet";
+    },
+    gaps: (f) => finalMissing(f),
+  },
+  sectors: {
+    source: MI_INDEX_SOURCE,
+    prefix: "mi_index",
+    rwd: true,
+    has: (f) => Object.keys(f?.items || {}).length > 0,
+    async fetch(day, fetchImpl) {
+      const got = await fetchMiIndex(day, fetchImpl);
+      return got.items ? { data: { items: got.items } } : got;
+    },
+    merge(kept, data) {
+      const items = { ...(kept?.items || {}) };
+      for (const [name, v] of Object.entries(data.items)) items[name] = mergeFields(items[name], v);
+      return { items };
+    },
+    fields: (day, { items }) => ({ asOf: new Date(`${day}T13:30:00+08:00`).toISOString(), items }),
+    // 已知類股（盤中出現過＋前一交易日官方清單）沒有列，或有列缺漲跌，都還不算定案。
+    gaps(f, known) {
+      const noRow = [...known].filter((name) => !f.items[name]);
+      const noChange = Object.entries(f.items).filter(([, v]) => v.change == null || v.changePct == null).map(([name]) => name);
+      return [...noRow, ...noChange];
+    },
+  },
+  futures: {
+    source: TAIFEX_SOURCE,
+    prefix: "taifex",
+    has: (f) => f?.price > 0,
+    async fetch(day, fetchImpl) {
+      const tx = await fetchTaifexClose(day, fetchImpl);
+      if (!(tx.price > 0)) return tx.error ? tx : { noData: true };
+      const contractMonth = `${tx.expiry.slice(0, 4)}-${tx.expiry.slice(4)}`;
+      return { data: { contractMonth, price: tx.price, ...Object.fromEntries(FUTURES_FINAL_FIELDS.map((k) => [k, tx[k] ?? null])) } };
+    },
+    // 同一合約逐欄合併；合約不同（換月）就是另一份資料，整份用新的。
+    merge(kept, data) {
+      if (kept?.contractMonth !== data.contractMonth) return data;
+      const old = Object.fromEntries(["contractMonth", "price", ...FUTURES_FINAL_FIELDS].map((k) => [k, kept[k] ?? null]));
+      return mergeFields(old, data);
+    },
+    fields: (day, data) => ({ asOf: new Date(`${day}T${futuresCloseLabel(futuresSession(day, data.contractMonth))}:00+08:00`).toISOString(), ...data }),
+    gaps: (f) => FUTURES_FINAL_FIELDS.filter((k) => f[k] == null),
+  },
+  breadthTwse: breadthFinal("twse", "twse-mi-index-ms", "mi_index_ms", MS_URL, parseTwseBreadthClose, true),
+  breadthTpex: breadthFinal("tpex", "tpex-highlight", "tpex_highlight", TPEX_HIGHLIGHT_URL, parseTpexBreadthClose, false),
+};
+const FINAL_KEYS = Object.keys(FINAL);
+
+/** final 裡這個來源的值：漲跌家數存在 final.breadth.<市場>，其他直接是 final.<key>。 */
+const finalGet = (final, key) => {
+  const at = FINAL[key].at;
+  return at ? final?.[at[0]]?.[at[1]] : final?.[key];
+};
+const finalSet = (final, key, block) => {
+  const at = FINAL[key].at;
+  return at ? { ...(final || {}), [at[0]]: { ...(final?.[at[0]] || {}), [at[1]]: block } } : { ...(final || {}), [key]: block };
+};
+
+/** final 裡有沒有可用的收盤值（只記了失敗原因的不算）。 */
+const hasFinalValue = (key, f) => FINAL[key].has(f);
+
+const FINAL_META = ["fetchedAt", "status", "error", "missing"];
+const finalData = (f) => JSON.stringify(Object.entries(f || {}).filter(([k]) => !FINAL_META.includes(k)));
+const finalMeta = (f) => JSON.stringify([f?.status, f?.error, f?.missing]);
+
+/** 已知類股：今天盤中出現過的，加上 KV 裡最近一份前一交易日的官方清單。 */
+async function knownSectorNames(env, day, intraday) {
+  const names = new Set((intraday?.market?.sectors?.items || []).map((it) => it.name));
+  for (let i = 1; i <= KV_LOOKBACK_DAYS; i++) {
+    const d = shiftDay(day, -i);
+    if (isWeekend(d)) continue;
+    const items = (await readJson(env, DAILY_PREFIX + d))?.final?.sectors?.items;
+    if (!items || !Object.keys(items).length) continue;
+    for (const name of Object.keys(items)) names.add(name);
+    break;
   }
-  if (missing.includes("sectors")) {
-    if (missing.includes("twse")) await sleep(TWSE_GAP_MS);
-    const mi = await fetchMiIndex(day, fetchImpl);
-    if (mi.items) got.sectors = { source: MI_INDEX_SOURCE, asOf: new Date(`${day}T13:30:00+08:00`).toISOString(), fetchedAt, status: "ok", items: mi.items };
-    else errors.sectors = mi.error || "not_published_yet";
-  }
-  if (missing.includes("futures")) {
-    const tx = await fetchTaifexClose(day, fetchImpl);
-    if (tx.price) {
-      got.futures = {
-        source: TAIFEX_SOURCE,
-        asOf: new Date(`${day}T13:45:00+08:00`).toISOString(),
-        fetchedAt,
-        status: "ok",
-        contractMonth: `${tx.expiry.slice(0, 4)}-${tx.expiry.slice(4)}`,
-        price: tx.price,
-        change: tx.change,
-        changePct: tx.changePct,
-        open: tx.open,
-        high: tx.high,
-        low: tx.low,
-      };
-    } else errors.futures = tx.error || "not_published_yet";
-  }
-  return { got, errors };
+  return names;
 }
 
 /**
- * 收盤後（14:00 與 15:00–19:30 每 30 分）：MI_5MINS、MI_INDEX、期交所日報、上市／上櫃漲跌家數各自重試。
- * 這一輪有新來源成功就連同已定案的一起寫：只存在記憶體裡的成功值撐不到下一輪，
- * 等到齊才寫的話，來源輪流 502 時 19:30 只會留下當輪成功的。
- * 已在 final 的來源不重抓，一天最多 5 次（每個來源各自不同輪成功），同一輪成功的只算 1 次；
- * 正常是 14:00 或 15:00 一次到齊。
+ * 收盤後（14:00 與 15:00–19:30 每 30 分）：盤中補建的行事曆／前 5 日／權重落到 market-daily；
+ * 每個收盤來源各自重試到定案。抓到的報表跟已存的逐欄合併，缺列、缺欄就標 partial 繼續補；
+ * 抓不到就保留已有的值、記下原因。寫入受 CLOSE_WRITE_BUDGET 限制：有新資料才寫並保留最後一次，
+ * 沒寫到的變動在 19:30 收尾時一起寫。
  */
 export async function fillMarketClose(env, deps = {}) {
   const now = deps.now ? deps.now() : new Date();
@@ -600,46 +899,76 @@ export async function fillMarketClose(env, deps = {}) {
   const p = taipeiParts(now);
   if (p.weekday === 0 || p.weekday === 6) return { ok: true, skipped: "weekend" };
   if (p.minuteOfDay < CLOSE_MINUTE) return { ok: true, skipped: "before_close" };
-  const doc = await readDaily(env, p.day);
-  const missing = FINAL_KEYS.filter((k) => !doc.final?.[k]);
-  const breadthMissing = Object.keys(BREADTH_MARKETS).some((m) => !doc.final?.breadth?.[m]);
-  if (!missing.length && !breadthMissing) return { ok: true, skipped: "already_filled" };
-  if (doc.calendar?.closed === true) return { ok: true, skipped: "holiday" };
+  const stored = await readDaily(env, p.day);
+  if (!stored) return KV_READ_FAILED;
+  const intraday = await readJson(env, INTRADAY_PREFIX + p.day);
+  const doc = withPrep(stored, intraday?.market?.prep || null, p.day);
+  // dirty：doc 跟 KV 不一樣；fresh：這一輪拿到新資料（收盤值或行事曆結果），才值得用掉一次寫入。
+  let dirty = ["calendar", "prev5", "weights", "breadthCodes"].some((k) => doc[k] !== stored[k]);
+  let fresh = false;
+  if (doc.calendar?.closed == null) {
+    const cal = await (deps.marketClosedStatus || marketClosedStatus)(p.day).catch(() => ({ closed: null }));
+    if (cal?.closed != null) {
+      doc.calendar = { closed: cal.closed, reason: cal.reason || null, source: cal.source || null, checkedAt: now.toISOString() };
+      dirty = fresh = true;
+    }
+  }
+  const used = stored.closeWrites || 0;
+  const save = async (result, complete) => {
+    const allowed = p.minuteOfDay >= LAST_CLOSE_RUN || (fresh && (complete || used < CLOSE_WRITE_BUDGET - 1));
+    const write = dirty && used < CLOSE_WRITE_BUDGET && allowed;
+    if (write) {
+      doc.closeWrites = used + 1;
+      await writeDaily(env, doc);
+    }
+    return { ...result, wrote: write, ...(dirty && !write ? { deferred: true } : {}) };
+  };
+  if (doc.calendar?.closed === true) return save({ ok: true, skipped: "holiday" }, true);
+
+  const known = await knownSectorNames(env, p.day, intraday);
+  const gapsOf = (key, f) => (FINAL[key].has(f) ? FINAL[key].gaps(f, known) : ["no_data"]);
+  const todo = FINAL_KEYS.filter((k) => gapsOf(k, finalGet(doc.final, k)).length);
+  if (!todo.length) return save({ ok: true, skipped: "already_filled" }, true);
   const fetchImpl = deps.fetchImpl || fetch;
   const sleep = deps.sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
-  const { got, errors } = await fetchFinals(p.day, missing, now, fetchImpl, sleep);
-  if (breadthMissing) {
-    const breadth = await fetchBreadthClose(p.day, doc.final?.breadth, { fetchImpl, sleep, fetchedAt: now.toISOString() });
-    if (breadth.changed) got.breadth = breadth.value;
-    if (breadth.errors) errors.breadth = breadth.errors;
+  const fetchedAt = now.toISOString();
+  const result = { ok: true, filled: [], partial: {}, pending: [], errors: {} };
+  let rwdHit = false;
+  for (const key of todo) {
+    const src = FINAL[key];
+    // MI_5MINS、MI_INDEX（IND／MS）都是證交所 rwd，連打會被暫時封鎖，同一輪第二個起先間隔。
+    if (src.rwd) {
+      if (rwdHit) await sleep(TWSE_GAP_MS);
+      rwdHit = true;
+    }
+    const kept = finalGet(doc.final, key);
+    const got = await src.fetch(p.day, fetchImpl);
+    if (got.noData) { result.pending.push(key); continue; }
+    if (got.error) {
+      result.errors[key] = got.error;
+      if (kept?.error !== got.error) {
+        doc.final = finalSet(doc.final, key, { ...(kept || { source: src.source, status: "stale" }), fetchedAt, error: got.error });
+        dirty = true;
+      }
+      continue;
+    }
+    const block = { source: src.source, fetchedAt, status: "ok", ...src.fields(p.day, src.merge(src.has(kept) ? kept : null, got.data)) };
+    const missing = gapsOf(key, block);
+    if (missing.length) Object.assign(block, { status: "partial", missing, error: `${src.prefix}_incomplete:${missing.join(",")}` });
+    const newData = finalData(block) !== finalData(kept);
+    if (newData || finalMeta(block) !== finalMeta(kept)) {
+      doc.final = finalSet(doc.final, key, block);
+      dirty = true;
+      fresh ||= newData;
+    }
+    if (missing.length) result.partial[key] = missing;
+    else result.filled.push(key);
   }
-  const result = { ok: true, got: Object.keys(got), ...(Object.keys(errors).length ? { errors } : {}) };
-  if (!Object.keys(got).length) return { ...result, wrote: false };
-  doc.final = { ...(doc.final || {}), ...got };
-  await writeDaily(env, doc);
-  return { ...result, filled: p.day, ...(got.twse ? { cumValueMillion: got.twse.cumValueMillion } : {}), wrote: true };
-}
-
-/** 收盤漲跌家數：上市 MI_INDEX MS（www.twse.com.tw，前面已有請求所以先間隔），上櫃 highlight。缺哪個才抓哪個。 */
-async function fetchBreadthClose(day, existing, { fetchImpl, sleep, fetchedAt }) {
-  const value = { ...(existing || {}) };
-  const errors = {};
-  let changed = false;
-  const asOf = new Date(`${day}T13:30:00+08:00`).toISOString();
-  const sources = {
-    twse: { source: "twse-mi-index-ms", url: MS_URL(day), parse: parseTwseBreadthClose, gap: TWSE_GAP_MS },
-    tpex: { source: "tpex-highlight", url: TPEX_HIGHLIGHT_URL(day), parse: parseTpexBreadthClose, gap: 0 },
-  };
-  for (const [market, src] of Object.entries(sources)) {
-    if (value[market]) continue;
-    if (src.gap) await sleep(src.gap);
-    let got;
-    try { got = src.parse((await fetchJson(src.url, { fetchImpl })).json, day); } catch (e) { got = { error: errText(e) }; }
-    if (got.error || got.noData) { errors[market] = got.error || "not_published_yet"; continue; }
-    value[market] = { source: src.source, asOf, fetchedAt, status: "ok", ...got };
-    changed = true;
-  }
-  return { value, changed, errors: Object.keys(errors).length ? errors : null };
+  if (Object.keys(result.errors).length) result.ok = false;
+  if (result.filled.includes("twse")) result.cumValueMillion = doc.final.twse.cumValueMillion;
+  for (const k of ["partial", "errors"]) if (!Object.keys(result[k]).length) delete result[k];
+  for (const k of ["filled", "pending"]) if (!result[k].length) delete result[k];
+  return save(result, FINAL_KEYS.every((k) => !gapsOf(k, finalGet(doc.final, k)).length));
 }
 
 // ── 讀取（MCP 工具；只讀 KV）──────────────────────────────────
@@ -650,16 +979,20 @@ function holidayFromDaily(daily, day) {
 }
 
 const MARKETS = ["twse", "tpex"];
+const BREADTH_KEYS = { twse: "breadthTwse", tpex: "breadthTpex" };
 const hasQuote = (block) => Number.isFinite(Date.parse(block?.asOf || ""));
 
 // 每一區「有值」與「收盤定案」的判斷；權重沒有收盤來源。
 const LOOKUP = {
-  twse: { has: hasQuote, final: (d) => d?.final?.twse?.minutes?.length },
-  tpex: { has: hasQuote, final: (d) => d?.final?.tpex?.minutes?.length },
-  sectors: { has: (b) => b?.items?.length > 0, final: (d) => d?.final?.sectors?.items },
+  twse: { has: hasQuote, final: (d) => usableFinal(d, "twse") },
+  tpex: { has: hasQuote, final: (d) => usableFinal(d, "tpex") },
+  sectors: { has: (b) => b?.items?.length > 0, final: (d) => hasFinalValue("sectors", d?.final?.sectors) },
   weights: { has: (b) => b?.items?.length > 0, final: () => false },
-  futures: { has: (b) => b?.price > 0, final: (d) => d?.final?.futures?.price },
-  breadth: { has: (b) => MARKETS.some((m) => Number.isFinite(b?.[m]?.up)), final: (d) => d?.final?.breadth?.twse || d?.final?.breadth?.tpex },
+  futures: { has: (b) => b?.price > 0, final: (d) => hasFinalValue("futures", d?.final?.futures) },
+  breadth: {
+    has: (b) => MARKETS.some((m) => Number.isFinite(b?.[m]?.up)),
+    final: (d) => MARKETS.some((m) => hasFinalValue(BREADTH_KEYS[m], finalGet(d?.final, BREADTH_KEYS[m]))),
+  },
 };
 const LOOKUP_KEYS = Object.keys(LOOKUP);
 
@@ -669,20 +1002,22 @@ const LOOKUP_KEYS = Object.keys(LOOKUP);
  * intraday:<day> 只留 36 小時；過期後退到 market-daily 收盤補的 final（留 10 天），連假後也找得到最後一個交易日。
  * 今天的區塊沒有值也沒有 error（例如權重還沒算好只有 reason）時另外帶回 pending，讓讀取端說明原因。
  */
-async function latestMarkets(env, today, todayDaily) {
+async function latestMarkets(env, today, todayDaily, todayIntraday, todayError = null) {
   const found = {};
-  const failure = {};
+  // 今天的 intraday 暫時讀不到：每一區都帶這次失敗，退回的舊值才會標 stale 並說明原因。
+  const failure = todayError ? Object.fromEntries(LOOKUP_KEYS.map((k) => [k, { error: todayError, fetchedAt: null }])) : {};
   const pending = {};
+  const intradays = new Map([[today, todayIntraday]]);
   const dailies = new Map([[today, todayDaily]]);
   const dailyOf = async (day) => {
-    if (!dailies.has(day)) dailies.set(day, await readJson(env, DAILY_PREFIX + day));
-    const doc = dailies.get(day);
-    return doc?.day === day ? doc : null;
+    if (!dailies.has(day)) dailies.set(day, withPrep(await readJson(env, DAILY_PREFIX + day), intradays.get(day)?.market?.prep, day));
+    return dailies.get(day);
   };
   for (let i = 0; i < KV_LOOKBACK_DAYS && LOOKUP_KEYS.some((k) => !found[k]); i++) {
     const day = shiftDay(today, -i);
     if (isWeekend(day)) continue;
-    const market = (await readJson(env, INTRADAY_PREFIX + day))?.market;
+    if (!intradays.has(day)) intradays.set(day, await readJson(env, INTRADAY_PREFIX + day));
+    const market = intradays.get(day)?.market;
     for (const k of LOOKUP_KEYS) {
       if (found[k]) continue;
       const block = market?.[k];
@@ -703,8 +1038,9 @@ async function latestMarkets(env, today, todayDaily) {
   return out;
 }
 
-// 退回前一交易日的資料：盤中就是過期，其他時段是正常的收盤值；之後那天抓過卻失敗也是過期。
-const pastDayStatus = (state, now, failure) => (failure || isLiveSession(state, now) ? "stale" : "closed");
+// 退回前一交易日的資料：交易時段內就是過期，其他時段是正常的收盤值；之後那天抓過卻失敗也是過期。
+// session 照各區塊自己的時段：股票／指數 "open"（09:00–13:30）、台指期看 futuresSession（08:45–13:45，最後交易日到 13:30）。
+const pastDayStatus = (state, now, failure, session = "open") => (failure || isLiveSession(state, now, session) ? "stale" : "closed");
 
 // closed／stale／suspect 優先；比較天數不足另由 comparisonDays／comparisonReason 表達。
 function combineStatus(base, comparisonDays) {
@@ -722,9 +1058,24 @@ function comparisonReason(marketKey, prev, days) {
   return null;
 }
 
+/**
+ * 收盤報表不完整或抓不到：沒有官方金額，標 partial 並帶原因。看的是資料所屬那天：
+ * 今天的資料盤中還在累積，收盤後才揭露；過去日期的資料已經定型，不管現在是什麼時段都揭露。
+ */
+function closeFillStatus(daily, day, marketKey, state, now) {
+  const raw = daily?.day === day ? daily.final?.[marketKey] : null;
+  if (!raw?.error || (day === state.today && isLiveSession(state, now))) return null;
+  return { status: "partial", error: raw.error };
+}
+
+// 時間判斷出 closed 時，報表不完整要改成 partial；stale／suspect 本身已經不是 closed，保留。
+const withCloseFill = (timeBase, closeFill) => (closeFill && timeBase === "closed" ? closeFill.status : timeBase);
+
 function turnoverSummary(marketKey, block, day, daily, state, now, failure = null) {
-  const final = daily?.day === day ? daily.final?.[marketKey] : null;
-  const base = day !== state.today ? pastDayStatus(state, now, failure) : final ? "closed" : freshness(block, state, now);
+  const { final } = pickTurnover(daily, day, marketKey, block);
+  const closeFill = closeFillStatus(daily, day, marketKey, state, now);
+  const timeBase = day !== state.today ? pastDayStatus(state, now, failure) : final ? "closed" : freshness(block, state, now);
+  const base = withCloseFill(timeBase, closeFill);
   const last = block?.turnover?.[block.turnover.length - 1] || null;
   const cum = final
     ? { source: final.source, asOf: final.asOf, fetchedAt: final.fetchedAt, label: final.minutes[final.minutes.length - 1][0], lots: final.cumLots, trades: final.cumTrades, value: final.cumValueMillion }
@@ -739,7 +1090,9 @@ function turnoverSummary(marketKey, block, day, daily, state, now, failure = nul
     asOf: cum.asOf,
     fetchedAt: cum.fetchedAt,
     status: combineStatus(base, cmp.comparisonDays),
-    ...(failure ? { error: failure.error } : !final && block.error ? { error: block.error } : {}),
+    ...(failure ? { error: failure.error } : !final && block.error ? { error: block.error } : closeFill ? { error: closeFill.error } : {}),
+    // 今天抓取失敗的原因佔了 error 時，那天報表不完整的原因另外列，不被蓋掉。
+    ...(closeFill && failure && failure.error !== closeFill.error ? { closeFillError: closeFill.error } : {}),
     cumLots: cum.lots,
     cumTrades: cum.trades,
     cumValueMillion: cum.value,
@@ -770,6 +1123,7 @@ function indexBlock(marketKey, { day, block, daily, failure }, state, now) {
     fetchedAt: failure?.fetchedAt || block.fetchedAt || null,
     status,
     ...(error ? { error } : {}),
+    ...(block.missing?.length ? { missing: block.missing } : {}),
     day,
     price: block.price ?? null,
     prevClose: block.prevClose ?? null,
@@ -782,10 +1136,10 @@ function indexBlock(marketKey, { day, block, daily, failure }, state, now) {
   };
 }
 
-function missingBlock(day, state, now, extra = {}) {
+function missingBlock(day, state, now, extra = {}, session = "open") {
   return {
     source: null, asOf: null, fetchedAt: null,
-    status: pastDayStatus(state, now, null),
+    status: pastDayStatus(state, now, null, session),
     day,
     reason: day ? "cache_expired" : "no_cached_data",
     ...extra,
@@ -801,15 +1155,26 @@ const blockMeta = (block, status) => ({
 });
 
 /**
- * 逐筆狀態（時段內：有 error 或來源時間太舊就是 stale）再彙總：整塊本身不是 ok 就照整塊；
- * 部分過期 partial 並列出 staleCodes；全部過期 stale。
+ * 收盤後的逐筆狀態：保留舊值附 error 的是 stale，缺欄位沿用的是 partial，其餘才是 closed。
  */
-function rollupItems(blockStatus, items, state, now) {
-  const marked = items.map((it) => ({ ...it, status: blockStatus === "closed" ? "closed" : freshness(it, state, now) }));
-  if (blockStatus !== "ok") return { status: blockStatus, items: marked };
-  const staleCodes = marked.filter((it) => it.status !== "ok").map((it) => it.code);
-  if (!staleCodes.length) return { status: "ok", items: marked };
-  return { status: staleCodes.length === marked.length ? "stale" : "partial", staleCodes, items: marked };
+const closedItemStatus = (it) => (it.error ? "stale" : it.status === "partial" ? "partial" : "closed");
+
+/**
+ * 逐筆狀態（時段內：有 error 或來源時間太舊就是 stale；缺欄位沿用舊值的是 partial；收盤後見 closedItemStatus）再彙總：
+ * 整塊是 stale／suspect 就照整塊；全部過期 stale；有任何一筆不齊、或有解析失敗卻沒有舊值的項目（itemErrors），
+ * 整塊就是 partial，過期的列在 staleCodes。
+ */
+function rollupItems(blockStatus, items, state, now, itemErrors = null) {
+  const closed = blockStatus === "closed";
+  const marked = items.map((it) => ({ ...it, status: closed ? closedItemStatus(it) : freshness(it, state, now) }));
+  // 整塊 stale／suspect：時段外 freshness 會回 closed，逐筆跟著整塊，不顯示成正常收盤。
+  if (!["ok", "partial", "closed"].includes(blockStatus)) return { status: blockStatus, items: marked.map((it) => (it.status === "closed" ? { ...it, status: blockStatus } : it)) };
+  const errorsOut = itemErrors && Object.keys(itemErrors).length ? { itemErrors } : {};
+  const staleCodes = marked.filter((it) => it.status === "stale" || it.status === "suspect").map((it) => it.code);
+  if (staleCodes.length && staleCodes.length === marked.length) return { status: "stale", staleCodes, ...errorsOut, items: marked };
+  const settled = closed ? "closed" : "ok";
+  if (blockStatus !== "partial" && !errorsOut.itemErrors && marked.every((it) => it.status === settled)) return { status: settled, items: marked };
+  return { status: "partial", ...(staleCodes.length ? { staleCodes } : {}), ...errorsOut, items: marked };
 }
 
 /**
@@ -818,9 +1183,9 @@ function rollupItems(blockStatus, items, state, now) {
  * 前一交易日的收盤定案仍標 finalized: true（那天的值確實定案），但 status 不能是 closed，
  * 否則開盤後只剩昨日快取時看起來像今天正常收盤。
  */
-function asOfToday(out, { day, failure }, state, now) {
+function asOfToday(out, { day, failure }, state, now, session = "open") {
   if (day === state.today) return out;
-  const status = pastDayStatus(state, now, failure);
+  const status = pastDayStatus(state, now, failure, session);
   if (status !== "stale") return out;
   const { staleCodes, ...rest } = out;
   return {
@@ -832,49 +1197,107 @@ function asOfToday(out, { day, failure }, state, now) {
 }
 
 /**
- * 盤中用 MIS，逐檔判斷 freshness。收盤後逐檔換成 MI_INDEX 官方收盤值（finalized／source／asOf 逐檔標）；
- * MI_INDEX 沒有開高低與昨收，這幾欄沿用盤中最後一筆，另以 intraday 標出來源與時間。
- * 官方值沒涵蓋全部類股時整塊維持 partial，不冒充已定案。
- * 合併取盤中與官方的聯集：盤中只收到部分類股時，官方有、盤中沒有的類股照官方值補上（沒有開高低）。
+ * 盤中用 MIS，逐檔判斷 freshness。收盤後逐檔換成 MI_INDEX 官方收盤值；每一檔照自己的欄位標：
+ *   - 收盤價、漲跌、漲跌幅來自 MI_INDEX（source／asOf 是官方的）。官方列缺漲跌時，用官方收盤價與昨收重算
+ *     （列在 computed），不沿用盤中漲跌——盤中漲跌可能跟收盤價方向相反。
+ *   - 昨收、開高低 MI_INDEX 沒有，用盤中最後一筆（intraday.fields 列出來源與時間）。盤中最後一筆早於 13:30、
+ *     該檔盤中有 error，或這幾欄缺值，開高低就不一定是全日值。
+ * 只有官方三欄齊、盤中四欄齊且是 13:30 之後的值，該檔才 finalized／closed；否則 partial 並列出原因。
+ * 整塊要每一檔都定案、且官方報表沒有缺列缺漲跌（final.missing）才 finalized。
+ * 合併取盤中與官方的聯集：官方有、盤中沒有的類股照官方值補上，沒有昨收與開高低，所以是 partial。
  */
 const SECTOR_INTRADAY_FIELDS = ["prevClose", "open", "high", "low"];
+const SECTOR_OFFICIAL_FIELDS = ["change", "changePct"];
+
+/** 收盤定案的讀取：有值的才當定案；只記了失敗原因、或欄位不齊的，回 pending 說明。 */
+function finalOf(key, daily, day) {
+  const raw = daily?.day === day ? finalGet(daily.final, key) : null;
+  if (!raw) return { final: null, pendingReason: FINAL_PENDING[key], pendingError: null };
+  if (!hasFinalValue(key, raw)) return { final: null, pendingReason: FINAL_PENDING[key], pendingError: raw.error || null };
+  return { final: raw, pendingReason: null, pendingError: null };
+}
+
+function closedSectorItem(it, f, final, block, day) {
+  const official = { price: f.close, change: f.change ?? null, changePct: f.changePct ?? null };
+  const fromIntraday = Object.fromEntries(SECTOR_INTRADAY_FIELDS.map((k) => [k, it?.[k] ?? null]));
+  const computed = [];
+  // 昨收盤中沒有：用官方收盤價 − 官方漲跌推回。
+  if (fromIntraday.prevClose == null && f.close > 0 && f.change != null) {
+    fromIntraday.prevClose = Math.round((f.close - f.change) * 100) / 100;
+    computed.push("prevClose");
+  }
+  // 官方漲跌缺：用官方收盤價與昨收重算，不沿用盤中漲跌（方向可能跟收盤價相反）。
+  const re = f.close > 0 && fromIntraday.prevClose > 0 ? priceChange(f.close, fromIntraday.prevClose) : null;
+  for (const k of SECTOR_OFFICIAL_FIELDS) {
+    if (official[k] == null && re?.[k] != null) { official[k] = re[k]; computed.push(k); }
+  }
+  const values = { ...official, ...fromIntraday };
+  // missing：官方報表沒給的欄位（即使已重算）＋最後仍沒有值的欄位。
+  const missing = [...new Set([...SECTOR_OFFICIAL_FIELDS.filter((k) => f[k] == null), ...Object.keys(values).filter((k) => values[k] == null)])];
+  const notes = [];
+  const recomputed = computed.filter((k) => k !== "prevClose");
+  if (recomputed.length) notes.push(`證交所 MI_INDEX 這一列沒有${recomputed.join("、")}，用官方收盤價與昨收重算。`);
+  if (!it) notes.push("盤中沒有這一檔，開高低沒有來源。");
+  else {
+    const at = Date.parse(it.asOf || "");
+    const p = Number.isFinite(at) ? taipeiParts(new Date(at)) : null;
+    if (it.missing?.length) notes.push(`盤中最後一筆缺 ${it.missing.join("、")}，是沿用更早的值。`);
+    if (it.error) notes.push(`盤中最後一次抓取失敗（${it.error}），昨收與開高低是更早的值。`);
+    else if (!p || p.day !== day || p.minuteOfDay < CLOSE_MINUTE) notes.push(`盤中最後一筆是 ${p ? p.label : "未知時間"}，早於 13:30，開高低不一定是全日值。`);
+  }
+  const done = !missing.length && !notes.length;
+  const intradayFields = SECTOR_INTRADAY_FIELDS.filter((k) => it?.[k] != null);
+  return {
+    code: it?.code ?? null, name: it?.name ?? null, source: final.source, asOf: final.asOf,
+    status: done ? "closed" : "partial", finalized: done,
+    price: values.price, prevClose: values.prevClose, change: values.change, changePct: values.changePct,
+    open: values.open, high: values.high, low: values.low,
+    officialFields: ["price", ...SECTOR_OFFICIAL_FIELDS.filter((k) => f[k] != null)],
+    ...(computed.length ? { computed } : {}),
+    ...(intradayFields.length ? { intraday: { source: block.source, asOf: it.asOf, fields: intradayFields } } : {}),
+    ...(missing.length ? { missing } : {}),
+    ...(notes.length ? { note: notes.join("") } : {}),
+  };
+}
 
 function sectorsBlock(block, day, daily, state, now) {
-  const final = daily?.day === day ? daily.final?.sectors : null;
+  const { final, pendingReason, pendingError } = finalOf("sectors", daily, day);
   const items = block?.items || [];
-  if (!items.length && !final) return missingBlock(day, state, now, { items: [] });
+  if (!items.length && !final) return missingBlock(day, state, now, { items: [], ...(pendingError ? { error: pendingError } : {}) });
   const live = items.length && day === state.today ? freshness(block, state, now) : "closed";
-  if (live !== "closed") return { ...blockMeta(block, live), day, ...rollupItems(live, items, state, now) };
-  if (!final) return { ...blockMeta(block, "partial"), day, finalized: false, finalReason: FINAL_PENDING.sectors, items: items.map((it) => ({ ...it, status: "closed", finalized: false })) };
-  const seen = new Set(items.map((it) => it.name));
-  const merged = items.map((it) => {
-    const f = final.items[it.name];
-    if (!f) return { ...it, source: block.source, status: "closed", finalized: false };
+  if (live !== "closed") return { ...blockMeta(block, live), day, ...rollupItems(live, items, state, now, block.itemErrors) };
+  // 收盤後沒有官方值：逐檔是盤中最後一筆，都不算定案。
+  const unofficial = (it) => ({ ...it, source: block.source, status: it.error ? "stale" : "partial", finalized: false });
+  if (!final) {
     return {
-      code: it.code, name: it.name, source: final.source, asOf: final.asOf, status: "closed", finalized: true,
-      price: f.close, prevClose: it.prevClose, change: f.change, changePct: f.changePct, open: it.open, high: it.high, low: it.low,
-      intraday: { source: block.source, asOf: it.asOf, fields: SECTOR_INTRADAY_FIELDS },
+      ...blockMeta(block, "partial"), ...(pendingError ? { error: pendingError } : {}),
+      day, finalized: false, finalReason: pendingReason,
+      ...(block.itemErrors && Object.keys(block.itemErrors).length ? { itemErrors: block.itemErrors } : {}),
+      items: items.map(unofficial),
     };
-  });
-  for (const [name, f] of Object.entries(final.items)) {
-    if (seen.has(name)) continue;
-    merged.push({ code: null, name, source: final.source, asOf: final.asOf, status: "closed", finalized: true, price: f.close, prevClose: null, change: f.change, changePct: f.changePct, open: null, high: null, low: null });
   }
-  const pending = merged.filter((it) => !it.finalized);
-  if (!pending.length) return { ...blockMeta(final, "closed"), day, finalized: true, items: merged };
-  return {
-    ...blockMeta(final, "partial"),
-    day,
-    finalized: false,
-    finalReason: `證交所 MI_INDEX 沒有 ${pending.map((it) => it.name).join("、")} 的收盤值，這幾檔是盤中最後一筆（finalized false）。`,
-    items: merged,
-  };
+  const seen = new Set(items.map((it) => it.name));
+  const merged = items.map((it) => (final.items[it.name] ? closedSectorItem(it, final.items[it.name], final, block, day) : unofficial(it)));
+  for (const [name, f] of Object.entries(final.items)) if (!seen.has(name)) merged.push({ ...closedSectorItem(null, f, final, block, day), name });
+  const pending = merged.filter((it) => it.source !== final.source);
+  const partial = merged.filter((it) => it.source === final.source && !it.finalized);
+  // 已知類股 MI_INDEX 沒有列、或有列但漲跌缺值（final.missing）：有的收盤價照用，整塊 partial，等排程補齊。
+  const incomplete = final.missing?.length ? `證交所 MI_INDEX 還缺 ${final.missing.join("、")} 的收盤列或漲跌，排程會再補。` : null;
+  if (!pending.length && !partial.length && !incomplete) return { ...blockMeta(final, "closed"), day, finalized: true, items: merged };
+  const notes = [
+    pending.length ? `證交所 MI_INDEX 沒有 ${pending.map((it) => it.name).join("、")} 的收盤值，這幾檔是盤中最後一筆（finalized false）。` : null,
+    partial.length ? `${partial.map((it) => it.name).join("、")} 有欄位不是官方值或缺值，看各檔 note／missing。` : null,
+    incomplete,
+  ].filter(Boolean);
+  return { ...blockMeta(final, "partial"), day, finalized: false, finalReason: notes.join(""), items: merged };
 }
 
 function weightsBlock(block, day, state, now) {
   const base = { method: "estimate", note: WEIGHTS_NOTE };
   if (!block) return missingBlock(day, state, now, { ...base, items: [] });
-  const live = day === state.today ? freshness(block, state, now) : "closed";
+  // 權重沒有收盤來源：收盤前最後一次失敗（保留更早的估算附 error），收盤後也是 stale，不是 closed。
+  const fresh = day === state.today ? freshness(block, state, now) : "closed";
+  const live = fresh === "closed" && block.error ? "stale" : fresh;
   if (!block.items?.length) {
     return {
       ...blockMeta(block, live),
@@ -901,11 +1324,17 @@ function contractFields(contractMonth, code, name, day) {
   return { contract: code, name, contractMonth: contractMonth || null, settlementDate, settlementDay: settlementDate ? day === settlementDate : null };
 }
 
+/**
+ * 台指期照自己的日盤時段判斷 freshness：一般日 08:45–13:45，13:30 股票收盤後期貨仍在收，
+ * 這段時間停更或失敗要看得到 stale；到期合約最後交易日 13:30 就收，之後是正常收盤。
+ */
 function futuresBlock(block, day, daily, state, now, twse) {
-  const final = daily?.day === day ? daily.final?.futures : null;
-  if (!block?.price && !final) return missingBlock(day, state, now);
-  const contract = contractFields(block?.contractMonth, block?.contract ?? null, block?.name ?? null, day);
-  const live = block?.price && day === state.today ? freshness(block, state, now) : "closed";
+  const { final, pendingReason, pendingError } = finalOf("futures", daily, day);
+  if (!block?.price && !final) return missingBlock(day, state, now, pendingError ? { error: pendingError } : {}, futuresSession(state.today));
+  const session = futuresSession(day, final?.contractMonth || block?.contractMonth || null);
+  const closeTime = futuresCloseLabel(session);
+  const contract = { ...contractFields(block?.contractMonth, block?.contract ?? null, block?.name ?? null, day), closeTime };
+  const live = block?.price && day === state.today ? freshness(block, state, now, { session }) : "closed";
   const intraday = block?.price
     ? {
       price: block.price, prevSettle: block.prevSettle ?? null, change: block.change ?? null, changePct: block.changePct ?? null,
@@ -913,28 +1342,59 @@ function futuresBlock(block, day, daily, state, now, twse) {
       basis: block.basis ?? null, basisPct: block.basisPct ?? null, basisReason: block.basisReason ?? null,
     }
     : null;
-  if (live !== "closed") return { ...blockMeta(block, live), day, ...contract, ...intraday };
-  if (!final) return { ...blockMeta(block, "partial"), day, ...contract, finalized: false, finalReason: FINAL_PENDING.futures, ...intraday };
+  const missingNote = block?.missing?.length ? { missing: block.missing } : {};
+  if (live !== "closed") return { ...blockMeta(block, live), ...missingNote, day, ...contract, ...intraday };
+  if (!final) {
+    return {
+      ...blockMeta(block, "partial"), ...(pendingError ? { error: pendingError } : {}),
+      day, ...contract, finalized: false, finalReason: pendingReason, ...intraday,
+    };
+  }
   const index = closingIndex(twse, day);
   // 定案以日報的合約為準；換月時盤中快取可能是另一個合約，名稱與昨結算只在同一合約時沿用。
   const sameContract = block?.contractMonth === final.contractMonth;
+  // 昨結算日報沒有：同一合約用盤中的 y，換月時用日報的收盤價 − 漲跌推回（computed）。
+  // 日報缺漲跌：用日報收盤價與昨結算重算（computed），不沿用盤中漲跌——盤中漲跌可能跟收盤價方向相反。
+  // 日報缺高低：用同一合約盤中最後一筆（intraday.fields）。不管哪種，日報缺欄位（final.missing）就整塊 partial、不算定案。
+  const fromIntraday = [];
+  const computed = [];
+  let prevSettle = sameContract ? block?.prevSettle ?? null : null;
+  if (prevSettle != null) fromIntraday.push("prevSettle");
+  else if (final.change != null) { prevSettle = Math.round((final.price - final.change) * 100) / 100; computed.push("prevSettle"); }
+  const re = prevSettle > 0 ? priceChange(final.price, prevSettle) : null;
+  const recompute = (k) => {
+    if (final[k] != null) return final[k];
+    if (re?.[k] != null) { computed.push(k); return re[k]; }
+    return null;
+  };
+  const fill = (k) => {
+    if (final[k] != null) return final[k];
+    const v = sameContract ? block?.[k] ?? null : null;
+    if (v != null) fromIntraday.push(k);
+    return v;
+  };
+  const values = { change: recompute("change"), changePct: recompute("changePct"), open: final.open ?? null, high: fill("high"), low: fill("low") };
+  const missing = [...new Set([...(final.missing || []), ...Object.keys(values).filter((k) => values[k] == null), ...(prevSettle == null ? ["prevSettle"] : [])])];
+  const incomplete = missing.length > 0;
   return {
-    ...blockMeta(final, "closed"),
+    ...blockMeta(final, incomplete ? "partial" : "closed"),
     day,
     ...contractFields(final.contractMonth, contractCodeOf(final.contractMonth), sameContract ? block.name ?? null : null, day),
-    finalized: true,
+    closeTime,
+    finalized: !incomplete,
+    ...(incomplete ? { missing, finalReason: `期交所日報缺 ${missing.join("、")}，${computed.some((k) => k !== "prevSettle") ? "漲跌先用收盤價與昨結算重算，" : ""}${fromIntraday.some((k) => k !== "prevSettle") ? "高低暫用盤中最後一筆，" : ""}排程會再補。` } : {}),
     price: final.price,
-    prevSettle: sameContract ? block.prevSettle ?? null : null,
-    change: final.change,
-    changePct: final.changePct,
-    open: final.open,
-    high: final.high,
-    low: final.low,
+    prevSettle,
+    ...values,
+    ...(fromIntraday.length ? { intraday: { source: block.source, asOf: block.asOf ?? null, fields: fromIntraday } } : {}),
+    ...(computed.length ? { computed } : {}),
     indexPrice: index.price,
     indexAsOf: index.price ? twse.asOf : null,
     ...basisOf(final.price, index.price),
     basisReason: index.reason,
-    basisNote: "收盤基差：期貨一般時段收盤（13:45）− 加權指數收盤（13:30）。",
+    basisNote: session === "futures_last_day"
+      ? "收盤基差：到期合約最後交易日收盤（13:30）− 加權指數收盤（13:30）。"
+      : "收盤基差：期貨一般時段收盤（13:45）− 加權指數收盤（13:30）。",
   };
 }
 
@@ -943,7 +1403,7 @@ const BREADTH_STALE_AFTER_MS = 12 * 60 * 1000;
 const BREADTH_NOTE = "盤中是 MIS 個股報價分批統計（普通股：4 位數代號，上市約 11 批、上櫃約 9 批，每 5 分鐘一輪），windowStart～windowEnd 是這一輪各批 MIS 資料時間的最早與最晚，fetchedAt 是抓取時間；漲停／跌停以 MIS 的漲跌停價判斷，也算在上漲／下跌裡。收盤後換成證交所 MI_INDEX 與櫃買中心公布的家數（finalized true）。";
 
 function breadthMarket(market, block, day, daily, state, now) {
-  const final = daily?.day === day ? daily.final?.breadth?.[market] : null;
+  const { final } = finalOf(BREADTH_KEYS[market], daily, day);
   const live = block?.[market] || null;
   const open = state.session === "open" && day === state.today;
   if (open && live) {
@@ -951,7 +1411,7 @@ function breadthMarket(market, block, day, daily, state, now) {
     return { ...live, status: live.status !== "unavailable" && old ? "stale" : live.status, day };
   }
   if (!open && final) return { ...final, status: "closed", day, expected: live?.expected ?? null, finalized: true };
-  if (!open && live?.status && live.status !== "unavailable") return { ...live, status: "partial", day, finalized: false, finalReason: FINAL_PENDING.breadth[market] };
+  if (!open && live?.status && live.status !== "unavailable") return { ...live, status: "partial", day, finalized: false, finalReason: FINAL_PENDING[BREADTH_KEYS[market]] };
   return {
     source: block?.source ?? null,
     asOf: null,
@@ -976,9 +1436,10 @@ function breadthBlock({ day, block, daily, failure }, state, now) {
 
 async function readContext(env, now) {
   const today = taipeiParts(now).day;
-  const todayDaily = await readJson(env, DAILY_PREFIX + today);
+  const { value: todayIntraday, error } = await kvRead(env, INTRADAY_PREFIX + today);
+  const todayDaily = withPrep(await readJson(env, DAILY_PREFIX + today), todayIntraday?.market?.prep, today);
   const state = marketState(now, holidayFromDaily(todayDaily, today));
-  const markets = await latestMarkets(env, today, todayDaily);
+  const markets = await latestMarkets(env, today, todayDaily, todayIntraday, error);
   return { state, markets, todayDaily };
 }
 
@@ -1017,7 +1478,7 @@ export async function readMarketSnapshot(env, args = {}, now = new Date()) {
   const { sectors: sec, weights: w, futures: fut } = markets;
   if (sections.includes("sectors")) out.sectors = asOfToday(sectorsBlock(sec.block, sec.day, sec.daily, state, now), sec, state, now);
   if (sections.includes("weights")) out.weights = asOfToday(weightsBlock(w.block, w.day, state, now), w, state, now);
-  if (sections.includes("futures")) out.futures = asOfToday(futuresBlock(fut.block, fut.day, fut.daily, state, now, markets.twse.block), fut, state, now);
+  if (sections.includes("futures")) out.futures = asOfToday(futuresBlock(fut.block, fut.day, fut.daily, state, now, markets.twse.block), fut, state, now, futuresSession(state.today));
   if (sections.includes("breadth")) out.breadth = breadthBlock(markets.breadth, state, now);
   if (unsupported.length) out.unsupportedSections = unsupported;
   return out;
@@ -1048,14 +1509,17 @@ export async function readIndexTurnover(env, args = {}, now = new Date()) {
   const today = taipeiParts(now).day;
   const day = typeof args.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(args.date) ? args.date : today;
 
-  const todayDaily = await readJson(env, DAILY_PREFIX + today);
+  const { value: intraday, error: intradayError } = await kvRead(env, INTRADAY_PREFIX + day);
+  const todayPrep = day === today ? intraday?.market?.prep : (await readJson(env, INTRADAY_PREFIX + today))?.market?.prep;
+  const todayDaily = withPrep(await readJson(env, DAILY_PREFIX + today), todayPrep, today);
   const state = marketState(now, holidayFromDaily(todayDaily, today));
-  const daily = day === today ? todayDaily : await readJson(env, DAILY_PREFIX + day);
-  const block = (await readJson(env, INTRADAY_PREFIX + day))?.market?.[market] || null;
-  const final = daily?.day === day ? daily.final?.[market] : null;
+  const daily = day === today ? todayDaily : withPrep(await readJson(env, DAILY_PREFIX + day), intraday?.market?.prep, day);
+  const block = intraday?.market?.[market] || null;
+  const { final, complete } = pickTurnover(daily, day, market, block);
+  const closeFill = closeFillStatus(daily, day, market, state, now);
 
-  // 收盤後的 MI_5MINS 是定案值，有就優先，量比、預估與 close 欄位才會一致。
-  const fromFinal = Boolean(final?.minutes?.length);
+  // 收盤後完整的 MI_5MINS 是定案值，有就優先，量比、預估與 close 欄位才會一致；不完整時只在它比 MIS 新才用。
+  const fromFinal = Boolean(final);
   const rows = fromFinal ? final.minutes.map(([t, lots, trades]) => [t, lots, trades]) : block?.turnover?.length ? block.turnover : null;
   const src = fromFinal ? final : block;
   if (!rows) {
@@ -1064,7 +1528,8 @@ export async function readIndexTurnover(env, args = {}, now = new Date()) {
       found: false,
       day,
       market,
-      reason: day === today
+      ...(intradayError ? { error: intradayError } : block?.error ? { error: block.error, fetchedAt: block.fetchedAt || null } : {}),
+      reason: intradayError ? "盤中成交量快取這次讀不到（KV 暫時失敗），稍後再查。" : day === today
         ? "今天還沒有盤中成交量紀錄（可能尚未開盤、休市，或排程還沒寫入）。"
         : "這一天沒有成交量紀錄（盤中序列只留約 36 小時；上市收盤後的 MI_5MINS 約留 10 天）。",
     };
@@ -1083,7 +1548,8 @@ export async function readIndexTurnover(env, args = {}, now = new Date()) {
     });
   const last = rows[rows.length - 1];
   const cmp = turnoverComparison(last[1], last[0], prevDays);
-  const base = fromFinal || day !== today ? "closed" : freshness(block, state, now);
+  const timeBase = fromFinal || day !== today ? "closed" : freshness(block, state, now);
+  const base = withCloseFill(timeBase, closeFill);
   return {
     ok: true,
     found: true,
@@ -1094,7 +1560,7 @@ export async function readIndexTurnover(env, args = {}, now = new Date()) {
     asOf: src.asOf || null,
     fetchedAt: src.fetchedAt || null,
     status: combineStatus(base, cmp.comparisonDays),
-    ...(!fromFinal && block.error ? { error: block.error } : {}),
+    ...(!fromFinal && block.error ? { error: block.error } : closeFill ? { error: closeFill.error } : {}),
     columns: SERIES_COLUMNS,
     series,
     prev5: prevDays.map((d) => {
@@ -1104,7 +1570,7 @@ export async function readIndexTurnover(env, args = {}, now = new Date()) {
     comparisonDays: cmp.comparisonDays,
     volumeRatio: cmp.volumeRatio,
     projectedLots: cmp.projectedLots,
-    close: final ? { source: final.source, asOf: final.asOf, cumLots: final.cumLots, cumTrades: final.cumTrades, cumValueMillion: final.cumValueMillion } : null,
+    close: complete ? { source: final.source, asOf: final.asOf, cumLots: final.cumLots, cumTrades: final.cumTrades, cumValueMillion: final.cumValueMillion } : null,
     comparisonReason: comparisonReason(market, market === "twse" && daily?.day === day ? daily.prev5?.twse : null, cmp.comparisonDays),
     note: "time 是累計到該分鐘為止；lots 單位是張（交易單位），金額單位百萬元。盤中 MIS 沒有成交金額。資料只供個人使用，不得轉散布。",
   };

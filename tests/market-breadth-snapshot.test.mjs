@@ -92,7 +92,8 @@ function minuteRunner(env, server) {
     const clock = () => tpe(`${TODAY}T${hms}`);
     server.now = clock();
     return recordIntradayMinute(env, {
-      now: clock, marketClosed: async () => false, scanSymbols: async () => [],
+      // 盤中補建（行事曆／前 5 日／權重）另有測試；這裡不連外。
+      now: clock, marketClosed: async () => false, scanSymbols: async () => [], prepareMarket: async () => ({ ok: true, skipped: 'test' }),
       fetchQuotes: async () => ({ quotes: { '0050': { price: 70, isStale: false, asOfDate: clock().toISOString(), priceSource: 'last' } } }),
       fetchMarket: (day) => fetchMarketMinute(env, day, { fetchImpl: server.fetchImpl, now: clock, sleep: async (ms) => { sleeps.push(ms); } }),
     });
@@ -503,15 +504,16 @@ test('close fill: MI_5MINS in but breadth 502 at 14:00 → later run still fetch
   };
   const run = (hm) => fillMarketClose({ health_kv: kv }, { now: () => tpe(`2026-11-30T${hm}:00`), fetchImpl, sleep: async () => {} });
   const r1400 = await run('14:00');
-  assert.deepEqual([r1400.got, r1400.errors.breadth], [['twse', 'sectors', 'futures'], { twse: 'http_502', tpex: 'http_502' }]);
+  assert.deepEqual([r1400.filled, r1400.errors], [['twse', 'sectors', 'futures'], { breadthTwse: 'http_502', breadthTpex: 'http_502' }]);
+  assert.deepEqual([kv.json('market-daily:2026-11-30').final.breadth.twse.error, kv.json('market-daily:2026-11-30').final.breadth.twse.up], ['http_502', undefined], 'the failure is recorded, no counts');
   breadthUp = true;
   calls.length = 0;
   const r1500 = await run('15:00');
-  assert.deepEqual([r1500.got, r1500.wrote], [['breadth'], true]);
+  assert.deepEqual([r1500.filled, r1500.wrote], [['breadthTwse', 'breadthTpex'], true]);
   assert.ok(calls.every((u) => u.includes('type=MS') || u.includes('highlight')), 'only the breadth sources are retried');
   assert.equal(kv.puts.length, 2);
   const final = kv.json('market-daily:2026-11-30').final;
-  assert.deepEqual([final.twse.cumValueMillion, final.breadth.twse.up, final.breadth.tpex.up], [995597, 788, 693]);
+  assert.deepEqual([final.twse.cumValueMillion, final.breadth.twse.up, final.breadth.tpex.up, final.breadth.twse.error], [995597, 788, 693, undefined]);
   assert.equal((await run('15:30')).skipped, 'already_filled');
 });
 
@@ -522,7 +524,7 @@ test('close fill: TPEx not published → only TWSE stored; snapshot keeps the la
   } });
   const { fetchImpl } = closeServer({ highlight: () => json({ date: '20261130', stat: '查無資料，請重新輸入日期查詢。' }) });
   const res = await fillMarketClose({ health_kv: kv }, { now: () => tpe('2026-11-30T15:00:00'), fetchImpl, sleep: async () => {} });
-  assert.deepEqual(res.errors.breadth, { tpex: 'not_published_yet' });
+  assert.deepEqual([res.pending, res.errors], [['breadthTpex'], undefined]);
   const final = kv.json('market-daily:2026-11-30').final.breadth;
   assert.ok(final.twse && !final.tpex);
   const snap = await readMarketSnapshot({ health_kv: kv }, { sections: ['breadth'] }, tpe('2026-11-30T16:00:00'));
