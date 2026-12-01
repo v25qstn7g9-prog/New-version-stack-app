@@ -692,5 +692,6 @@ test('market_snapshot: after the 36h intraday cache expires, a day where only se
   const out = await readMarketSnapshot({ health_kv: kv }, {}, tpe('2026-12-03T08:10:00'));
   assert.deepEqual([out.sectors.day, out.sectors.status, out.sectors.finalized, out.sectors.items[0].price, out.sectors.items[0].asOf], ['2026-12-01', 'closed', true, 120.9, '2026-12-01T05:30:00.000Z']);
   assert.deepEqual([out.futures.day, out.futures.status, out.futures.price, out.futures.contract], ['2026-12-01', 'closed', 42150, 'TX126']);
-  assert.deepEqual([out.index.twse.day, out.index.twse.reason, out.index.twse.turnover], ['2026-12-01', 'index_cache_expired', null]);
+  // 每一區各自往回找：那天指數沒有任何值，不借類股／期貨的日期。
+  assert.deepEqual([out.index.twse.day, out.index.twse.reason, out.index.twse.turnover], [null, 'no_cached_data', null]);
 });
