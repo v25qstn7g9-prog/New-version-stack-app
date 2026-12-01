@@ -352,7 +352,7 @@ export default {
       ctx.waitUntil((async () => {
         let result;
         try {
-          result = await recordIntradayMinute(env);
+          result = await recordIntradayMinute(env, { scheduledTime: event.scheduledTime });
         } catch (e) {
           // 以前例外（例如 KV 寫入被拒）會直接消失；現在留一筆心跳讓 /api/health 看得到。
           result = { ok: false, error: String(e?.message || e) };
@@ -384,11 +384,11 @@ export default {
     }
     // 新排程一定要在下面的每日健康檢查之前分派，否則會被當成 08:00 排程
     if (event && event.cron === PRE_OPEN_CRON) {
-      ctx.waitUntil(runPreOpen(env).catch((e) => console.warn("pre-open market prep failed", e?.message || e)));
+      ctx.waitUntil(runPreOpen(env, { scheduledTime: event.scheduledTime }).catch((e) => console.warn("pre-open market prep failed", e?.message || e)));
       return;
     }
     if (event && event.cron === EVENING_CRON) {
-      ctx.waitUntil(fillMarketClose(env).catch((e) => console.warn("market close fill failed", e?.message || e)));
+      ctx.waitUntil(fillMarketClose(env, { scheduledTime: event.scheduledTime }).catch((e) => console.warn("market close fill failed", e?.message || e)));
       return;
     }
     ctx.waitUntil((async () => {
