@@ -935,7 +935,7 @@ test('B: futures freshness follows 08:45–13:45 — 13:30–13:45 success is ok
   assert.match(after.futures.finalReason, /期交所日報/);
 });
 
-test('B: yesterday\'s futures before today\'s session are closed at 08:40 and stale from 08:45; index stays closed until 09:00, then stale', async () => {
+test('B: yesterday\'s futures before today\'s session are closed at 08:40 and stale from 08:45; index stays closed until 09:00, stale in session, closed with no_data_today after', async () => {
   const yesterday = '2026-11-30';
   const market = await cachedMarket();
   const kv = fakeKV({
@@ -948,9 +948,13 @@ test('B: yesterday\'s futures before today\'s session are closed at 08:40 and st
   assert.deepEqual([early.futures.status, early.futures.price, early.index.twse.status], ['closed', 41282, 'closed']);
   const futuresOpen = await at('08:50');
   assert.deepEqual([futuresOpen.futures.status, futuresOpen.index.twse.status], ['stale', 'closed']);
-  // 今天確定開市、已過 09:00 卻只有昨天的指數：PR-1 起照「今天該有資料」判 stale
+  const midday = await at('10:00');
+  assert.deepEqual([midday.index.twse.status, midday.index.twse.error], ['stale', 'no_data_today']);
+  // 13:40：股票已收盤，指數只剩昨天的值是 closed，但帶 no_data_today；期貨日盤到 13:45 仍在時段內 → stale
   const late = await at('13:40');
-  assert.deepEqual([late.futures.status, late.index.twse.status, late.index.twse.error], ['stale', 'stale', 'no_data_today']);
+  assert.deepEqual([late.futures.status, late.index.twse.status, late.index.twse.error], ['stale', 'closed', 'no_data_today']);
+  const evening = await at('15:00');
+  assert.deepEqual([evening.futures.status, evening.futures.error, evening.futures.day], ['closed', 'no_data_today', yesterday]);
   const nothing = await readMarketSnapshot({ health_kv: fakeKV({ [`market-daily:${TODAY}`]: dailyWithWeights() }) }, { sections: ['futures'] }, tpe(`${TODAY}T13:40:00`));
   assert.equal(nothing.futures.status, 'stale', 'no futures cache at all during the futures session');
 });
