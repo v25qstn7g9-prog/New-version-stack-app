@@ -1,5 +1,6 @@
 /**
- * functions/market-data.js — 大盤資料的共用純函式（市場狀態、資料狀態、MIS／MI_5MINS 解析、量比）。
+ * functions/market-data.js — 大盤資料的共用純函式（市場狀態、資料狀態、MIS／MI_5MINS 解析、量比、
+ * 類股、權值股貢獻點數、台指期與基差）。
  *
  * 每個資料區塊都帶 source / asOf（來源時間）/ fetchedAt / status：
  *   ok       正常
@@ -8,6 +9,8 @@
  *   suspect  來源給的值不合理（例如累計量變少），沒有採用
  *   closed   不在盤中；收盤後沒更新是正常的，不算 stale
  */
+
+import { parseTwseItem } from "./quote.js";
 
 // 盤中排程每分鐘跑一次；連續漏兩次才算 stale。
 export const STALE_AFTER_MS = 3 * 60 * 1000;
@@ -103,6 +106,32 @@ const round2 = (x) => (x == null ? null : Math.round(x * 100) / 100);
 export const MIS_CHANNELS = { twse: "tse_t00.tw", tpex: "otc_o00.tw" };
 const MIS_CODES = { twse: "t00", tpex: "o00" };
 
+function misDay(row) {
+  const d = String(row?.d || "");
+  return /^\d{8}$/.test(d) ? `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6)}` : null;
+}
+
+/** 指數列（大盤、櫃買、類股共用）→ 欄位或 { error }。 */
+function parseMisIndexRow(row, today) {
+  const day = misDay(row);
+  if (day !== today) return { error: "mis_not_today", sourceDay: day };
+  const tlong = Number(row.tlong);
+  const price = num(row.z);
+  const prevClose = num(row.y);
+  if (!Number.isFinite(tlong) || price == null) return { error: "mis_missing_fields" };
+  return {
+    asOf: new Date(tlong).toISOString(),
+    time: /^\d{2}:\d{2}/.test(row.t || "") ? row.t.slice(0, 5) : taipeiParts(new Date(tlong)).label,
+    price,
+    prevClose,
+    change: prevClose != null ? round2(price - prevClose) : null,
+    changePct: prevClose ? round2(((price - prevClose) / prevClose) * 100) : null,
+    open: num(row.o),
+    high: num(row.h),
+    low: num(row.l),
+  };
+}
+
 /**
  * MIS 回應 → { twse, tpex }；每個市場是指數欄位與累計張數／筆數，缺欄位或不是今天的就回 { error }。
  * m 是累計成交量（張），r 是累計成交筆數；MIS 沒有盤中累計成交金額。
@@ -113,29 +142,11 @@ export function parseMisIndices(json, today) {
   for (const [market, code] of Object.entries(MIS_CODES)) {
     const row = rows.find((r) => r?.c === code);
     if (!row) { out[market] = { error: "mis_missing_row" }; continue; }
-    const d = String(row.d || "");
-    const day = /^\d{8}$/.test(d) ? `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6)}` : null;
-    if (day !== today) { out[market] = { error: "mis_not_today", sourceDay: day }; continue; }
-    const tlong = Number(row.tlong);
-    const price = num(row.z);
-    const prevClose = num(row.y);
+    const fields = parseMisIndexRow(row, today);
     const lots = num(row.m);
-    const trades = num(row.r);
-    if (!Number.isFinite(tlong) || price == null || lots == null) { out[market] = { error: "mis_missing_fields" }; continue; }
-    const time = /^\d{2}:\d{2}/.test(row.t || "") ? row.t.slice(0, 5) : taipeiParts(new Date(tlong)).label;
-    out[market] = {
-      asOf: new Date(tlong).toISOString(),
-      time,
-      price,
-      prevClose,
-      change: prevClose != null ? round2(price - prevClose) : null,
-      changePct: prevClose ? round2(((price - prevClose) / prevClose) * 100) : null,
-      open: num(row.o),
-      high: num(row.h),
-      low: num(row.l),
-      lots,
-      trades,
-    };
+    if (fields.error) { out[market] = fields; continue; }
+    if (lots == null) { out[market] = { error: "mis_missing_fields" }; continue; }
+    out[market] = { ...fields, lots, trades: num(row.r) };
   }
   return out;
 }
@@ -243,5 +254,230 @@ export function turnoverComparison(cumLots, label, days) {
     volumeRatio: round2(cumLots / avgSame),
     projectedLots: Math.round(cumLots * avgShape),
     comparisonDays: usable.length,
+  };
+}
+
+// ── 類股指數（MIS tse_t01–t33；收盤用證交所 MI_INDEX）──────────────
+
+// t19、t32、t33 目前 MIS 回空白列，留著是因為代碼不存在時 MIS 只會略過，不必維護名單。
+export const SECTOR_CODES = Array.from({ length: 33 }, (_, i) => `t${String(i + 1).padStart(2, "0")}`);
+
+/** MIS 回應 → { items: [{ code, name, ...指數欄位 }] } 或 { error }；名稱以 MIS 的 n 為準。 */
+export function parseMisSectors(json, today) {
+  const rows = Array.isArray(json?.msgArray) ? json.msgArray : [];
+  const items = [];
+  let notToday = null;
+  for (const row of rows) {
+    if (!SECTOR_CODES.includes(row?.c)) continue;
+    const fields = parseMisIndexRow(row, today);
+    if (fields.error) { if (fields.error === "mis_not_today") notToday = fields.sourceDay; continue; }
+    items.push({ code: row.c, name: String(row.n || row.c), ...fields });
+  }
+  if (!items.length) return notToday ? { error: "mis_not_today", sourceDay: notToday } : { error: "mis_missing_row" };
+  return { items };
+}
+
+export function mergeSectors(prev, parsed, fetchedAt, source = "twse-mis") {
+  const fetchedIso = fetchedAt.toISOString();
+  const keep = prev && typeof prev === "object" ? prev : { items: [] };
+  if (!parsed || parsed.error) return { ...keep, source, fetchedAt: fetchedIso, status: "stale", error: parsed?.error || "fetch_failed" };
+  const items = parsed.items.map(({ time, ...item }) => item);
+  const asOf = items.reduce((max, it) => (it.asOf > max ? it.asOf : max), "");
+  return { source, asOf, fetchedAt: fetchedIso, status: "ok", items };
+}
+
+const stripTags = (v) => String(v ?? "").replace(/<[^>]*>/g, "").trim();
+
+/**
+ * 證交所 MI_INDEX（type=IND）→ { day, items: { 類股名稱: { close, change, changePct } } }。
+ * 漲跌點數不帶正負號，方向在「漲跌(+/-)」欄的 HTML 裡。
+ */
+export function parseMiIndexSectors(json, day) {
+  if (!json || typeof json !== "object") return { error: "mi_index_not_json" };
+  if (json.stat !== "OK") return /沒有符合條件/.test(String(json.stat || "")) ? { noData: true } : { error: `mi_index_stat:${String(json.stat || "").slice(0, 40)}` };
+  if (json.date && json.date !== day.replace(/-/g, "")) return { error: `mi_index_date:${json.date}` };
+  const items = {};
+  for (const table of Array.isArray(json.tables) ? json.tables : []) {
+    if (!/價格指數/.test(String(table?.title || ""))) continue;
+    const f = Array.isArray(table.fields) ? table.fields : [];
+    const col = (re, fallback) => { const i = f.findIndex((x) => re.test(x)); return i >= 0 ? i : fallback; };
+    const iName = col(/^指數$/, 0), iClose = col(/收盤指數/, 1), iSign = col(/漲跌\(\+\/-\)/, 2), iPts = col(/漲跌點數/, 3), iPct = col(/漲跌百分比/, 4);
+    for (const r of Array.isArray(table.data) ? table.data : []) {
+      const name = stripTags(r[iName]);
+      const close = num(r[iClose]);
+      if (!/類指數$/.test(name) || close == null) continue;
+      const sign = stripTags(r[iSign]) === "-" ? -1 : 1;
+      const pts = num(r[iPts]);
+      const pct = num(r[iPct]);
+      items[name] = { close, change: pts == null ? null : sign * Math.abs(pts), changePct: pct == null ? null : sign * Math.abs(pct) };
+    }
+  }
+  return Object.keys(items).length ? { day, items } : { noData: true };
+}
+
+// ── 權值股貢獻點數（估算）──────────────────────────────────
+
+export const WEIGHT_POOL_SIZE = 30;
+export const WEIGHT_TOP = 10;
+const TSMC = "2330";
+
+const rocDay = (s) => {
+  const m = /^(\d{3})(\d{2})(\d{2})$/.exec(String(s || ""));
+  return m ? `${Number(m[1]) + 1911}-${m[2]}-${m[3]}` : null;
+};
+
+/**
+ * 前一交易日市值權重：已發行普通股數 × 收盤價 ÷ 上市普通股總市值。
+ * sharesText 是 t187ap03_L 原文（約 1.3MB），只用 regex 取兩個欄位，不整份 JSON.parse，省 Worker CPU。
+ * 存託憑證（91 開頭）的股數是原股數、價格是 TDR 價，不能相乘，也不在加權指數裡。
+ */
+export function computeWeights(sharesText, dayAll) {
+  if (!Array.isArray(dayAll)) return { error: "stock_day_all_not_array" };
+  const shares = new Map();
+  for (const m of String(sharesText || "").matchAll(/"公司代號":"([^"]*)"[^}]*?"已發行普通股數或TDR原股發行股數":"([^"]*)"/g)) {
+    const n = num(m[2]);
+    if (n > 0 && !/^91/.test(m[1])) shares.set(m[1].trim(), n);
+  }
+  if (!shares.size) return { error: "shares_missing" };
+  let basisDay = null;
+  let total = 0;
+  const caps = [];
+  for (const r of dayAll) {
+    const s = shares.get(r?.Code);
+    const close = num(r?.ClosingPrice);
+    if (!s || !(close > 0)) continue;
+    basisDay ||= rocDay(r.Date);
+    const cap = s * close;
+    total += cap;
+    caps.push({ code: r.Code, name: String(r.Name || r.Code).trim(), cap, close });
+  }
+  if (!caps.length || !basisDay) return { error: "market_cap_empty" };
+  caps.sort((a, b) => b.cap - a.cap);
+  return {
+    basisDay,
+    stocks: caps.length,
+    totalMarketCapMillion: Math.round(total / 1e6),
+    pool: caps.slice(0, WEIGHT_POOL_SIZE).map(({ code, name, cap, close }) => ({ code, name, weight: Math.round((cap / total) * 1e6) / 1e6, close })),
+  };
+}
+
+/** MIS 個股列 → { code: { price, prevClose, asOf } }；價格規則沿用 quote.js（z，沒有就 trade.z／pz）。 */
+export function parseMisStocks(json, today, codes) {
+  const rows = Array.isArray(json?.msgArray) ? json.msgArray : [];
+  const out = {};
+  for (const row of rows) {
+    if (!codes.includes(row?.c) || misDay(row) !== today) continue;
+    const q = parseTwseItem(row);
+    if (!q) continue;
+    out[row.c] = { price: q.price, prevClose: q.prevClose, asOf: q.asOfDate };
+  }
+  return out;
+}
+
+/**
+ * 貢獻點數 ≈ 加權指數昨收 × 權重 × 個股漲跌幅（估算，非證交所公布）。
+ * basis 是當天 market-daily 的 weights；twse 是同一批 MIS 的大盤。
+ */
+export function mergeWeights(prev, parsed, twse, fetchedAt, source = "twse-mis") {
+  const fetchedIso = fetchedAt.toISOString();
+  const keep = prev && typeof prev === "object" ? prev : { items: [] };
+  if (!parsed || parsed.error) return { ...keep, source, fetchedAt: fetchedIso, status: "stale", error: parsed?.error || "fetch_failed" };
+  if (!parsed.basis?.pool?.length) return { source, method: "estimate", fetchedAt: fetchedIso, status: "partial", reason: "weights_not_prepared", items: [] };
+  const indexPrev = twse?.prevClose ?? null;
+  let asOf = "";
+  const items = parsed.basis.pool.slice(0, WEIGHT_TOP).map(({ code, name, weight }) => {
+    const q = parsed.stocks?.[code];
+    const ok = q?.price > 0 && q?.prevClose > 0;
+    if (ok && q.asOf > asOf) asOf = q.asOf;
+    const pct = ok ? (q.price - q.prevClose) / q.prevClose : null;
+    return {
+      code, name,
+      weightPct: Math.round(weight * 1e5) / 1e3,
+      price: ok ? q.price : null,
+      prevClose: q?.prevClose ?? null,
+      changePct: pct == null ? null : round2(pct * 100),
+      points: pct == null || indexPrev == null ? null : round2(indexPrev * weight * pct),
+    };
+  });
+  const priced = items.filter((it) => it.points != null);
+  const top = priced.length ? round2(priced.reduce((s, it) => s + it.points, 0)) : null;
+  const tsmc = items.find((it) => it.code === TSMC)?.points ?? null;
+  const indexChange = twse?.change ?? null;
+  return {
+    source,
+    method: "estimate",
+    basisDay: parsed.basis.basisDay,
+    asOf: asOf || twse?.asOf || null,
+    fetchedAt: fetchedIso,
+    status: priced.length === items.length && indexPrev != null ? "ok" : "partial",
+    indexPrevClose: indexPrev,
+    indexChange,
+    items,
+    topPoints: top,
+    othersPoints: top != null && indexChange != null && priced.length === items.length ? round2(indexChange - top) : null,
+    tsmcPoints: tsmc,
+    indexChangeExTsmc: tsmc != null && indexChange != null ? round2(indexChange - tsmc) : null,
+  };
+}
+
+// ── 台指期近月與基差 ────────────────────────────────────────
+
+/** MIS 期貨代號 TX + 月(2 碼) + 年尾數，例如 TX126 = 2026-12；年份取離今天最近的那個十年。 */
+export function contractMonthOf(code, today) {
+  const m = /^TX(\d{2})(\d)$/.exec(String(code || ""));
+  if (!m) return null;
+  const month = Number(m[1]);
+  if (month < 1 || month > 12) return null;
+  const year = Number(today.slice(0, 4));
+  let y = Math.floor(year / 10) * 10 + Number(m[2]);
+  if (y < year - 1) y += 10;
+  return `${y}-${pad(month)}`;
+}
+
+/** futures_side.txt → 近月台指期欄位或 { error }。這個檔沒有 tlong，用 d + t 組台北時間。 */
+export function parseMisFutures(json, today) {
+  const rows = Array.isArray(json?.msgArray) ? json.msgArray : [];
+  const row = rows.find((r) => /^TX\d{3}$/.test(r?.c || ""));
+  if (!row) return { error: "futures_missing_row" };
+  const day = misDay(row);
+  if (day !== today) return { error: "mis_not_today", sourceDay: day };
+  const price = num(row.z);
+  const time = /^\d{2}:\d{2}:\d{2}$/.test(row.t || "") ? row.t : null;
+  if (price == null || !time) return { error: "mis_missing_fields" };
+  const prevSettle = num(row.y);
+  return {
+    asOf: new Date(`${day}T${time}+08:00`).toISOString(),
+    contract: row.c,
+    name: String(row.n || row.c),
+    contractMonth: contractMonthOf(row.c, today),
+    price,
+    prevSettle,
+    change: prevSettle != null ? round2(price - prevSettle) : null,
+    changePct: prevSettle ? round2(((price - prevSettle) / prevSettle) * 100) : null,
+    high: num(row.h),
+    low: num(row.l),
+  };
+}
+
+export const basisOf = (futuresPrice, indexPrice) => {
+  if (!(futuresPrice > 0) || !(indexPrice > 0)) return { basis: null, basisPct: null };
+  const basis = round2(futuresPrice - indexPrice);
+  return { basis, basisPct: round2((basis / indexPrice) * 100) };
+};
+
+/** 基差只用同一分鐘的大盤；大盤這一分鐘沒抓到就不算，避免拿舊指數配新期貨。 */
+export function mergeFutures(prev, parsed, twseThisMinute, fetchedAt, source = "twse-mis-futures") {
+  const fetchedIso = fetchedAt.toISOString();
+  const keep = prev && typeof prev === "object" ? prev : {};
+  if (!parsed || parsed.error) return { ...keep, source, fetchedAt: fetchedIso, status: "stale", error: parsed?.error || "fetch_failed" };
+  const indexOk = twseThisMinute && !twseThisMinute.error;
+  return {
+    source,
+    fetchedAt: fetchedIso,
+    status: "ok",
+    ...parsed,
+    indexPrice: indexOk ? twseThisMinute.price : null,
+    indexAsOf: indexOk ? twseThisMinute.asOf : null,
+    ...basisOf(parsed.price, indexOk ? twseThisMinute.price : null),
   };
 }

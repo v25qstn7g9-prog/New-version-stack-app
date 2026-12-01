@@ -13,14 +13,14 @@
  *   intraday:<YYYY-MM-DD>   { v:1, day, bars:{ <代號>: [[HH:MM, o, h, l, c, n], ...] } }
  *   - 每天只有一個 key、每分鐘覆寫一次 → 一個交易日約 271 次寫入（帳號共用的 KV 每日寫入額度有限）
  *   - 36 小時 TTL：只暫存「今天（以及盤後／隔天早上還看得到昨天）」，之後自動消失
- *   - market：大盤指數與累計成交量（functions/market-snapshot.js），跟分 K 同一次寫入
+ *   - market：大盤、類股、權值股貢獻、台指期（functions/market-snapshot.js），跟分 K 同一次寫入
  *
  * 只寫在盤中（台北 09:00–13:45、週一到週五）；休市日抓到的報價不是今天的，會被丟掉、不寫入。
  */
 import { onRequestGet as quoteGet } from "./quote.js";
 import { marketClosed } from "./market-calendar.js";
 import { setPriceQualityCard } from "./health-check.js";
-import { fetchMisIndices, mergeMarket } from "./market-snapshot.js";
+import { fetchMarketMinute, failedMinute, mergeMarket } from "./market-snapshot.js";
 
 // 每分鐘一次的盤中 cron（UTC 01:00–05:59 = 台北 09:00–13:59；程式內再收斂到 13:45）。
 // 星期欄一定要用 MON-FRI：Cloudflare 的數字星期 1 = 週日，寫 1-5 會變成週日到週四、週五不跑。
@@ -283,8 +283,8 @@ export async function recordIntradayMinute(env, deps = {}) {
   const sleep = deps.sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
   const start = taipei(now);
   // 大盤 MIS 批次一分鐘只打一次，結果併進下面同一次 put（不增加 KV 寫入次數）。
-  const marketTask = (deps.fetchMarket || fetchMisIndices)(start.day)
-    .catch((e) => ({ twse: { error: String(e?.message || e) }, tpex: { error: String(e?.message || e) } }));
+  const marketTask = (deps.fetchMarket || ((day) => fetchMarketMinute(env, day)))(start.day)
+    .catch((e) => failedMinute(String(e?.message || e)));
 
   // 一次取價就寫。Cron 若在函式裡睡 45 秒，免費方案常在 put 之前被掐掉。
   const samples = Object.fromEntries(symbols.map((s) => [s, []]));
