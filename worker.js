@@ -99,7 +99,7 @@ import { isKnownSyncToken, isSiHubReadToken } from "./functions/portfolio-sync.j
 import { handleOpenAiActions } from "./functions/openai-actions.js";
 import { handleAssetOAuth, verifyAssetAccessToken, readAssetMcpSyncToken } from "./functions/asset-mcp-oauth.js";
 import { runCalendarCheck } from "./functions/market-calendar.js";
-import { PRE_OPEN_CRON, EVENING_CRON, prepareMarketDaily, ensureMarketDaily, runPreOpen, fillMarketClose } from "./functions/market-snapshot.js";
+import { PRE_OPEN_CRON, EVENING_CRON, prepareMarketDaily, runPreOpen, fillMarketClose } from "./functions/market-snapshot.js";
 import {
   onRequestGet as pendingTradesGetHandler,
   onRequestPost as pendingTradesPostHandler,
@@ -360,9 +360,6 @@ export default {
         await noteIntradayRun(env, result);
         if (result && result.skipped === "outside_market_hours") {
           await archiveIntradayDay(env);
-        } else {
-          // 08:00／盤前都沒準備到今天的 market-daily 時補一次；已準備好只多一次 KV 讀取。
-          try { await ensureMarketDaily(env); } catch (e) { console.warn("market daily ensure failed", e?.message || e); }
         }
         // 13:36、13:45 記帳提醒（只在那兩分鐘真的動作；沒設定 LINE 就跳過）
         try { await runDailyReminder(env); } catch (e) { console.warn("daily reminder failed", e?.message || e); }

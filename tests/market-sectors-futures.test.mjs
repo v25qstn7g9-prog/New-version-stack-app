@@ -362,7 +362,7 @@ test('close fill: all three sources in one run → one write; afterwards already
   const sleeps = [];
   const { calls, fetchImpl } = closeServer();
   const res = await fillMarketClose({ health_kv: kv }, { now: () => tpe('2026-11-30T15:00:00'), fetchImpl, sleep: async (ms) => { sleeps.push(ms); } });
-  assert.deepEqual([res.wrote, res.got], [true, ['twse', 'sectors', 'futures']]);
+  assert.deepEqual([res.wrote, res.filled], [true, ['twse', 'sectors', 'futures']]);
   assert.equal(kv.puts.length, 1);
   assert.deepEqual(sleeps, [2500], 'gap between the two www.twse.com.tw requests');
   assert.equal(calls.length, 3);
@@ -386,13 +386,13 @@ test('close fill: sources succeed at different runs — each success is written 
   const run = (hm) => fillMarketClose(env, { now: () => tpe(`2026-11-30T${hm}:00`), fetchImpl, sleep: async () => {} });
 
   const r1400 = await run('14:00');
-  assert.deepEqual([r1400.got, r1400.errors, r1400.wrote], [['twse'], { sectors: 'not_published_yet', futures: 'not_published_yet' }, true]);
+  assert.deepEqual([r1400.filled, r1400.pending, r1400.wrote], [['twse'], ['sectors', 'futures'], true]);
   ready.miIndex = true;
   const r1500 = await run('15:00');
-  assert.deepEqual([r1500.got, r1500.wrote], [['sectors'], true]);
+  assert.deepEqual([r1500.filled, r1500.wrote], [['sectors'], true]);
   ready.taifex = true;
   const r1530 = await run('15:30');
-  assert.deepEqual([r1530.got, r1530.wrote], [['futures'], true]);
+  assert.deepEqual([r1530.filled, r1530.wrote], [['futures'], true]);
   assert.equal(kv.puts.length, 3, 'at most one write per source');
   const final = kv.json('market-daily:2026-11-30').final;
   assert.ok(final.twse && final.sectors && final.futures);
@@ -400,7 +400,7 @@ test('close fill: sources succeed at different runs — each success is written 
   assert.equal(calls.length, 3 + 2 + 1, 'a source already in final is not fetched again');
 });
 
-test('close fill: sources taking turns to 502 — every earlier success survives to 19:30; a run with nothing new writes nothing', async () => {
+test('close fill: sources taking turns to 502 — every earlier success survives to 19:30; failures are recorded once, not cleared', async () => {
   const kv = fakeKV({ 'market-daily:2026-11-30': { v: 1, day: '2026-11-30', calendar: { closed: false } } });
   const up = { mi5: false, miIndex: false, taifex: false };
   const bad = () => new Response('Bad Gateway', { status: 502 });
@@ -416,16 +416,21 @@ test('close fill: sources taking turns to 502 — every earlier success survives
     return fillMarketClose({ health_kv: kv }, { now: () => tpe(`2026-11-30T${hm}:00`), fetchImpl, sleep: async () => {} });
   };
 
-  assert.deepEqual((await run('14:00', { mi5: true })).got, ['twse']);
+  const r1400 = await run('14:00', { mi5: true });
+  assert.deepEqual([r1400.filled, r1400.errors], [['twse'], { sectors: 'http_502', futures: 'TAIFEX HTTP 502' }]);
+  const recorded = kv.json('market-daily:2026-11-30').final;
+  assert.deepEqual([recorded.sectors.error, recorded.futures.error, recorded.sectors.items], ['http_502', 'TAIFEX HTTP 502', undefined], 'failure reasons ride the same write');
   const r1500 = await run('15:00', {});
-  assert.deepEqual([r1500.got, r1500.wrote, r1500.errors], [[], false, { sectors: 'http_502', futures: 'TAIFEX HTTP 502' }]);
-  assert.deepEqual((await run('17:00', { miIndex: true })).got, ['sectors']);
+  assert.deepEqual([r1500.filled, r1500.wrote, r1500.errors], [undefined, false, { sectors: 'http_502', futures: 'TAIFEX HTTP 502' }], 'same failures → no extra write');
+  assert.equal(kv.json('market-daily:2026-11-30').final.twse.cumValueMillion, 995597, 'a failed run keeps the earlier success');
+  assert.deepEqual((await run('17:00', { miIndex: true })).filled, ['sectors']);
   const last = await run('19:30', { taifex: true });
-  assert.deepEqual([last.got, last.wrote], [['futures'], true]);
+  assert.deepEqual([last.filled, last.wrote], [['futures'], true]);
   assert.equal(kv.puts.length, 3);
   const final = kv.json('market-daily:2026-11-30').final;
   assert.deepEqual([final.twse.cumValueMillion, final.sectors.source, final.futures.price], [995597, 'twse-mi-index', 41282]);
   assert.ok(!calls.slice(3).some((u) => u.includes('MI_5MINS')), 'MI_5MINS not asked again after it succeeded');
+  assert.deepEqual([final.sectors.error, final.futures.error], [undefined, undefined], 'a later success replaces the recorded failure');
 
   const kv2 = fakeKV({ 'market-daily:2026-11-30': { v: 1, day: '2026-11-30', calendar: { closed: false } } });
   const nothing = closeServer({ mi5: false, miIndex: () => json(NO_DATA), taifex: () => new Response(TAIFEX_INTRADAY) });
@@ -588,25 +593,24 @@ const withTick = (code, hms) => ({
   msgArray: MIS.msgArray.map((r) => (r?.c === code ? { ...r, tlong: String(Date.parse(`${TODAY}T${hms}+08:00`)), t: hms } : r)),
 });
 
-test('intraday: without stock quotes and with the index down, sectors or futures alone never trigger the minute write', async () => {
+test('intraday: without stock quotes every minute still writes once; sectors and futures ride along even with the index down', async () => {
   const kv = fakeKV();
   const run = (hms, parsed) => recordIntradayMinute({ health_kv: kv, INTRADAY_SYMBOLS: '0050' }, {
     now: () => tpe(`${TODAY}T${hms}`), marketClosed: async () => false, scanSymbols: async () => [],
-    fetchQuotes: async () => ({ quotes: {} }), fetchMarket: async () => parsed,
+    fetchQuotes: async () => ({ quotes: {} }), fetchMarket: async () => parsed, prepareMarket: async () => ({ prep: null }),
   });
   const writes = () => kv.puts.filter((p) => p.k === `intraday:${TODAY}`).length;
   const live = { ...parseMisIndices(MIS, TODAY), sectors: parseMisSectors(MIS, TODAY), weights: { basis: null, stocks: {} }, futures: parseMisFutures(FUTURES, TODAY) };
   const indexDown = { ...live, twse: { error: 'http_502' }, tpex: { error: 'http_502' } };
 
   await run('09:00:05', indexDown);
-  await run('13:27:05', indexDown);
-  assert.equal(writes(), 0, 'PR-1 writes nothing here, so neither does PR-2');
-
+  assert.equal(writes(), 1, 'the failure is stored so the reader can show it');
   await run('09:01:05', live);
   await run('09:02:05', indexDown);
-  assert.equal(writes(), 2, 'once an index cache exists PR-1 writes every minute; sectors and futures ride along');
+  assert.equal(writes(), 3, 'one write per minute, never more');
   const doc = kv.json(`intraday:${TODAY}`);
-  assert.deepEqual([doc.market.twse.status, doc.market.sectors.status, doc.market.futures.status], ['stale', 'ok', 'ok']);
+  assert.deepEqual([doc.market.twse.status, doc.market.twse.error, doc.market.sectors.status, doc.market.futures.status], ['stale', 'http_502', 'ok', 'ok']);
+  assert.equal(doc.market.twse.price, live.twse.price, 'the 09:01 index survives the 09:02 failure');
 });
 
 test('weights: index stuck at 09:30 while stocks tick to 10:51 → previous estimate kept, stale with index_stale', () => {

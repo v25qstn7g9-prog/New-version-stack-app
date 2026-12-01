@@ -188,8 +188,18 @@ export function mergeMarketMinute(prev, parsed, fetchedAt, source = "twse-mis") 
   next.push(point);
   next.sort((a, b) => labelToMinute(a[0]) - labelToMinute(b[0]));
   const { time, lots, trades, ...fields } = parsed;
-  return { source, asOf: parsed.asOf, fetchedAt: fetchedIso, status: "ok", ...fields, turnover: next };
+  // 昨收／開高低偶爾缺：沿用上一筆的值，標 partial 並列出缺哪些。
+  const missing = OPTIONAL_INDEX_FIELDS.filter((k) => fields[k] == null);
+  for (const k of missing) if (keep[k] != null) fields[k] = keep[k];
+  if (missing.includes("prevClose") && fields.prevClose != null) {
+    fields.change = round2(fields.price - fields.prevClose);
+    fields.changePct = fields.prevClose ? round2(((fields.price - fields.prevClose) / fields.prevClose) * 100) : null;
+  }
+  if (!missing.length) return { source, asOf: parsed.asOf, fetchedAt: fetchedIso, status: "ok", ...fields, turnover: next };
+  return { source, asOf: parsed.asOf, fetchedAt: fetchedIso, status: "partial", ...fields, missing, turnover: next };
 }
+
+const OPTIONAL_INDEX_FIELDS = ["prevClose", "open", "high", "low"];
 
 /**
  * 盤前 08:30–08:59 的 MIS。只有「今天的資料、來源時間在 08:30–09:00、z 有值」才當試撮值；
