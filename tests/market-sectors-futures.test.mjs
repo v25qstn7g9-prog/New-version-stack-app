@@ -973,12 +973,13 @@ test('B: yesterday\'s futures before today\'s session are closed at 08:40 and st
   assert.equal(nothing.futures.status, 'stale', 'no futures cache at all during the futures session');
 });
 
-test('C: pre-open 08:45–08:57 futures go into intraday:<day>.market.futures — at most one write per 5-minute slot, none after 08:57', async () => {
+test('C: pre-open futures go into intraday:<day>.market.futures — only scheduled minutes :45/:50/:55 fetch and write, none once 08:57 has passed', async () => {
   const settled = { twse: { status: 'ok', comparisonDays: 5, days: [] }, tpex: {} };
   const kv = fakeKV({ [`market-daily:${TODAY}`]: dailyWithWeights({ prev5: settled }) });
   const futuresAsked = [];
-  const run = (hm) => runPreOpen({ health_kv: kv }, {
-    now: () => tpe(`${TODAY}T${hm}:00`), marketClosedStatus: async () => OPEN, sleep: async () => {},
+  const run = (hm, late = 0) => runPreOpen({ health_kv: kv }, {
+    now: () => new Date(tpe(`${TODAY}T${hm}:00`).getTime() + late), scheduledTime: tpe(`${TODAY}T${hm}:00`).getTime(),
+    marketClosedStatus: async () => OPEN, sleep: async () => {},
     fetchImpl: async () => new Response('x', { status: 502 }),
     fetchPreOpen: async () => ({ twse: { error: `trial_${hm}` }, tpex: { error: `trial_${hm}` } }),
     fetchPreOpenFutures: async (day) => {
@@ -987,7 +988,7 @@ test('C: pre-open 08:45–08:57 futures go into intraday:<day>.market.futures �
     },
   });
   for (let m = 30; m <= 59; m++) await run(`08:${m}`);
-  assert.deepEqual(futuresAsked, Array.from({ length: 15 }, (_, i) => `08:${45 + i}`), 'futures only from 08:45');
+  assert.deepEqual(futuresAsked, ['08:45', '08:50', '08:55'], 'futures only on the scheduled minutes from 08:45');
   const keys = kv.puts.map((p) => p.k);
   assert.equal(keys.filter((k) => k.startsWith('market-daily:')).length, 6, 'trial writes unchanged');
   assert.equal(keys.filter((k) => k === `intraday:${TODAY}`).length, 3, '08:45 / 08:50 / 08:55');
@@ -1132,7 +1133,7 @@ const taifexWith = (pairs) => pairs.reduce((html, [from, to]) => html.replace(fr
 const NO_HIGH = ['>41305</td>', '>-</td>'];
 const NO_CHANGE = [['<span class="red">▲1932</span>', '-'], ['<span class="red">▲4.91%</span>', '-']];
 
-test('close write budget: every source failing in turn all day (502 / HTML / 503 / network) → no write until the 19:30 wrap-up', async () => {
+test('close writes: every source failing in turn all day (502 / HTML / 503 / network) → no write until the 19:30 wrap-up', async () => {
   const kv = fakeKV(closeDay());
   let n = 0;
   const fetchImpl = async () => FAILURES[n++ % FAILURES.length]();
@@ -1142,12 +1143,12 @@ test('close write budget: every source failing in turn all day (502 / HTML / 503
   assert.equal(results.at(-1).wrote, true);
   assert.equal(kv.puts.length, 1);
   const doc = kv.json('market-daily:2026-11-30');
-  assert.equal(doc.closeWrites, 1);
+  assert.equal(doc.closeWrites, undefined, 'no write counter kept in KV');
   assert.ok(doc.final.twse.error && ['sectors', 'futures'].every((k) => lastError(doc.final[k], 'closeFill')));
   assert.ok(['twse', 'sectors', 'futures'].every((k) => doc.final[k].status === 'stale'));
 });
 
-test('close write budget: failures and improving reports alternating all day → at most 3 writes, the last run saves the newest merge', async () => {
+test('close writes: failures and improving reports alternating all day → only runs with new data write, at most once per scheduled run', async () => {
   const kv = fakeKV(closeDay());
   const plan = {
     // 每一輪各來源的回應：失敗、不完整報表、完整報表交錯
@@ -1176,23 +1177,17 @@ test('close write budget: failures and improving reports alternating all day →
     step = plan[hm];
     if ((await closeRun(kv, hm, fetchImpl)).wrote) wrote.push(hm);
   }
-  assert.deepEqual(wrote, ['14:00', '15:00', '19:30'], 'two writes for new data, the third held for the wrap-up');
-  assert.equal(kv.puts.length, 3);
+  // 17:00–19:00 只有失敗原因在變，不寫；19:30 拿回跟 16:30 一樣的報表，KV 已是最新，也不用寫。
+  assert.deepEqual(wrote, ['14:00', '15:00', '15:30', '16:00', '16:30'], 'only runs with new data write');
+  assert.equal(kv.puts.length, wrote.length, 'at most one write per scheduled run');
   const doc = kv.json('market-daily:2026-11-30');
-  assert.equal(doc.closeWrites, 3);
   assert.deepEqual([doc.final.twse.status, doc.final.twse.minutes.at(-1)[4], doc.final.twse.missing], ['partial', '13:29:55', ['close_row']]);
   assert.deepEqual([doc.final.futures.high, doc.final.futures.change, doc.final.futures.status], [41305, 1932, 'ok'], 'high and change each kept from whichever report had them');
   assert.equal(doc.final.sectors.status, 'ok');
   assert.equal(doc.final.sectors.items['半導體類指數'].close, 1415.66);
-
-  // 預算用完後就算拿到完整報表也不再寫
-  const full = closeServer();
-  const after = await closeRun(kv, '19:45', full.fetchImpl);
-  assert.deepEqual([after.wrote, after.deferred], [false, true]);
-  assert.equal(kv.puts.length, 3);
 });
 
-test('close write budget: a run that finalizes everything may use the reserved last write; nothing is fetched afterwards', async () => {
+test('close writes: once everything is final, later runs fetch nothing and write nothing', async () => {
   const kv = fakeKV(closeDay());
   const ready = { mi5: true, miIndex: false, taifex: false };
   const { calls, fetchImpl } = closeServer({
@@ -1205,10 +1200,10 @@ test('close write budget: a run that finalizes everything may use the reserved l
   ready.taifex = true;
   const done = await closeRun(kv, '15:30', fetchImpl);
   assert.deepEqual([done.filled, done.wrote], [['futures'], true]);
-  assert.equal(kv.json('market-daily:2026-11-30').closeWrites, 3);
   const before = calls.length;
   for (const hm of CLOSE_RUNS.slice(3)) assert.equal((await closeRun(kv, hm, fetchImpl)).skipped, 'already_filled');
   assert.equal(calls.length, before);
+  assert.equal(kv.puts.length, 3);
 });
 
 test('sectors close: rows are checked against the known set — a sector seen intraday but missing from MI_INDEX stays partial and is retried', async () => {

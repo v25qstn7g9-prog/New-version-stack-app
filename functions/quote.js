@@ -238,10 +238,12 @@ export function parseTwseItem(item) {
   };
 }
 
-async function fetchTwseBatch(symbols, debug = false) {
-  const exCh = symbols
-    .map((s) => s === "TAIEX" ? "tse_t00.tw" : `tse_${s}.tw`)
-    .join("|");
+// misTap（選用）：呼叫端要在同一次 MIS 批次裡多帶的頻道（盤中排程的大盤、類股、權值股），
+// 成功時把原始回應放回 misTap.json、最後失敗時放 misTap.error，讓呼叫端自己解析，不必再打一次 MIS。
+async function fetchTwseBatch(symbols, debug = false, misTap = null) {
+  const channels = symbols.map((s) => s === "TAIEX" ? "tse_t00.tw" : `tse_${s}.tw`);
+  for (const ch of misTap?.channels || []) if (!channels.includes(ch)) channels.push(ch);
+  const exCh = channels.join("|");
 
   const url =
     `https://mis.twse.com.tw/stock/api/getStockInfo.jsp` +
@@ -255,6 +257,7 @@ async function fetchTwseBatch(symbols, debug = false) {
   if (!data || !Array.isArray(data.msgArray)) {
     throw new Error("TWSE invalid response");
   }
+  if (misTap) misTap.json = data;
 
   const quotes = {};
 
@@ -301,9 +304,9 @@ async function fetchTwseBatch(symbols, debug = false) {
   return quotes;
 }
 
-async function fetchTwseWithRetry(symbols, debug = false) {
+async function fetchTwseWithRetry(symbols, debug = false, misTap = null) {
   try {
-    return await fetchTwseBatch(symbols, debug);
+    return await fetchTwseBatch(symbols, debug, misTap);
   } catch (e1) {
     const msg1 = String(e1?.message || e1);
     const httpMatch = msg1.match(/^HTTP (\d+)$/);
@@ -319,7 +322,7 @@ async function fetchTwseWithRetry(symbols, debug = false) {
     await new Promise((resolve) => setTimeout(resolve, 250));
 
     try {
-      return await fetchTwseBatch(symbols, debug);
+      return await fetchTwseBatch(symbols, debug, misTap);
     } catch (e2) {
       // 證交所偶爾連續回 502／503（2026-10-29 盤中實測）：失敗得快就再等一下試第三次，
       // 但整體要在 App 等待上限（9 秒）內，所以前兩次已經花超過 3 秒就不再試。
@@ -328,7 +331,7 @@ async function fetchTwseWithRetry(symbols, debug = false) {
       if ([500, 502, 503, 504, 522, 524].includes(status2) && Date.now() - started < 3000) {
         await new Promise((resolve) => setTimeout(resolve, 700));
         try {
-          return await fetchTwseBatch(symbols, debug);
+          return await fetchTwseBatch(symbols, debug, misTap);
         } catch (e3) {
           throw new Error(`TWSE: ${msg1}; retry: ${msg2}; retry2: ${e3?.message || e3}`);
         }
@@ -718,9 +721,10 @@ export async function onRequestGet(context) {
     const twseStarted = Date.now();
     if (twseSymbols.length) {
       try {
-        Object.assign(quotes, await fetchTwseWithRetry(twseSymbols, debug));
+        Object.assign(quotes, await fetchTwseWithRetry(twseSymbols, debug, context.misTap));
       } catch (e) {
         twseError = String(e?.message || e).slice(0, 160);
+        if (context.misTap) context.misTap.error = twseError;
         errors.push("TWSE 報價來源暫時失敗");
       }
     }
