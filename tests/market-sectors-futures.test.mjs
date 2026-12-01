@@ -7,7 +7,7 @@ import {
   sectorItems, sectorErrors, sectorRoster, sectorGaps,
 } from '../functions/market-data.js';
 import { parseTxRows, regularCloseOf } from '../functions/taifex-tx.js';
-import { fetchMarketMinute, mergeMarket, prepareMarketDaily, runPreOpen, fillMarketClose, readMarketSnapshot } from '../functions/market-snapshot.js';
+import { fetchMarketMinute, mergeMarket, prepareMarketDaily, runPreOpen, fillMarketClose, readMarketSnapshot, fetchPreOpenFutures } from '../functions/market-snapshot.js';
 import { recordIntradayMinute } from '../functions/intraday.js';
 import { handlePreparedAssetMcp } from '../functions/ai-connector-prepared.js';
 
@@ -953,6 +953,53 @@ test('B: yesterday\'s futures before today\'s session are closed at 08:40 and st
   assert.deepEqual([late.futures.status, late.index.twse.status, late.index.twse.error], ['stale', 'stale', 'no_data_today']);
   const nothing = await readMarketSnapshot({ health_kv: fakeKV({ [`market-daily:${TODAY}`]: dailyWithWeights() }) }, { sections: ['futures'] }, tpe(`${TODAY}T13:40:00`));
   assert.equal(nothing.futures.status, 'stale', 'no futures cache at all during the futures session');
+});
+
+test('B: pre-open 08:45–08:59 — today\'s futures ride the pre-open slot writes (still 6 a day) and are read before the first intraday minute', async () => {
+  const settled = { twse: { status: 'ok', comparisonDays: 5, days: [] }, tpex: {} };
+  const kv = fakeKV({ [`market-daily:${TODAY}`]: dailyWithWeights({ prev5: settled }) });
+  const futuresAsked = [];
+  const run = (hm) => runPreOpen({ health_kv: kv }, {
+    now: () => tpe(`${TODAY}T${hm}:00`), marketClosedStatus: async () => OPEN, sleep: async () => {},
+    fetchImpl: async () => new Response('x', { status: 502 }),
+    // 試撮的失敗原因每分鐘都不同：每一格都有東西要寫，用來看期貨會不會多寫
+    fetchPreOpen: async () => ({ twse: { error: `trial_${hm}` }, tpex: { error: `trial_${hm}` } }),
+    fetchPreOpenFutures: async (day) => {
+      futuresAsked.push(hm);
+      return parseMisFutures(futuresAt(`${hm}:00`, { z: String(42000 + Number(hm.slice(3))) }), day);
+    },
+  });
+  const results = [];
+  for (let m = 30; m <= 59; m++) results.push(await run(`08:${m}`));
+  assert.deepEqual(futuresAsked, Array.from({ length: 15 }, (_, i) => `08:${45 + i}`), 'futures only from 08:45');
+  assert.equal(kv.puts.length, 6, 'one write per 5-minute slot, futures included — no extra writes');
+  assert.deepEqual(results.filter((r) => r.wrote).map((r) => r.slot), ['08:30', '08:35', '08:40', '08:45', '08:50', '08:55']);
+  const saved = kv.json(`market-daily:${TODAY}`).preOpen.futures;
+  assert.deepEqual([saved.asOf, saved.price, saved.status, saved.basis, saved.basisReason], ['2026-12-01T00:55:00.000Z', 42055, 'ok', null, 'index_pre_open']);
+
+  // 09:00 前還沒有 intraday：讀取端用盤前的期貨，放寬到盤前寫入間隔才算 stale
+  const read = async (hm, store = kv) => (await readMarketSnapshot({ health_kv: store }, { sections: ['futures'] }, tpe(`${TODAY}T${hm}:00`))).futures;
+  const at0858 = await read('08:58');
+  assert.deepEqual([at0858.day, at0858.status, at0858.price, at0858.contractMonth], [TODAY, 'ok', 42055, '2026-12']);
+  // 08:55 那格寫的是 08:55 的值，到 09:00 前都可能沒有新的寫入：5 分鐘後仍是 ok（盤中 3 分鐘就算 stale）
+  assert.equal((await read('09:00')).status, 'ok', 'pre-open writes every 5 minutes');
+  assert.equal((await read('09:03')).status, 'stale', 'no newer value 8 minutes later');
+
+  // 09:00 第一分鐘盤中期貨失敗：沿用盤前的值，標 stale 並帶這次失敗
+  kv.data.set(`intraday:${TODAY}`, JSON.stringify({ v: 1, day: TODAY, bars: {}, market: { futures: { source: 'twse-mis-futures', status: 'stale', error: 'http_502', fetchedAt: '2026-12-01T01:00:05.000Z' } } }));
+  const failed = await read('09:00');
+  assert.deepEqual([failed.status, failed.error, failed.price, failed.day], ['stale', 'http_502', 42055, TODAY]);
+  // 盤中有值之後就以盤中為準
+  const market = await cachedMarket('09:01:20');
+  kv.data.set(`intraday:${TODAY}`, JSON.stringify({ v: 1, day: TODAY, bars: {}, market: { ...market, futures: { ...market.futures, asOf: '2026-12-01T01:01:03.000Z' } } }));
+  assert.equal((await read('09:01')).price, 42117);
+});
+
+test('B: pre-open futures — a night-session tick dated today (before 08:45) is not taken as today\'s day session', async () => {
+  const at = (t) => fetchPreOpenFutures(TODAY, { fetchImpl: async () => json(futuresAt(t)) });
+  assert.deepEqual(await at('04:59:58'), { error: 'futures_not_open' });
+  assert.equal((await at('08:45:03')).price, 42117);
+  assert.deepEqual(await fetchPreOpenFutures(TODAY, { fetchImpl: async () => new Response(MIS_BLOCKED) }), { error: 'not_json' });
 });
 
 test('A: close fill — a TAIFEX report missing fields is partial, uses the intraday value, and is completed by a later run', async () => {

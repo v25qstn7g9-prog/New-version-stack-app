@@ -310,7 +310,7 @@ test('daily prep: cold start walks back 5 trading days (holiday skipped via cale
   assert.equal(doc.calendar.closed, false);
 
   await runPreOpen({ health_kv: kv }, { ...deps, fetchPreOpen, now: () => tpe('2026-12-01T08:50:00') });
-  assert.equal(calls.length, 5, 'already prepared → no MI_5MINS');
+  assert.equal(calls.filter((u) => u.includes('MI_5MINS')).length, 5, 'already prepared → no MI_5MINS');
 });
 
 test('daily prep: a confirmed trading day without MI_5MINS data stays a gap; no sixth day is pulled in', async () => {
@@ -1589,6 +1589,9 @@ test('subrequest budget: after the Lunar New Year break with both calendar sourc
 
     await runPreOpen(env, base('08:30'));
     used.preOpen = take();
+    // 08:45 起盤前多抓台指期 futures_side（這裡 503）；同一分鐘逢 10 的補建也一起跑
+    await runPreOpen(env, base('08:50'));
+    used.preOpenFutures = take();
     // 冷啟動：連假每一天都還沒判斷過，MI_5MINS 一次只打兩份
     await prepareMarketDaily({ health_kv: fakeKV() }, base('08:00'));
     used.coldPrepare = take();
@@ -1607,9 +1610,10 @@ test('subrequest budget: after the Lunar New Year break with both calendar sourc
     // 行事曆一次排程只讀一次（證交所 match＋fetch、辦公日曆 2026 年 match＋fetch = 4），不隨回溯天數增加
     assert.deepEqual(used, {
       preOpen: 4 + 2 + 2 + 1, // MI_5MINS 2/9、2/6＋權重 2＋MIS 試撮
+      preOpenFutures: 4 + 1 + 2 + 1 + 1, // MI_5MINS 剩 2/5＋權重 2＋MIS 試撮＋台指期
       coldPrepare: 4 + 2 + 2, // 連假頭兩天沒資料，記成 noDataDays；權重 2
-      intradayPrep: 4 + 1 + 2, // 剩 2/5；權重來源一直失敗，每次補建都再試
-      intradayMinute: 4 + 1 + 2, // 今天休市檢查與補建共用同一份行事曆；上一次補建沒存回 intraday，2/5 與權重再抓一次
+      intradayPrep: 4 + 2, // 五天已在盤前補齊（連假仍是未驗證的推論，只查行事曆不再抓）；權重來源一直失敗，每次補建都再試
+      intradayMinute: 4 + 2, // 今天休市檢查與補建共用同一份行事曆；權重再試一次
       close: 4 + 3, // 當日 MI_5MINS＋MI_INDEX＋期交所日報
     });
   });

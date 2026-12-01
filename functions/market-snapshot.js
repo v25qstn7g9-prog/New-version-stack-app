@@ -7,13 +7,14 @@
  *                           twse／tpex 含指數欄位與 turnover [[HH:MM, 張, 筆], ...]；
  *                           sectors 是以類股代碼為 key 的狀態表 { codes: { tNN: { name, value, error } } }（見 market-data.js）；
  *                           prep = 盤中補建的 { calendar, prev5, weights }，讀取時與 market-daily 合併
- *   market-daily:<day>      { v, day, calendar, prev5:{ twse, tpex }, weights, preOpen:{ twse, tpex, slot },
+ *   market-daily:<day>      { v, day, calendar, prev5:{ twse, tpex }, weights, preOpen:{ twse, tpex, futures?, slot },
  *                             final:{ twse, sectors, futures }, sectorNames:{ tNN: 名稱 } }
  *                           sectorNames 是當天盤中看過的類股代碼→名稱，收盤時跟著寫，隔天對前日清單用
  *                           寫入次數（一天）：
  *                           - 08:00 準備（行事曆＋前 5 日＋權重）1 次；08:00 沒跑到時由第一個盤中排程補 1 次
  *                           - 08:30–08:59 盤前：MIS 每分鐘打，但每 5 分鐘一格最多寫 1 次（≤6 次），
- *                             前 5 日或權重不齊時的補抓也併在這幾次裡，不會單獨為它們寫
+ *                             前 5 日或權重不齊時的補抓也併在這幾次裡，不會單獨為它們寫；
+ *                             08:45 台指期開盤後的期貨快取（preOpen.futures）也搭這幾次，09:00 起改由盤中排程寫 intraday
  *                           - 盤中 0 次：補建只寫進 intraday 那一次 put；唯一例外是盤前行事曆失敗、
  *                             盤中才查到休市，補記休市 1 次（recordMarketClosed）
  *                           - 收盤後（14:00、15:00–19:30 每 30 分）：盤中補建落地；MI_5MINS、MI_INDEX、期交所日報
@@ -58,10 +59,10 @@ const MI5_FETCHES_PER_RUN = 2;
  *   行事曆 calendarSession：證交所 3（match＋fetch＋put）＋辦公日曆每年 3，往回 31 天最多跨兩年 → 9
  *   MI_5MINS rwd MI5_FETCHES_PER_RUN 2＋OpenAPI 備援 1（只有「最近交易日」那一格）→ 3
  *   權重（還沒算好時）：股數＋STOCK_DAY_ALL 2；基準日檢查走同一份行事曆，不另打
- *   盤前 MIS 1；收盤 MI_5MINS＋MI_INDEX＋期交所日報 3
- * 最壞是盤前那一分鐘：9＋3＋2＋1 = 15。tests/market-snapshot.test.mjs 的預算測試以長假後＋行事曆全失敗驗證。
+ *   盤前 MIS 試撮 1＋08:45 起台指期 futures_side 1；收盤 MI_5MINS＋MI_INDEX＋期交所日報 3
+ * 最壞是 08:45 之後的盤前那一分鐘：9＋3＋2＋2 = 16。tests/market-snapshot.test.mjs 的預算測試以長假後＋行事曆全失敗驗證。
  */
-export const SUBREQUEST_BUDGET = 15;
+export const SUBREQUEST_BUDGET = 16;
 // 證交所 rwd 短時間連打會被暫時封鎖 IP，循序且間隔送出。
 const TWSE_GAP_MS = 2500;
 const FETCH_TIMEOUT_MS = 8000;
@@ -308,6 +309,21 @@ export async function fetchPreOpenMis(today, { fetchImpl = fetch } = {}) {
   } catch (e) {
     const error = errText(e);
     return { twse: { error }, tpex: { error } };
+  }
+}
+
+/**
+ * 盤前 08:45 起的台指期：只打 futures_side.txt。夜盤收在 05:00、日期也是今天，
+ * 來源時間早於 08:45 的不是今天日盤，當作還沒開盤。
+ */
+export async function fetchPreOpenFutures(today, { fetchImpl = fetch } = {}) {
+  try {
+    const { json } = await fetchJson(MIS_FUTURES_URL, { fetchImpl, headers: { referer: MIS_REFERER } });
+    const parsed = parseMisFutures(json, today);
+    if (parsed.asOf && taipeiParts(new Date(parsed.asOf)).minuteOfDay < FUTURES_OPEN_MINUTE) return { error: "futures_not_open" };
+    return parsed;
+  } catch (e) {
+    return { error: errText(e) };
   }
 }
 
@@ -632,10 +648,14 @@ function mergePreOpenMarket(prev, parsed, fetchedAt) {
 }
 
 const preOpenKey = (b) => JSON.stringify([b?.status, b?.asOf, b?.price, b?.prevClose, b?.reason, b?.error, b?.missing]);
+const futuresKey = (b) => JSON.stringify([b?.status, b?.asOf, b?.price, b?.prevSettle, b?.high, b?.low, b?.error, b?.missing]);
+// 09:00 前加權指數還沒開盤，盤前的期貨沒有同一分鐘的指數可算基差。
+const PRE_OPEN_INDEX = { error: "pre_open" };
 
 /**
  * 盤前 08:30–08:59 每分鐘：MIS 試撮每分鐘打，寫入以 5 分鐘一格、一格最多一次（≤6 次），
  * 值沒變就不寫。08:00 沒準備好、或前 5 日不齊（每 10 分鐘）時順便補，併在同一次寫入。
+ * 08:45 台指期日盤開盤後同一分鐘也抓 futures_side，結果放 preOpen.futures，一樣只搭這幾格的寫入。
  */
 export async function runPreOpen(env, deps = {}) {
   deps = withRunCalendar(deps);
@@ -655,15 +675,25 @@ export async function runPreOpen(env, deps = {}) {
     return { ok: true, skipped: "holiday", wrote: prep.changed };
   }
 
-  const parsed = await (deps.fetchPreOpen || fetchPreOpenMis)(p.day, { fetchImpl: deps.fetchImpl || fetch });
+  const fetchImpl = deps.fetchImpl || fetch;
+  const futuresOpen = p.minuteOfDay >= FUTURES_OPEN_MINUTE;
+  const [parsed, futuresParsed] = await Promise.all([
+    (deps.fetchPreOpen || fetchPreOpenMis)(p.day, { fetchImpl }),
+    futuresOpen ? (deps.fetchPreOpenFutures || fetchPreOpenFutures)(p.day, { fetchImpl }) : null,
+  ]);
   const fetchedAt = now.toISOString();
+  const keptFutures = doc.preOpen?.futures;
+  const futures = futuresOpen ? mergeFutures(keptFutures, futuresParsed, PRE_OPEN_INDEX, now) : keptFutures;
   const preOpen = {
     twse: mergePreOpenMarket(doc.preOpen?.twse, parsed?.twse, fetchedAt),
     tpex: mergePreOpenMarket(doc.preOpen?.tpex, parsed?.tpex, fetchedAt),
+    ...(futures ? { futures } : {}),
   };
-  const preOpenChanged = ["twse", "tpex"].some((m) => preOpenKey(preOpen[m]) !== preOpenKey(doc.preOpen?.[m]));
+  const preOpenChanged = ["twse", "tpex"].some((m) => preOpenKey(preOpen[m]) !== preOpenKey(doc.preOpen?.[m]))
+    || (futuresOpen && futuresKey(futures) !== futuresKey(keptFutures));
   const result = {
     ok: true, slot, trial: { twse: preOpen.twse.status, tpex: preOpen.tpex.status },
+    ...(futuresOpen ? { futures: futures.status } : {}),
     ...(prep.comparisonDays != null ? { comparisonDays: prep.comparisonDays } : {}),
     ...(prep.weights ? { weights: prep.weights } : {}),
   };
@@ -932,6 +962,18 @@ const LOOKUP = {
 const LOOKUP_KEYS = Object.keys(LOOKUP);
 
 /**
+ * 今天盤中還沒有值（09:00 前根本還沒有 intraday）時，台指期改看盤前寫在 market-daily 的 preOpen.futures。
+ * 盤中那一分鐘失敗時沿用盤前的值、標 stale 並帶這次失敗。preOpenCache 讓讀取端放寬到盤前的寫入間隔。
+ */
+function withPreOpenCache(k, block, todayDaily, today) {
+  const early = k === "futures" && todayDaily?.day === today ? todayDaily.preOpen?.futures : null;
+  if (!early || LOOKUP[k].has(block)) return block;
+  if (!LOOKUP[k].has(early)) return block || early;
+  const cached = { ...early, preOpenCache: true };
+  return block?.error ? { ...cached, status: "stale", error: block.error, fetchedAt: block.fetchedAt || cached.fetchedAt } : cached;
+}
+
+/**
  * 每一區各自往回找最近一次有值的區塊。當天第一次 MIS 就失敗時，intraday 裡只有 { error }，
  * 不能擋住前一交易日的值；這時帶回前一交易日的值，並附上較新那次失敗（failure）。
  * intraday:<day> 只留 36 小時；過期後退到 market-daily 收盤補的 final（留 10 天），連假後也找得到最後一個交易日。
@@ -955,7 +997,7 @@ async function latestMarkets(env, today, todayDaily, todayIntraday, todayError =
     const market = intradays.get(day)?.market;
     for (const k of LOOKUP_KEYS) {
       if (found[k]) continue;
-      const block = market?.[k];
+      const block = day === today ? withPreOpenCache(k, market?.[k], todayDaily, today) : market?.[k];
       if (LOOKUP[k].has(block)) found[k] = { day, block };
       else if (block?.error && !failure[k]) failure[k] = { error: block.error, fetchedAt: block.fetchedAt || null };
       else if (block && day === today && !MARKETS.includes(k)) pending[k] = block;
@@ -1308,7 +1350,8 @@ function futuresBlock(block, day, daily, state, now, twse) {
   const session = futuresSession(day, final?.contractMonth || block?.contractMonth || null);
   const closeTime = futuresCloseLabel(session);
   const contract = { ...contractFields(block?.contractMonth, block?.contract ?? null, block?.name ?? null, day), closeTime };
-  const live = block?.price && day === state.today ? freshness(block, state, now, { session }) : "closed";
+  const staleAfter = block?.preOpenCache ? { staleAfterMs: PRE_OPEN_STALE_MS } : {};
+  const live = block?.price && day === state.today ? freshness(block, state, now, { session, ...staleAfter }) : "closed";
   const intraday = block?.price
     ? {
       price: block.price, prevSettle: block.prevSettle ?? null, change: block.change ?? null, changePct: block.changePct ?? null,
