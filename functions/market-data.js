@@ -79,14 +79,26 @@ export function marketState(now, holiday = { closed: null, reason: null }) {
   return { ...base, session, marketDay: true, holiday: null, settlementDay: p.day === settlementDate };
 }
 
-/** 讀取時才決定 status：盤中看時間，盤外一律 closed。stored 是收集時記下的 status。 */
-export function freshness(block, state, now) {
+/**
+ * 這個時段是不是「該有資料在跑」。行事曆不明（unknown）時看時鐘：落在時段內就當可能在跑，
+ * 讓 freshness 用時間判 ok／stale，不擅自宣告收盤。
+ */
+export function isLiveSession(state, now, session = "open") {
+  if (state?.session === session) return true;
+  if (state?.session !== "unknown") return false;
+  const m = taipeiParts(now).minuteOfDay;
+  return session === "pre_open" ? m >= PRE_OPEN && m < OPEN : m >= OPEN && m < CLOSE;
+}
+
+/** 讀取時才決定 status：時段內看時間，確定不在時段內才 closed。 */
+export function freshness(block, state, now, { session = "open", staleAfterMs = STALE_AFTER_MS } = {}) {
   if (!block) return null;
-  if (state?.session !== "open") return "closed";
+  if (!isLiveSession(state, now, session)) return "closed";
   if (block.status === "suspect") return "suspect";
   const asOf = Date.parse(block.asOf || "");
-  if (!Number.isFinite(asOf) || now.getTime() - asOf > STALE_AFTER_MS) return "stale";
-  return block.error ? "stale" : "ok";
+  if (!Number.isFinite(asOf) || now.getTime() - asOf > staleAfterMs) return "stale";
+  if (block.error) return "stale";
+  return block.status === "partial" ? "partial" : "ok";
 }
 
 const num = (v) => {
@@ -152,7 +164,12 @@ export function mergeMarketMinute(prev, parsed, fetchedAt, source = "twse-mis") 
     return { ...keep, source, fetchedAt: fetchedIso, status: "stale", error: parsed?.error || "fetch_failed", turnover };
   }
   const last = turnover[turnover.length - 1];
-  if (last && labelToMinute(last[0]) <= labelToMinute(parsed.time) && parsed.lots < last[1]) {
+  // 邊緣快取偶爾回較舊的一分鐘：不能讓舊價格蓋掉新的，也不能讓量序列跟 asOf 對不起來。
+  const keptAsOf = Date.parse(keep.asOf || "");
+  if ((Number.isFinite(keptAsOf) && Date.parse(parsed.asOf) < keptAsOf) || (last && labelToMinute(parsed.time) < labelToMinute(last[0]))) {
+    return { ...keep, source, fetchedAt: fetchedIso, status: "stale", error: "source_time_regressed", turnover };
+  }
+  if (last && parsed.lots < last[1]) {
     return { ...keep, source, fetchedAt: fetchedIso, status: "suspect", error: "cumulative_volume_decreased", turnover };
   }
   const point = [parsed.time, parsed.lots, parsed.trades];
@@ -161,6 +178,40 @@ export function mergeMarketMinute(prev, parsed, fetchedAt, source = "twse-mis") 
   next.sort((a, b) => labelToMinute(a[0]) - labelToMinute(b[0]));
   const { time, lots, trades, ...fields } = parsed;
   return { source, asOf: parsed.asOf, fetchedAt: fetchedIso, status: "ok", ...fields, turnover: next };
+}
+
+/**
+ * 盤前 08:30–08:59 的 MIS。只有「今天的資料、來源時間在 08:30–09:00、z 有值」才當試撮值；
+ * 只有昨收或還是前一交易日的資料就標 partial 並寫明原因，不拿昨收冒充試撮。
+ */
+export function parsePreOpenMis(json, today) {
+  const rows = Array.isArray(json?.msgArray) ? json.msgArray : [];
+  const out = {};
+  for (const [market, code] of Object.entries(MIS_CODES)) {
+    const row = rows.find((r) => r?.c === code);
+    if (!row) { out[market] = { error: "mis_missing_row" }; continue; }
+    const d = String(row.d || "");
+    const day = /^\d{8}$/.test(d) ? `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6)}` : null;
+    const tlong = Number(row.tlong);
+    const asOf = Number.isFinite(tlong) && tlong > 0 ? new Date(tlong).toISOString() : null;
+    if (day !== today) { out[market] = { asOf, status: "partial", reason: "mis_not_today", sourceDay: day, price: null, prevClose: null }; continue; }
+    const minute = asOf ? taipeiParts(new Date(tlong)).minuteOfDay : NaN;
+    const price = num(row.z);
+    const prevClose = num(row.y);
+    if (price == null || !(minute >= PRE_OPEN && minute < OPEN)) {
+      out[market] = { asOf, status: "partial", reason: price == null ? "no_trial_price" : "not_pre_open_time", price: null, prevClose };
+      continue;
+    }
+    out[market] = {
+      asOf,
+      status: "ok",
+      price,
+      prevClose,
+      change: prevClose != null ? round2(price - prevClose) : null,
+      changePct: prevClose ? round2(((price - prevClose) / prevClose) * 100) : null,
+    };
+  }
+  return out;
 }
 
 // ── 證交所 MI_5MINS（每 5 秒委託成交統計）──────────────────────
