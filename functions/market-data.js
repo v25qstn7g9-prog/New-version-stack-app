@@ -219,25 +219,38 @@ export function parsePreOpenMis(json, today) {
 const MI5_FIELDS = { trades: "累積成交筆數", lots: "累積成交數量", value: "累積成交金額" };
 const MI5_DEFAULT_INDEX = { trades: 5, lots: 6, value: 7 };
 
-function hhmmss(raw) {
-  const s = String(raw || "").replace(/\D/g, "");
-  return s.length === 6 ? [Number(s.slice(0, 2)), Number(s.slice(2, 4)), Number(s.slice(4))] : null;
+// 一份全日報表約 3,240 列，每列都跑 regex 會吃掉幾 ms CPU；"HH:MM:SS"／"HHMMSS" 直接讀字元碼。
+const digit = (s, i) => s.charCodeAt(i) - 48;
+
+/** 5 秒列的時間 → 它累計到的分鐘（HH:MM:SS 秒數不為 0 就算到下一分鐘）；格式不對回 -1。 */
+function minuteOf5Sec(raw) {
+  let s = typeof raw === "string" ? raw : String(raw ?? "");
+  if (s.length !== 8 && s.length !== 6) s = s.replace(/\D/g, "");
+  const step = s.length === 8 ? 3 : s.length === 6 ? 2 : 0;
+  if (!step) return -1;
+  const h = digit(s, 0) * 10 + digit(s, 1);
+  const m = digit(s, step) * 10 + digit(s, step + 1);
+  const sec = digit(s, step * 2) * 10 + digit(s, step * 2 + 1);
+  if (!(h >= 0 && h < 24 && m >= 0 && m < 60 && sec >= 0 && sec < 60)) return -1;
+  return h * 60 + m + (sec > 0 ? 1 : 0);
 }
 
 /**
  * 5 秒列 → 每分鐘一列 [HH:MM, 累計張數, 累計筆數, 累計金額(百萬元)]。
  * HH:MM 表示「累計到 HH:MM:00 為止」：取 (HH:MM-1:00, HH:MM:00] 這一分鐘的最後一列，
  * 跟盤中 MIS 在 HH:MM 剛過時取的累計量對齊。開盤 09:00:00 那列還沒有成交，會略過。
+ * 從尾端往回掃：時間先用 timeOf 讀，每分鐘只對最後一筆有效列呼叫 valuesOf 轉數字。
  */
-export function minuteRowsFrom5Sec(rows) {
-  const byLabel = new Map();
-  for (const r of rows) {
-    const t = hhmmss(r.time);
-    if (!t || r.lots == null || r.trades == null) continue;
-    const minute = t[0] * 60 + t[1] + (t[2] > 0 ? 1 : 0);
-    byLabel.set(minute, [minuteToLabel(minute), r.lots, r.trades, r.value]);
+export function minuteRowsFrom5Sec(rows, timeOf = (r) => r?.time, valuesOf = (r) => r) {
+  const byMinute = new Map();
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const minute = minuteOf5Sec(timeOf(rows[i]));
+    if (minute < 0 || byMinute.has(minute)) continue;
+    const r = valuesOf(rows[i]);
+    if (r.lots == null || r.trades == null) continue;
+    byMinute.set(minute, [minuteToLabel(minute), r.lots, r.trades, r.value]);
   }
-  return [...byLabel.entries()].sort((a, b) => a[0] - b[0]).map(([, row]) => row);
+  return [...byMinute.entries()].sort((a, b) => a[0] - b[0]).map(([, row]) => row);
 }
 
 /** rwd 版（有 date 參數）：{ minutes } 或 { noData: true } 或 { error }。 */
@@ -251,14 +264,14 @@ export function parseMi5Rwd(json) {
     idx[k] = i >= 0 ? i : MI5_DEFAULT_INDEX[k];
   }
   const data = Array.isArray(json.data) ? json.data : [];
-  const minutes = minuteRowsFrom5Sec(data.map((r) => ({ time: r[0], trades: num(r[idx.trades]), lots: num(r[idx.lots]), value: num(r[idx.value]) })));
+  const minutes = minuteRowsFrom5Sec(data, (r) => r?.[0], (r) => ({ trades: num(r[idx.trades]), lots: num(r[idx.lots]), value: num(r[idx.value]) }));
   return minutes.length ? { minutes } : { noData: true };
 }
 
 /** OpenAPI 版（只有最近一個完整交易日、沒有日期欄位）。 */
 export function parseMi5OpenApi(json) {
   if (!Array.isArray(json)) return { error: "mi5_openapi_not_array" };
-  const minutes = minuteRowsFrom5Sec(json.map((r) => ({ time: r?.Time, trades: num(r?.AccTransaction), lots: num(r?.AccTradeVolume), value: num(r?.AccTradeValue) })));
+  const minutes = minuteRowsFrom5Sec(json, (r) => r?.Time, (r) => ({ trades: num(r.AccTransaction), lots: num(r.AccTradeVolume), value: num(r.AccTradeValue) }));
   return minutes.length ? { minutes } : { noData: true };
 }
 
