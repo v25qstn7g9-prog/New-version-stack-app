@@ -219,8 +219,9 @@ function indexDeps(env) {
 // 既有欄位不動，只多帶排程快取裡的上市成交量摘要（讀 KV，不打外部來源）。
 async function readIndex(env, options) {
   const index = await readMarketIndex(indexDeps(env), options);
-  const { turnover, reason } = await readTaiexTurnover(env);
-  return { ...index, turnover, ...(turnover ? {} : { turnoverReason: reason }) };
+  const { turnover, reason, status, error } = await readTaiexTurnover(env);
+  // KV 讀取失敗時多帶 unavailable 與錯誤，和「快取裡沒有」分開。
+  return { ...index, turnover, ...(turnover ? {} : { turnoverReason: reason, ...(status ? { turnoverStatus: status, turnoverError: error } : {}) }) };
 }
 
 const FX_SYMBOL = "USDTWD";

@@ -20,7 +20,7 @@
 import { onRequestGet as quoteGet } from "./quote.js";
 import { calendarSession } from "./market-calendar.js";
 import { setPriceQualityCard } from "./health-check.js";
-import { fetchMisIndices, mergeMarket, ensureMarketDaily, recordMarketClosed } from "./market-snapshot.js";
+import { fetchMisIndices, mergeMarket, ensureMarketDaily, recordMarketClosed, KvReadError } from "./market-snapshot.js";
 
 // 每分鐘一次的盤中 cron（UTC 01:00–05:59 = 台北 09:00–13:59；程式內再收斂到 13:45）。
 // 星期欄一定要用 MON-FRI：Cloudflare 的數字星期 1 = 週日，寫 1-5 會變成週日到週四、週五不跑。
@@ -327,30 +327,35 @@ export async function recordIntradayMinute(env, deps = {}) {
     if (bar) bars[sym] = bar;
   }
   const key = KV_PREFIX + start.day;
+  // 讀取失敗和「今天還沒有文件」要分開：讀不到時舊的分 K、大盤序列可能都還在，拿空文件寫回會整天洗掉。
   const readDoc = async () => {
+    let text;
+    try { text = await env.health_kv.get(key); } catch (e) { throw new KvReadError(key, e); }
     let d = null;
-    try {
-      const text = await env.health_kv.get(key);
-      d = text ? JSON.parse(text) : null;
-    } catch {
-      d = null;
+    if (text) {
+      try { d = JSON.parse(text); } catch (e) { throw new KvReadError(key, e); }
     }
     return !d || d.day !== start.day || typeof d.bars !== "object" ? { v: 1, day: start.day, bars: {} } : d;
   };
   const [market, prep] = await Promise.all([marketTask, prepTask]);
+  let doc;
+  try {
+    doc = await readDoc();
+  } catch (e) {
+    if (!(e instanceof KvReadError)) throw e;
+    return { ok: false, reason: "kv_read_failed", error: e.message, wrote: false };
+  }
   if (!Object.keys(bars).length) {
     // 這一分鐘完全沒有可用報價：盤中仍要記品質（連續失敗也要警示）；
     // 開盤前幾分鐘與收盤集合競價時個股常沒有成交價，但大盤 MIS 的新值或失敗原因都要存——
     // 當天還沒有快取時，讀取端退回前一交易日也要看得到這次的 error。仍是這一分鐘唯一一次寫入。
     const marketError = market?.twse?.error || market?.tpex?.error || null;
-    const doc = await readDoc();
     await applyQuality(doc);
     doc.market = mergeMarket(doc.market, market, now, prep);
     await env.health_kv.put(key, JSON.stringify(doc), { expirationTtl: TTL_SECONDS });
     return { ok: true, skipped: "no_fresh_quotes", ...(marketError ? { marketError } : {}) };
   }
 
-  const doc = await readDoc();
   for (const [sym, bar] of Object.entries(bars)) doc.bars[sym] = mergeBar(doc.bars[sym], bar);
   await applyQuality(doc);
   doc.market = mergeMarket(doc.market, market, now, prep);
