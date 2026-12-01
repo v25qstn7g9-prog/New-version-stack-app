@@ -105,16 +105,26 @@ const finalMissing = (final) => mi5Missing(final?.minutes);
 const completeMinutes = (minutes) => Boolean(minutes?.length) && !mi5Missing(minutes).length;
 
 /**
- * 當日累計量用哪一份：完整的 MI_5MINS 定案值優先；不完整時跟盤中 MIS 比，
- * 累計到較晚分鐘的那份才用（同一分鐘用 MI_5MINS，有官方筆數）。回傳 { final, complete }，final 為 null 表示用 MIS。
+ * 分鐘列最後一列的來源時間（ms）。分鐘標籤是「累計到 HH:MM:00」，13:29:55 也標 13:30，
+ * 所以比新舊一律看第 5 欄的秒數；舊格式沒有秒數時只知道落在 (HH:MM-1:00, HH:MM:00]，取最早的 5 秒格，寧可當舊。
+ */
+function minutesSourceMs(day, minutes) {
+  const last = minutes?.[minutes.length - 1];
+  if (!last) return -Infinity;
+  const time = typeof last[4] === "string" ? last[4] : `${minuteToLabel(labelToMinute(last[0]) - 1)}:05`;
+  return Date.parse(`${day}T${time}+08:00`);
+}
+
+/**
+ * 當日累計量用哪一份：完整的 MI_5MINS 定案值優先；不完整時跟盤中 MIS 比來源時間（含秒），
+ * 較新的那份才用（同一時刻用 MI_5MINS，有官方筆數）。回傳 { final, complete }，final 為 null 表示用 MIS。
  */
 function pickTurnover(daily, day, market, block) {
   const final = daily?.day === day ? usableFinal(daily, market) : null;
   if (!final) return { final: null, complete: false };
   if (!finalMissing(final).length) return { final, complete: true };
-  const finalLast = final.minutes[final.minutes.length - 1][0];
-  const misLast = block?.turnover?.[block.turnover.length - 1]?.[0];
-  return misLast && labelToMinute(misLast) > labelToMinute(finalLast) ? { final: null, complete: false } : { final, complete: false };
+  const misAt = block?.turnover?.length ? Date.parse(block.asOf || "") : NaN;
+  return misAt > minutesSourceMs(day, final.minutes) ? { final: null, complete: false } : { final, complete: false };
 }
 
 const prev5Days = (doc) => doc?.prev5?.twse?.comparisonDays ?? -1;
@@ -131,7 +141,8 @@ const prev5Key = (b) => JSON.stringify([
 
 /**
  * market-daily 與盤中補建（intraday:<day>.market.prep）合併：行事曆取有定論的；
- * 前 5 日取較新的那份（每次補建都從合併後的結果出發，較新的就包含舊的天數與最新的缺日、失敗原因）。
+ * 前 5 日取比較天數多的那份，一樣多才取較新的（每次補建都從合併後的結果出發，較新的通常包含舊的天數，
+ * 但不能讓一份天數較少的新結果蓋掉較完整的舊結果）。
  */
 function withPrep(daily, prep, day) {
   const base = daily?.day === day ? daily : { v: 1, day };
@@ -139,7 +150,8 @@ function withPrep(daily, prep, day) {
   const out = { ...base };
   if (prep.calendar && base.calendar?.closed == null && (prep.calendar.closed != null || !base.calendar)) out.calendar = prep.calendar;
   const at = (doc) => Date.parse(doc?.prev5?.twse?.fetchedAt || "") || -Infinity;
-  if (prep.prev5 && (!base.prev5 || at(prep) > at(base))) out.prev5 = prep.prev5;
+  const more = prev5Days(prep) - prev5Days(base);
+  if (prep.prev5 && (!base.prev5 || more > 0 || (more === 0 && at(prep) > at(base)))) out.prev5 = prep.prev5;
   return out;
 }
 
@@ -214,15 +226,21 @@ function completeOrError(got) {
   return missing.length ? { error: `mi5_incomplete:${missing.join(",")}` } : got;
 }
 
+/**
+ * KV 裡各日 market-daily 已完整的日子（當天收盤補的 final、它的前 5 日）。每份文件只存當時抓到的部分，
+ * 要把範圍內每一份都合併；已經有 PREV_DAYS 個完整交易日比下一份文件的日期新，再舊的就不可能落在前 5 日內，才停。
+ */
 async function knownDaysFromKv(env, candidates) {
   const known = new Map();
   for (const day of candidates) {
+    let newer = 0;
+    for (const d of known.keys()) if (d > day) newer++;
+    if (newer >= PREV_DAYS) break;
     const doc = await readJson(env, DAILY_PREFIX + day);
-    if (!doc) continue;
+    if (doc?.day !== day) continue;
     const final = usableFinal(doc, "twse");
-    if (final && completeMinutes(final.minutes)) known.set(day, final.minutes);
+    if (final && completeMinutes(final.minutes) && !known.has(day)) known.set(day, final.minutes);
     for (const d of doc.prev5?.twse?.days || []) if (completeMinutes(d?.minutes) && !known.has(d.day)) known.set(d.day, d.minutes);
-    if (doc.prev5?.twse?.days?.length) break;
   }
   return known;
 }
@@ -468,7 +486,7 @@ export async function fillMarketClose(env, deps = {}) {
   const last = got.minutes[got.minutes.length - 1];
   const candidate = {
     source: MI5_SOURCE,
-    asOf: new Date(`${p.day}T${last[4] || `${last[0]}:00`}+08:00`).toISOString(),
+    asOf: new Date(minutesSourceMs(p.day, got.minutes)).toISOString(),
     fetchedAt,
     status: "ok",
     cumLots: last[1],
@@ -481,7 +499,7 @@ export async function fillMarketClose(env, deps = {}) {
   // 不完整的新報表不能蓋掉較完整的舊值（例如舊的有金額、新的沒有）。
   const keptMissing = kept?.minutes?.length ? finalMissing(kept) : null;
   const better = !keptMissing || missing.length < keptMissing.length
-    || (missing.length === keptMissing.length && labelToMinute(last[0]) > labelToMinute(kept.minutes[kept.minutes.length - 1][0]));
+    || (missing.length === keptMissing.length && minutesSourceMs(p.day, got.minutes) > minutesSourceMs(p.day, kept.minutes));
   if (better) {
     doc.final = { ...(doc.final || {}), twse: candidate };
     changed = true;
