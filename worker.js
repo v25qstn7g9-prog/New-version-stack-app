@@ -99,6 +99,7 @@ import { isKnownSyncToken, isSiHubReadToken } from "./functions/portfolio-sync.j
 import { handleOpenAiActions } from "./functions/openai-actions.js";
 import { handleAssetOAuth, verifyAssetAccessToken, readAssetMcpSyncToken } from "./functions/asset-mcp-oauth.js";
 import { runCalendarCheck } from "./functions/market-calendar.js";
+import { PRE_OPEN_CRON, EVENING_CRON, prepareMarketDaily, runPreOpen, fillMarketClose } from "./functions/market-snapshot.js";
 import {
   onRequestGet as pendingTradesGetHandler,
   onRequestPost as pendingTradesPostHandler,
@@ -376,7 +377,18 @@ export default {
         // 主動異常通知走既有收盤排程。失敗只留固定日誌，不能影響上面的記帳與推播。
         try { await runProactiveAnomalies(env, { hook: HOOK_AFTER_CLOSE }); }
         catch { console.warn("proactive anomaly scan failed"); }
+        // 當日 MI_5MINS 通常 14:00 還沒公布，拿不到就交給 15:00 起的盤後排程
+        try { await fillMarketClose(env); } catch (e) { console.warn("market close fill failed", e?.message || e); }
       })());
+      return;
+    }
+    // 新排程一定要在下面的每日健康檢查之前分派，否則會被當成 08:00 排程
+    if (event && event.cron === PRE_OPEN_CRON) {
+      ctx.waitUntil(runPreOpen(env).catch((e) => console.warn("pre-open market prep failed", e?.message || e)));
+      return;
+    }
+    if (event && event.cron === EVENING_CRON) {
+      ctx.waitUntil(fillMarketClose(env).catch((e) => console.warn("market close fill failed", e?.message || e)));
       return;
     }
     ctx.waitUntil((async () => {
@@ -387,6 +399,8 @@ export default {
       // 08:00 的健康檢查排程順帶看待確認交易與系統／同步異常。不在每分鐘 cron 裡跑。
       try { await runProactiveAnomalies(env, { hook: HOOK_DAILY_HEALTH }); }
       catch { console.warn("proactive anomaly scan failed"); }
+      // 前 5 個交易日同時間的成交量，一天算一次（盤前排程只在沒算齊時補）
+      try { await prepareMarketDaily(env); } catch (e) { console.warn("market daily prep failed", e?.message || e); }
     })());
   },
 };

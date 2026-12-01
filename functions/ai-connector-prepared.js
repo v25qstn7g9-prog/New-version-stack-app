@@ -26,8 +26,9 @@ import { readIntradayBars } from "./intraday.js";
 import { onRequestGet as pendingTradesGet } from "./pending-trades.js";
 import { marketClosedStatus } from "./market-calendar.js";
 import { INDEX_SYMBOL, isIndexAlias, normalizeQuoteSymbol, readMarketIndex } from "./market-index.js";
+import { readMarketSnapshot, readIndexTurnover, readTaiexTurnover, SNAPSHOT_SECTIONS, TURNOVER_INTERVALS } from "./market-snapshot.js";
 
-const SERVER = { name: "z-infinity-assets", version: "1.3.0" };
+const SERVER = { name: "z-infinity-assets", version: "1.4.0" };
 const SUPPORTED_PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26"];
 const READ_ONLY = {
   readOnlyHint: true,
@@ -125,6 +126,16 @@ export const PREPARED_ASSET_TOOLS = [
     inputSchema: { type:"object", properties:{ symbols:{type:"array",items:{type:"string"},maxItems:12}, interval:{type:"integer",enum:[1,5,10,15,30,60],description:"Candle length in minutes. Default 5."}, date:{type:"string",description:"YYYY-MM-DD (Taipei). Default today."}, limit:{type:"integer",minimum:1,maximum:300,description:"Return only the most recent N candles per symbol."} }, additionalProperties:false }
   },
   {
+    name: "market_snapshot", title: "大盤盤中快照（市場狀態／指數與成交量）", annotations: READ_ONLY,
+    description: "Read the cached Taiwan market snapshot written by background crons (never fetches upstream at call time). `state`: session (pre_open 08:30-09:00 / open 09:00-13:30 / after_hours_fixed 14:00-14:30 / closed / holiday / unknown when the holiday calendar is not cached), halfDay, settlementDay (TX monthly settlement, 3rd Wednesday). `index`: twse (加權指數 t00) and tpex (櫃買指數 o00) with price/prevClose/change/changePct/open/high/low and `turnover` (cumulative lots and trades, cumValueMillion only after the close, volumeRatio vs the previous 5 trading days at the same minute, projectedLots for the full day, comparisonDays). Every block has source/asOf/fetchedAt/status: ok, stale (not updated during the session or the last fetch failed; previous values are kept and `error` explains), partial (fewer than 5 comparison days, or TPEx which has no public 5-second statistics), suspect (source value rejected), closed (outside the session; not stale). Data is for personal use only and must not be redistributed.",
+    inputSchema: { type:"object", properties:{ sections:{ type:"array", items:{ type:"string", enum: SNAPSHOT_SECTIONS }, uniqueItems:true, description:"Sections to return. Default all available: state, index." } }, additionalProperties:false }
+  },
+  {
+    name: "index_turnover", title: "大盤每分鐘累計成交量與前 5 日同時間對照", annotations: READ_ONLY,
+    description: "Read the cached per-minute cumulative volume series (lots = 張, trades = 筆) for TWSE (default) or TPEx, each row [time, cumLots, cumTrades, prev5AvgLots, volumeRatio] where prev5AvgLots is the previous 5 trading days' average at the same minute (TWSE MI_5MINS). Also returns previous days' full-day totals, today's volumeRatio / projectedLots, and the official close totals incl. trade value (million TWD) once published after the close. TPEx has no same-time comparison (status partial). If found is false there is no recorded data: say so, never estimate. Personal use only; do not redistribute.",
+    inputSchema: { type:"object", properties:{ date:{ type:"string", description:"YYYY-MM-DD (Taipei). Default today." }, market:{ type:"string", enum:["twse","tpex"], description:"Default twse." }, interval:{ type:"integer", enum: TURNOVER_INTERVALS, description:"1 or 5 minutes. Default 1." } }, additionalProperties:false }
+  },
+  {
     name: "system_health", title: "資產 App 系統健康", annotations: READ_ONLY,
     description: "Read existing system health cards without triggering a new AI health check.",
     inputSchema: { type:"object", properties:{}, additionalProperties:false }
@@ -203,6 +214,13 @@ function indexDeps(env) {
     readQuotes: (symbols, force) => readQuotes(env, symbols, force),
     readHoliday: (date) => marketClosedToday(date),
   };
+}
+
+// 既有欄位不動，只多帶排程快取裡的上市成交量摘要（讀 KV，不打外部來源）。
+async function readIndex(env, options) {
+  const index = await readMarketIndex(indexDeps(env), options);
+  const { turnover, reason } = await readTaiexTurnover(env);
+  return { ...index, turnover, ...(turnover ? {} : { turnoverReason: reason }) };
 }
 
 const FX_SYMBOL = "USDTWD";
@@ -439,7 +457,7 @@ async function liveSnapshot(env, syncToken, force) {
   const portfolio = await readPortfolio(env, syncToken);
   if (!portfolio?.found || !portfolio.summary) {
     // 大盤跟持股快照無關，沒有快照也照樣回報。
-    const index = await readMarketIndex(indexDeps(env), { force: Boolean(force) });
+    const index = await readIndex(env, { force: Boolean(force) });
     return { ok: true, found: false, syncedAt: null, holdings: [], index };
   }
 
@@ -455,7 +473,7 @@ async function liveSnapshot(env, syncToken, force) {
     : [];
   const quoteData = await readQuotes(env, requestSymbols, Boolean(force));
   const quotes = quoteData?.quotes && typeof quoteData.quotes === "object" ? quoteData.quotes : {};
-  const index = await readMarketIndex(indexDeps(env), { force: Boolean(force), quoteData });
+  const index = await readIndex(env, { force: Boolean(force), quoteData });
   const fxQuote = hasUS ? (quotes[FX_SYMBOL] || null) : null;
   const fxPrice = n(fxQuote?.price);
   const fxRate = fxPrice != null && fxPrice > 0 ? fxPrice : null;
@@ -592,7 +610,7 @@ async function assetAgentBrief(env, syncToken, args = {}) {
   // 大盤：有即時快照就沿用（同一次 /quote），否則單獨查；includeLive:false 時不查任何即時行情。
   let index = null;
   if (live?.index) index = live.index;
-  else if (args?.includeLive !== false) index = await readMarketIndex(indexDeps(env), {});
+  else if (args?.includeLive !== false) index = await readIndex(env, {});
 
   const pendingHealth = healthCards.filter(c => c?.status === "pending");
   const attention = [];
@@ -735,7 +753,7 @@ async function stockQuote(env, args) {
   const failed = !res.ok || data?.ok === false;
   const onlyIndex = symbols.length === 1 && symbols[0] === INDEX_SYMBOL;
   if (symbols.includes(INDEX_SYMBOL)) {
-    extra.index = await readMarketIndex(indexDeps(env), {
+    extra.index = await readIndex(env, {
       force: Boolean(args?.force),
       quoteData: res.ok ? data : null,
       // 只查大盤而 /quote 已經整個失敗（所有來源都掛）→ 不再重打一次上游。
@@ -784,6 +802,14 @@ async function callTool(name, args, env, syncToken) {
   if (name === "intraday_bars") {
     try {
       const data = await readIntradayBars(env, args || {});
+      return toolResult(data, data?.ok === false);
+    } catch (error) {
+      return toolResult({ ok: false, error: String(error?.message || error).slice(0, 300) }, true);
+    }
+  }
+  if (name === "market_snapshot" || name === "index_turnover") {
+    try {
+      const data = name === "market_snapshot" ? await readMarketSnapshot(env, args || {}) : await readIndexTurnover(env, args || {});
       return toolResult(data, data?.ok === false);
     } catch (error) {
       return toolResult({ ok: false, error: String(error?.message || error).slice(0, 300) }, true);
@@ -863,7 +889,7 @@ export async function handlePreparedAssetMcp(request, env, context = {}) {
       capabilities: { tools: { listChanged: false } },
       serverInfo: SERVER,
       instructions:
-        "Z∞ Assets 是受控式唯讀資產 Agent。廣泛問題如『今天資產狀況怎樣／幫我看一下資產』優先使用 asset_agent_brief，一次取得今日紀錄/市場時段、必要的即時報價、系統健康與待確認交易，避免重複呼叫。只問『今天資產多少／今天有沒有記錄』時用 today_asset_status；只問即時持股市值時用 portfolio_live_snapshot；大盤／加權指數看 portfolio_live_snapshot 或 asset_agent_brief 的 index 欄位，或用 stock_quote 查 TAIEX（index.available 為 false 時照 index.reason 說明，不可補猜）；個股行情用 stock_quote；新聞用 stock_news；歷史走勢用 daily_history；盤中 5／10／15 分 K 用 intraday_bars（found 為 false 時明說沒有紀錄，不可拿日 K 或即時報價冒充）。today_asset_status 的實際每日紀錄優先於任何即時估值；沒有今日紀錄時絕不可拿即時市值冒充。所有工具皆唯讀，不得宣稱已交易、已修改持股或已補登資產。資料缺失、過期或報價不完整時明說。回答用繁體中文，先結論，再注意事項與下一步。",
+        "Z∞ Assets 是受控式唯讀資產 Agent。廣泛問題如『今天資產狀況怎樣／幫我看一下資產』優先使用 asset_agent_brief，一次取得今日紀錄/市場時段、必要的即時報價、系統健康與待確認交易，避免重複呼叫。只問『今天資產多少／今天有沒有記錄』時用 today_asset_status；只問即時持股市值時用 portfolio_live_snapshot；大盤／加權指數看 portfolio_live_snapshot 或 asset_agent_brief 的 index 欄位，或用 stock_quote 查 TAIEX（index.available 為 false 時照 index.reason 說明，不可補猜）；個股行情用 stock_quote；新聞用 stock_news；歷史走勢用 daily_history；盤中 5／10／15 分 K 用 intraday_bars（found 為 false 時明說沒有紀錄，不可拿日 K 或即時報價冒充）。大盤盤中全貌（市場狀態、加權／櫃買指數、累計成交量、量比、全日預估量）用 market_snapshot；整條每分鐘累計量與前 5 日同時間對照用 index_turnover；兩者只讀排程寫好的快取。每塊資料都有 status：ok 正常；stale 盤中沒更新或抓取失敗（數字是上一次的，要說明）；partial 比較基礎不足（看 comparisonDays；上櫃沒有前 5 日同時間）；suspect 來源數值不合理未採用；closed 不在盤中（收盤後的定值，不是過期）。盤中沒有成交金額（cumValueMillion 為 null），不可自行估算。證交所／櫃買資料只供個人使用，不得轉散布。today_asset_status 的實際每日紀錄優先於任何即時估值；沒有今日紀錄時絕不可拿即時市值冒充。所有工具皆唯讀，不得宣稱已交易、已修改持股或已補登資產。資料缺失、過期或報價不完整時明說。回答用繁體中文，先結論，再注意事項與下一步。",
     });
   }
 

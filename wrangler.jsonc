@@ -130,7 +130,7 @@
   // "0 6 * * MON-FRI" = 台北 14:00：每日資產自動記帳（functions/auto-daily.js 的 AUTO_DAILY_CRON，字串必須一致）；
   // 每個同步帳號每天最多 1 次 KV 寫入。13:36／13:45 的 LINE 提醒掛在上面的盤中 cron 裡，不另開 cron。
   "triggers": {
-    "crons": ["0 0 * * *", "* 1-5 * * MON-FRI", "0 6 * * MON-FRI"]
+    "crons": ["0 0 * * *", "* 1-5 * * MON-FRI", "0 6 * * MON-FRI", "30-59 0 * * MON-FRI", "*/30 7-11 * * MON-FRI"]
   },
 
   // ============================================
@@ -180,7 +180,7 @@
       },
       "triggers": {
         // 每天一次健康檢查（UTC 午夜）＋ 台股盤中每分鐘分時取樣（見上方 triggers 說明）
-        "crons": ["0 0 * * *", "* 1-5 * * MON-FRI", "0 6 * * MON-FRI"]
+        "crons": ["0 0 * * *", "* 1-5 * * MON-FRI", "0 6 * * MON-FRI", "30-59 0 * * MON-FRI", "*/30 7-11 * * MON-FRI"]
       }
     }
   }
