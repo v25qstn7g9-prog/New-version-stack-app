@@ -7,7 +7,7 @@ import {
 } from '../functions/market-data.js';
 import {
   PRE_OPEN_CRON, EVENING_CRON, prepareMarketDaily, ensureMarketDaily, runPreOpen, fillMarketClose,
-  readMarketSnapshot, readIndexTurnover, readTaiexTurnover, fetchMarketMinute, mergeMarket,
+  readMarketSnapshot, readIndexTurnover, readTaiexTurnover, fetchMarketMinute, mergeMarket, SUBREQUEST_BUDGET,
 } from '../functions/market-snapshot.js';
 import { recordIntradayMinute, INTRADAY_CRON } from '../functions/intraday.js';
 import { AUTO_DAILY_CRON } from '../functions/auto-daily.js';
@@ -768,7 +768,7 @@ test('market_snapshot: before the open shows the last trading day as closed; not
   assert.equal(empty.index.twse.turnover, null);
 });
 
-test('market_snapshot: during the session a fallback to the previous trading day is stale, not closed; after the close it is closed', async () => {
+test('market_snapshot: on a trading day a fallback to the previous day is stale (today was never fetched), during and after the session', async () => {
   const kv = cachedEnv({ day: '2026-11-30', daily: { v: 1, day: '2026-11-30' } });
   kv.data.set('market-daily:2026-12-01', JSON.stringify({ v: 1, day: '2026-12-01', calendar: { closed: false, source: 'twse' } }));
   const open = await readMarketSnapshot({ health_kv: kv }, {}, tpe('2026-12-01T10:00:00'));
@@ -776,7 +776,10 @@ test('market_snapshot: during the session a fallback to the previous trading day
   assert.deepEqual([open.index.twse.day, open.index.twse.status, open.index.twse.turnover.status], ['2026-11-30', 'stale', 'stale']);
   assert.equal((await readTaiexTurnover({ health_kv: kv }, tpe('2026-12-01T10:00:00'))).turnover.status, 'stale');
   const after = await readMarketSnapshot({ health_kv: kv }, {}, tpe('2026-12-01T15:00:00'));
-  assert.deepEqual([after.index.twse.status, after.index.twse.turnover.status], ['closed', 'closed']);
+  assert.deepEqual([after.index.twse.status, after.index.twse.error, after.index.twse.turnover.status, after.index.twse.turnover.error], ['stale', 'no_data_today', 'stale', 'no_data_today']);
+  // 開盤前前一日本來就是最新的
+  const early = await readMarketSnapshot({ health_kv: kv }, {}, tpe('2026-12-01T08:10:00'));
+  assert.deepEqual([early.index.twse.status, early.index.twse.error, early.index.twse.turnover.status], ['closed', undefined, 'closed']);
 
   const expired = fakeKV({
     'market-daily:2026-11-30': { v: 1, day: '2026-11-30', final: { twse: { source: 'twse-mi5mins', asOf: '2026-11-30T05:30:00.000Z', fetchedAt: '2026-11-30T07:00:00.000Z', status: 'ok', cumLots: 12000000, cumTrades: 3000000, cumValueMillion: 990000, minutes: [['13:30', 12000000, 3000000, 990000]] } } },
@@ -820,6 +823,15 @@ test('market_snapshot: when today\'s first MIS fetch fails, the previous day\'s 
   }
   const taiex = await readTaiexTurnover({ health_kv: kv }, tpe('2026-12-01T09:01:00'));
   assert.deepEqual([taiex.turnover.cumLots, taiex.turnover.status, taiex.turnover.error], [6541954, 'stale', 'http_502']);
+
+  // 同樣的失敗紀錄，但今天後來確認休市：前一交易日就是最新值 → closed，失敗原因照附
+  kv.data.set('market-daily:2026-12-01', JSON.stringify({ v: 1, day: '2026-12-01', calendar: { closed: true, reason: '颱風休市', source: 'twse' } }));
+  for (const hm of ['10:00', '15:00']) {
+    const { twse, tpex } = (await readMarketSnapshot({ health_kv: kv }, {}, tpe(`2026-12-01T${hm}:00`))).index;
+    assert.deepEqual([twse.day, twse.status, twse.error, twse.turnover.status, twse.turnover.error], ['2026-11-30', 'closed', 'http_502', 'closed', 'http_502'], hm);
+    assert.deepEqual([tpex.status, tpex.error], ['closed', 'timeout'], hm);
+  }
+  kv.data.set('market-daily:2026-12-01', JSON.stringify({ v: 1, day: '2026-12-01', calendar: { closed: false, source: 'twse' } }));
 
   // 今天後來抓到了就回到今天的值
   const good = mergeMarket(failed, parseMisIndices({ msgArray: MIS.msgArray }, '2026-12-01'), tpe('2026-12-01T10:30:20'));
@@ -1380,14 +1392,23 @@ test('status by data day: a past day\'s incomplete close report stays partial wi
     const now = tpe(`2026-12-01T${hm}:00`);
     const series = await readIndexTurnover(env, { date: '2026-11-30' }, now);
     assert.deepEqual([series.day, series.status, series.error], ['2026-11-30', 'partial', 'mi5_incomplete:close_row'], `index_turnover at ${hm}`);
+    // 開盤前前一日是最新值，error 就是報表不完整；開盤後今天沒資料佔了 error，報表原因列在 closeFillError
+    const closeFillOf = (t) => (hm === '08:10' ? t.error : t.closeFillError);
     const t = (await readMarketSnapshot(env, {}, now)).index.twse.turnover;
-    assert.equal(t.error, 'mi5_incomplete:close_row', `snapshot at ${hm}`);
+    assert.equal(closeFillOf(t), 'mi5_incomplete:close_row', `snapshot at ${hm}`);
     assert.notEqual(t.status, 'closed', `snapshot at ${hm}`);
-    assert.equal((await readTaiexTurnover(env, now)).turnover.error, 'mi5_incomplete:close_row', `taiex at ${hm}`);
+    assert.equal(closeFillOf((await readTaiexTurnover(env, now)).turnover), 'mi5_incomplete:close_row', `taiex at ${hm}`);
   }
-  // 盤中退回前一日本來就是 stale；收盤後不再是盤中，報表不完整就是 partial
+  // 開盤前：報表不完整 → partial；交易日開盤後（含收盤後）今天沒資料 → stale
+  assert.equal((await readMarketSnapshot(env, {}, tpe('2026-12-01T08:10:00'))).index.twse.turnover.status, 'partial');
   assert.equal((await readMarketSnapshot(env, {}, tpe('2026-12-01T10:00:00'))).index.twse.turnover.status, 'stale');
-  assert.equal((await readMarketSnapshot(env, {}, tpe('2026-12-01T15:00:00'))).index.twse.turnover.status, 'partial');
+  const after = (await readMarketSnapshot(env, {}, tpe('2026-12-01T15:00:00'))).index.twse.turnover;
+  assert.deepEqual([after.status, after.error, after.closeFillError], ['stale', 'no_data_today', 'mi5_incomplete:close_row']);
+  // 今天休市：前一日報表是定型的最新值，不完整就是 partial
+  kv.data.set('market-daily:2026-12-01', JSON.stringify({ v: 1, day: '2026-12-01', calendar: { closed: true, reason: '休市', source: 'twse' } }));
+  const holiday = (await readMarketSnapshot(env, {}, tpe('2026-12-01T15:00:00'))).index.twse.turnover;
+  assert.deepEqual([holiday.status, holiday.error], ['partial', 'mi5_incomplete:close_row']);
+  kv.data.set('market-daily:2026-12-01', JSON.stringify({ v: 1, day: '2026-12-01', calendar: { closed: false, source: 'twse' } }));
 
   // 今天 MIS 抓取失敗佔了 error：前一日報表不完整的原因另外列出
   kv.data.set('intraday:2026-12-01', JSON.stringify({ v: 1, day: '2026-12-01', bars: {}, market: { v: 1, twse: { error: 'http_502', fetchedAt: '2026-12-01T02:00:00.000Z' } } }));
@@ -1470,4 +1491,136 @@ test('holiday found intraday: other fields are kept, and a failed KV read writes
 
   const broken = { ...fakeKV(), get: async () => { throw new Error('kv down'); }, put: async () => { throw new Error('must not write'); } };
   assert.deepEqual(await recordIntradayMinute({ health_kv: broken }, { now: () => tpe('2026-12-01T09:30:00'), marketClosedStatus: closed }), { ok: true, skipped: 'holiday' });
+});
+
+// ── 第 10 輪：行事曆未知時的推論要在恢復後重新驗證；單次排程 subrequest 有上限 ──────────
+
+test('prev5: five days reached by skipping no-data days while the calendar was unknown are re-checked once it recovers; a real trading day becomes a gap and the sixth day drops out', async () => {
+  const full = parseMi5Rwd(syntheticRwd(100)).minutes;
+  const inferred = {
+    fetchedAt: tpe('2026-12-01T09:20:00').toISOString(), status: 'ok', comparisonDays: 5, noDataDays: ['2026-11-30', '2026-11-27'],
+    days: ['2026-11-26', '2026-11-25', '2026-11-24', '2026-11-23', '2026-11-20'].map((day) => ({ day, minutes: full })),
+  };
+  const seed = (calendarRow) => fakeKV({ 'market-daily:2026-12-01': { v: 1, day: '2026-12-01', calendar: calendarRow, prev5: { twse: inferred, tpex: {} } } });
+  const { calls, fetchImpl } = mi5Server();
+  // 恢復後：11/30 確認開市（只是那時證交所沒資料）、11/27 確認休市
+  const recovered = calendar({ '2026-11-27': '測試休市' });
+
+  // 08:00 準備：行事曆恢復，不能因為已滿五天就當準備完成
+  const kv = seed({ closed: null, reason: null, source: null });
+  const r = await prepareMarketDaily({ health_kv: kv }, { now: () => tpe('2026-12-01T08:30:00'), fetchImpl, sleep: async () => {}, marketClosedStatus: recovered });
+  assert.notEqual(r.skipped, 'already_prepared');
+  const prev = kv.json('market-daily:2026-12-01').prev5.twse;
+  assert.deepEqual(prev.days.map((d) => d.day), ['2026-11-26', '2026-11-25', '2026-11-24', '2026-11-23']);
+  assert.deepEqual([prev.comparisonDays, prev.status, prev.missingDays, prev.noDataDays], [4, 'partial', ['2026-11-30'], undefined]);
+  assert.equal(calls.length, 0, 'the confirmed-open day is a gap, not a refetch');
+
+  // 盤中補建：market-daily 已記今天開市、前 5 日是推論出來的五天 → 一樣要重驗，補建結果要蓋得過舊的五天
+  const kv2 = seed({ closed: false, source: 'twse' });
+  kv2.data.set('intraday:2026-12-01', JSON.stringify({ v: 1, day: '2026-12-01', bars: {}, market: cachedEnv().json('intraday:2026-12-01').market }));
+  const e = await ensureMarketDaily({ health_kv: kv2 }, { now: () => tpe('2026-12-01T10:30:00'), fetchImpl, sleep: async () => {}, marketClosedStatus: recovered });
+  assert.equal(e.comparisonDays, 4);
+  const intraday = kv2.json('intraday:2026-12-01');
+  kv2.data.set('intraday:2026-12-01', JSON.stringify({ ...intraday, market: { ...intraday.market, prep: e.prep } }));
+  const t = (await readMarketSnapshot({ health_kv: kv2 }, {}, tpe('2026-12-01T10:31:00'))).index.twse.turnover;
+  assert.deepEqual([t.comparisonDays, t.status], [4, 'partial']);
+  assert.match(t.comparisonReason, /2026-11-30 證交所沒有資料/);
+
+  // 推論日全部確認休市 → 已驗證的五天是 ok，之後才算準備完成
+  const kv3 = seed({ closed: null, reason: null, source: null });
+  const allClosed = calendar({ '2026-11-30': '測試休市', '2026-11-27': '測試休市' });
+  await prepareMarketDaily({ health_kv: kv3 }, { now: () => tpe('2026-12-01T08:30:00'), fetchImpl, sleep: async () => {}, marketClosedStatus: allClosed });
+  const verified = kv3.json('market-daily:2026-12-01').prev5.twse;
+  assert.deepEqual([verified.comparisonDays, verified.status, verified.noDataDays], [5, 'ok', undefined]);
+  const again = await prepareMarketDaily({ health_kv: kv3 }, { now: () => tpe('2026-12-01T08:40:00'), fetchImpl, sleep: async () => {}, marketClosedStatus: allClosed });
+  assert.deepEqual([again.skipped, again.wrote], ['already_prepared', false]);
+});
+
+test('prev5: while the calendar stays unknown, an inferred five days is partial and every run re-checks it without refetching', async () => {
+  const full = parseMi5Rwd(syntheticRwd(100)).minutes;
+  const kv = fakeKV({ 'market-daily:2026-12-01': { v: 1, day: '2026-12-01', calendar: { closed: null, reason: null, source: null }, prev5: { twse: {
+    fetchedAt: tpe('2026-12-01T08:00:00').toISOString(), status: 'partial', comparisonDays: 5, noDataDays: ['2026-11-30', '2026-11-27'],
+    days: ['2026-11-26', '2026-11-25', '2026-11-24', '2026-11-23', '2026-11-20'].map((day) => ({ day, minutes: full })),
+  }, tpex: {} } } });
+  const { calls, fetchImpl } = mi5Server();
+  const r = await prepareMarketDaily({ health_kv: kv }, { now: () => tpe('2026-12-01T08:30:00'), fetchImpl, sleep: async () => {}, marketClosedStatus: UNKNOWN_CAL });
+  assert.deepEqual([r.comparisonDays, r.wrote, calls.length], [5, false, 0], 'same inference, nothing to write, nothing fetched');
+});
+
+/**
+ * 最壞情況：春節連休後第一個交易日、兩個行事曆來源都失敗、Cache API 也沒命中。
+ * fetch 與 caches.default 全部計數（包含行事曆模組直接用的全域 fetch），每次排程各自歸零。
+ */
+async function withCountedSubrequests(perDay, run) {
+  const { fetchImpl: mi5 } = mi5Server({ perDay });
+  let count = 0;
+  const counted = async (url, init) => {
+    count++;
+    const u = String(url?.url || url);
+    if (u.includes('/afterTrading/MI_5MINS') || u.startsWith('https://openapi.twse.com.tw/v1/exchangeReport/')) return mi5(u, init);
+    return new Response('down', { status: 503 });
+  };
+  const saved = { fetch: globalThis.fetch, caches: globalThis.caches };
+  globalThis.fetch = counted;
+  globalThis.caches = { default: { match: async () => { count++; return undefined; }, put: async () => { count++; } } };
+  try {
+    return await run(counted, () => { const c = count; count = 0; return c; });
+  } finally {
+    globalThis.fetch = saved.fetch;
+    globalThis.caches = saved.caches;
+  }
+}
+
+test('subrequest budget: after the Lunar New Year break with both calendar sources down, every market cron stays within the budget', async () => {
+  assert.ok(SUBREQUEST_BUDGET <= 20, 'well below the 50 subrequests a free Worker shares per invocation');
+  const holiday = ['2026-02-20', '2026-02-19', '2026-02-18', '2026-02-17', '2026-02-16', '2026-02-13', '2026-02-12'];
+  const trading = { 20260211: syntheticRwd(100), 20260210: syntheticRwd(100), 20260209: syntheticRwd(100), 20260206: syntheticRwd(100), 20260205: syntheticRwd(100) };
+  const full = parseMi5Rwd(syntheticRwd(100)).minutes;
+
+  await withCountedSubrequests(trading, async (fetchImpl, take) => {
+    // 稍早的排程已記下整段連假是 noDataDays、補到兩天；行事曆一直查不到
+    const kv = fakeKV({ 'market-daily:2026-02-23': { v: 1, day: '2026-02-23', calendar: { closed: null, reason: null, source: null }, prev5: { twse: {
+      fetchedAt: tpe('2026-02-23T08:00:00').toISOString(), status: 'partial', comparisonDays: 2, noDataDays: holiday,
+      days: [{ day: '2026-02-11', minutes: full }, { day: '2026-02-10', minutes: full }],
+    }, tpex: {} } } });
+    const env = { health_kv: kv };
+    const base = (hm) => ({ now: () => tpe(`2026-02-23T${hm}:00`), fetchImpl, sleep: async () => {} });
+    const used = {};
+
+    await runPreOpen(env, base('08:30'));
+    used.preOpen = take();
+    // 冷啟動：連假每一天都還沒判斷過，MI_5MINS 一次只打兩份
+    await prepareMarketDaily({ health_kv: fakeKV() }, base('08:00'));
+    used.coldPrepare = take();
+    await ensureMarketDaily(env, base('09:10'));
+    used.intradayPrep = take();
+    await recordIntradayMinute({ health_kv: kv, INTRADAY_SYMBOLS: '0056' }, {
+      now: () => tpe('2026-02-23T09:20:00'), sleep: async () => {},
+      fetchQuotes: async () => ({ quotes: {} }), fetchMarket: async () => ({ twse: { error: 'timeout' }, tpex: { error: 'timeout' } }),
+      scanSymbols: async () => ['0056'], priceCard: async () => {},
+    });
+    used.intradayMinute = take();
+    await fillMarketClose(env, base('15:00'));
+    used.close = take();
+
+    for (const [k, n] of Object.entries(used)) assert.ok(n <= SUBREQUEST_BUDGET, `${k}: ${n} > ${SUBREQUEST_BUDGET}`);
+    // 行事曆一次排程只讀一次（證交所 match＋fetch、辦公日曆 2026 年 match＋fetch = 4），不隨回溯天數增加
+    assert.deepEqual(used, {
+      preOpen: 4 + 2 + 2 + 1, // MI_5MINS 2/9、2/6＋權重 2＋MIS 試撮
+      coldPrepare: 4 + 2 + 2, // 連假頭兩天沒資料，記成 noDataDays；權重 2
+      intradayPrep: 4 + 1 + 2, // 剩 2/5；權重來源一直失敗，每次補建都再試
+      intradayMinute: 4 + 1 + 2, // 今天休市檢查與補建共用同一份行事曆；上一次補建沒存回 intraday，2/5 與權重再抓一次
+      close: 4 + 3, // 當日 MI_5MINS＋MI_INDEX＋期交所日報
+    });
+  });
+});
+
+test('subrequest budget: a lookback across New Year reads the office calendar once per year, never per day', async () => {
+  await withCountedSubrequests({}, async (fetchImpl, take) => {
+    await prepareMarketDaily({ health_kv: fakeKV() }, { now: () => tpe('2027-01-04T08:00:00'), fetchImpl, sleep: async () => {} });
+    const n = take();
+    // 證交所 2＋辦公日曆 2027、2026 各 2＋權重 2＋MI_5MINS 2（都沒資料，記成 noDataDays）
+    assert.equal(n, 2 + 4 + 2 + 2);
+    assert.ok(n <= SUBREQUEST_BUDGET);
+  });
 });

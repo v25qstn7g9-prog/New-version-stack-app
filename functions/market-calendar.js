@@ -77,6 +77,29 @@ export async function marketClosedStatus(ymd, deps = {}) {
   return { closed: null, reason: null, source: null };
 }
 
+/**
+ * 一次排程共用的行事曆：證交所休市表只讀一次、辦公日曆每年只讀一次（讀不到也記住，不在同一次排程重打），
+ * 同一天也只算一次。回傳 (ymd) => marketClosedStatus 的結果。
+ * 每次 marketClosedStatus 最多 6 個 subrequest（兩個來源各 cache.match＋fetch＋cache.put）；
+ * 共用後整次排程是 3＋3×年數，往回一個月最多跨兩年，上限 9 個。
+ */
+export function calendarSession(deps = {}) {
+  let twse = null;
+  const office = new Map();
+  const days = new Map();
+  const shared = {
+    readTwse: () => (twse ??= Promise.resolve().then(() => (deps.readTwse || readTwseRows)()).catch(() => null)),
+    readOffice: (year) => {
+      if (!office.has(year)) office.set(year, Promise.resolve().then(() => (deps.readOffice || readOfficeCalendar)(year)).catch(() => null));
+      return office.get(year);
+    },
+  };
+  return (ymd) => {
+    if (!days.has(ymd)) days.set(ymd, marketClosedStatus(ymd, shared).catch(() => ({ closed: null, reason: null, source: null })));
+    return days.get(ymd);
+  };
+}
+
 export async function marketClosed(ymd, deps = {}) {
   return (await marketClosedStatus(ymd, deps)).closed;
 }
