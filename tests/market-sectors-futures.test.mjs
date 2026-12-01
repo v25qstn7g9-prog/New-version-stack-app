@@ -841,7 +841,8 @@ test('A: the intraday doc cannot be read → that minute writes nothing instead 
   const puts = kv.puts.length;
   kv.failing = true;
   const res = await recordAt(env, '10:52:20', async () => minuteParsed(parseMisFutures(FUTURES_SAME_MINUTE, TODAY)));
-  assert.deepEqual(res, { ok: false, error: 'kv_read_failed' });
+  assert.deepEqual([res.ok, res.reason, res.wrote], [false, 'kv_read_failed', false]);
+  assert.match(res.error, new RegExp(`kv_read_failed:intraday:${TODAY}`));
   assert.equal(kv.puts.length, puts);
   assert.equal(kv.data.get(`intraday:${TODAY}`), saved);
   const market = JSON.parse(saved).market;
@@ -855,14 +856,16 @@ test('A: market-daily cannot be read → 08:00 prep, pre-open and the close fill
   kv.failing = true;
   const { fetchImpl } = dailyServer();
   const deps = (hm) => ({ now: () => tpe(`${TODAY}T${hm}:00`), fetchImpl, sleep: async () => {}, marketClosedStatus: async () => OPEN, fetchPreOpen: async () => ({ twse: { error: 'x' }, tpex: { error: 'x' } }) });
-  assert.deepEqual(await prepareMarketDaily({ health_kv: kv }, deps('08:00')), { ok: false, error: 'kv_read_failed', wrote: false });
-  assert.deepEqual(await runPreOpen({ health_kv: kv }, deps('08:35')), { ok: false, error: 'kv_read_failed', wrote: false });
-  assert.deepEqual(await fillMarketClose({ health_kv: kv }, deps('15:00')), { ok: false, error: 'kv_read_failed', wrote: false });
+  for (const [run, hm] of [[prepareMarketDaily, '08:00'], [runPreOpen, '08:35'], [fillMarketClose, '15:00']]) {
+    const res = await run({ health_kv: kv }, deps(hm));
+    assert.deepEqual([res.ok, res.reason, res.wrote], [false, 'kv_read_failed', false], hm);
+    assert.match(res.error, new RegExp(`kv_read_failed:market-daily:${TODAY}`), hm);
+  }
   assert.equal(kv.puts.length, 0);
   assert.deepEqual(kv.json(`market-daily:${TODAY}`), doc);
 });
 
-test('A: today\'s intraday cache unreadable at read time → yesterday\'s values are shown stale with kv_read_failed, not as current', async () => {
+test('A: today\'s intraday cache unreadable at read time → unavailable with the error, never yesterday\'s values or "no data"', async () => {
   const market = await cachedMarket();
   const yesterday = '2026-11-30';
   const kv = flakyKV({
@@ -872,8 +875,9 @@ test('A: today\'s intraday cache unreadable at read time → yesterday\'s values
   }, (k) => k === `intraday:${TODAY}`);
   kv.failing = true;
   const out = await readMarketSnapshot({ health_kv: kv }, {}, tpe(`${TODAY}T10:52:00`));
-  for (const k of ['sectors', 'weights', 'futures']) assert.deepEqual([out[k].status, out[k].error], ['stale', 'kv_read_failed'], k);
-  assert.deepEqual([out.index.twse.status, out.index.twse.error], ['stale', 'kv_read_failed']);
+  assert.deepEqual([out.ok, out.status], [false, 'unavailable']);
+  assert.match(out.error, new RegExp(`kv_read_failed:intraday:${TODAY}`));
+  for (const k of ['index', 'sectors', 'weights', 'futures']) assert.equal(out[k], undefined, k);
 });
 
 test('A: missing fields keep the last value — futures high/low/prev settle, sector open/high/low; the index without open still feeds weights and basis', () => {

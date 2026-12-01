@@ -24,6 +24,9 @@
  *                             或 19:30 收尾；失敗原因變了不單獨寫
  *                           一天最多 1＋6＋3 次；休市平日 1 次（盤前沒查到時改由盤中或收盤後補記，仍是 1 次）。
  *
+ * 所有寫入都是「讀 KV → 合併 → 寫回」：讀取丟例外或內容壞掉時這次整個不寫（見 KvReadError），
+ * 讀取端則回 unavailable＋error，不當成沒有資料。
+ *
  * 資料只供個人使用，不轉散布。
  */
 import { calendarSession } from "./market-calendar.js";
@@ -149,23 +152,30 @@ async function fetchJson(url, opts) {
   try { return { json: JSON.parse(text), lastModified }; } catch { throw new Error("not_json"); }
 }
 
-async function readJson(env, key) {
-  return (await kvRead(env, key)).value;
+/**
+ * KV 讀取失敗（get 丟例外、內容不是 JSON）和「沒有這個 key」是兩回事：失敗時舊值可能還在，
+ * 排程拿空文件合併後寫回就會蓋掉它。readJson 只在 key 不存在時回 null，失敗一律丟 KvReadError；
+ * 寫入路徑遇到就整次不寫，讀取端回 unavailable。
+ */
+export class KvReadError extends Error {
+  constructor(key, cause) {
+    super(`kv_read_failed:${key}: ${errText(cause)}`);
+    this.name = "KvReadError";
+    this.key = key;
+  }
 }
 
-/** KV 讀取失敗（暫時性）回 { value: null, error }；不存在或內容壞掉回 { value: null }。 */
-async function kvRead(env, key) {
+async function readJson(env, key) {
   let raw;
-  try {
-    raw = await env.health_kv.get(key);
-  } catch {
-    return { value: null, error: "kv_read_failed" };
-  }
-  try {
-    return { value: raw ? JSON.parse(raw) : null };
-  } catch {
-    return { value: null };
-  }
+  try { raw = await env.health_kv.get(key); } catch (e) { throw new KvReadError(key, e); }
+  if (raw == null || raw === "") return null;
+  try { return JSON.parse(raw); } catch (e) { throw new KvReadError(key, e); }
+}
+
+// 寫入路徑的出口：KV 讀不到就這次不寫，其他錯誤照常往上丟。
+function abortOnKvRead(e) {
+  if (e instanceof KvReadError) return { ok: false, reason: "kv_read_failed", error: e.message, wrote: false };
+  throw e;
 }
 
 const writeDaily = (env, doc) => env.health_kv.put(DAILY_PREFIX + doc.day, JSON.stringify(doc), { expirationTtl: DAILY_TTL_SECONDS });
@@ -274,10 +284,15 @@ export const failedMinute = (error) => ({ twse: { error }, tpex: { error }, sect
  */
 async function weightsBasis(env, today) {
   if (!env?.health_kv) return { basis: null };
-  const daily = await kvRead(env, DAILY_PREFIX + today);
+  // 這裡只決定這一分鐘要抓哪幾檔，不寫 market-daily；讀不到就帶 basisError，由 mergeWeights 保留上一次的估算。
+  const soft = (key) => readJson(env, key).then((value) => ({ value }), (e) => {
+    if (!(e instanceof KvReadError)) throw e;
+    return { value: null, error: "kv_read_failed" };
+  });
+  const daily = await soft(DAILY_PREFIX + today);
   const fromDaily = daily.value?.day === today && daily.value.weights?.pool?.length ? daily.value.weights : null;
   if (fromDaily) return { basis: fromDaily };
-  const intraday = await kvRead(env, INTRADAY_PREFIX + today);
+  const intraday = await soft(INTRADAY_PREFIX + today);
   const fromPrep = intraday.value?.market?.prep?.weights;
   if (fromPrep?.pool?.length) return { basis: fromPrep };
   return daily.error || intraday.error ? { basis: null, basisError: daily.error || intraday.error } : { basis: null };
@@ -520,16 +535,13 @@ async function collectPrev5(env, today, existing, now, deps) {
 }
 
 /**
- * 要寫回 market-daily 前的讀取。KV 暫時讀不到時回 null，呼叫端這一輪不寫：
+ * 要寫回 market-daily 前的讀取。KV 讀不到時丟 KvReadError，呼叫端經 abortOnKvRead 這一輪不寫：
  * 拿空白文件寫回去會把已有的行事曆、前 5 日、權重、盤前試撮與收盤定案一起清掉。
  */
 async function readDaily(env, day) {
-  const { value, error } = await kvRead(env, DAILY_PREFIX + day);
-  if (error) return null;
+  const value = await readJson(env, DAILY_PREFIX + day);
   return value?.day === day ? value : { v: 1, day };
 }
-
-const KV_READ_FAILED = { ok: false, error: "kv_read_failed", wrote: false };
 
 /**
  * openapi 只有最近一個交易日，08:00 應該是前一交易日。basisDay 到今天之間只要有一天行事曆確定開盤，
@@ -581,7 +593,15 @@ async function prepareDoc(env, doc, p, now, deps) {
   }
   const prevTwse = doc.prev5?.twse;
   if (prev5Settled(prevTwse)) return { changed: calendarChanged, skipped: "already_prepared", ...info };
-  const { block, fetches } = await collectPrev5(env, p.day, prevTwse, now, deps);
+  let collected;
+  try {
+    collected = await collectPrev5(env, p.day, prevTwse, now, deps);
+  } catch (e) {
+    // 前幾天的 market-daily 讀不到：不知道哪些日子已完整，這次不動前 5 日，行事曆與權重照記。
+    if (!(e instanceof KvReadError)) throw e;
+    return { changed: calendarChanged, ...info, error: e.message };
+  }
+  const { block, fetches } = collected;
   Object.assign(info, { comparisonDays: block.comparisonDays, fetches, error: block.error || null });
   // block 已包含既有的完整天數；天數、缺日、失敗原因任一項變了就要存，下一次排程才不會重抓同一批日子。
   if (prevTwse && prev5Key(block) === prev5Key(prevTwse)) return { changed: calendarChanged, ...info };
@@ -596,8 +616,8 @@ export async function prepareMarketDaily(env, deps = {}) {
   if (!env?.health_kv) return { ok: false, reason: "no_kv" };
   const p = taipeiParts(now);
   if (p.weekday === 0 || p.weekday === 6) return { ok: true, skipped: "weekend" };
-  const doc = await readDaily(env, p.day);
-  if (!doc) return KV_READ_FAILED;
+  let doc;
+  try { doc = await readDaily(env, p.day); } catch (e) { return abortOnKvRead(e); }
   const { changed, weightsAdded, ...info } = await prepareDoc(env, doc, p, now, deps);
   if (changed) await writeDaily(env, doc);
   return { ok: true, ...info, wrote: changed };
@@ -615,16 +635,18 @@ export async function ensureMarketDaily(env, deps = {}) {
   if (!env?.health_kv) return { ok: false, reason: "no_kv" };
   const p = taipeiParts(now);
   if (p.weekday === 0 || p.weekday === 6) return { ok: true, skipped: "weekend" };
-  const daily = await kvRead(env, DAILY_PREFIX + p.day);
-  if (daily.error) return { ok: false, error: daily.error, prep: null, early: { unknown: true } };
-  // 盤前的台指期快取：盤中寫入端第一次合併要拿它當舊值（mergeMarket）。這裡本來就讀了 market-daily，不多一次讀取。
-  const early = { futures: daily.value?.day === p.day ? daily.value.preOpen?.futures || null : null };
   const done = (d) => d?.calendar?.closed === true
     || (d?.calendar?.closed === false && prev5Settled(d.prev5?.twse) && d.weights?.pool?.length > 0);
-  if (done(daily.value)) return { ok: true, skipped: "already_prepared", early };
-  const intraday = await kvRead(env, INTRADAY_PREFIX + p.day);
-  if (intraday.error) return { ok: false, error: intraday.error, prep: null, early };
-  const doc = withPrep(daily.value, intraday.value?.market?.prep || null, p.day);
+  // 不回 prep：讀不到既有結果時從零重建的 prep 會被 withPrep 當成較新的值，蓋掉較完整的前 5 日。
+  // market-daily 讀不到時也不知道盤前的期貨快取，early 標 unknown，由 mergeMarket 決定能不能承接。
+  let daily;
+  try { daily = await readJson(env, DAILY_PREFIX + p.day); } catch (e) { return { ...abortOnKvRead(e), early: { unknown: true } }; }
+  // 盤前的台指期快取：盤中寫入端第一次合併要拿它當舊值（mergeMarket）。這裡本來就讀了 market-daily，不多一次讀取。
+  const early = { futures: daily?.day === p.day ? daily.preOpen?.futures || null : null };
+  if (done(daily)) return { ok: true, skipped: "already_prepared", early };
+  let intraday;
+  try { intraday = await readJson(env, INTRADAY_PREFIX + p.day); } catch (e) { return { ...abortOnKvRead(e), early }; }
+  const doc = withPrep(daily, intraday?.market?.prep || null, p.day);
   if (done(doc)) return { ok: true, skipped: "already_prepared", early };
   if (doc.calendar && p.minuteOfDay % PREP_RETRY_EVERY !== 0) return { ok: true, skipped: "retry_later", early };
   const { changed, weightsAdded, ...info } = await prepareDoc(env, doc, p, now, deps);
@@ -646,13 +668,7 @@ export async function recordMarketClosed(env, status, deps = {}) {
   if (status?.closed !== true) return { ok: true, skipped: "not_closed" };
   const day = taipeiParts(now).day;
   let doc;
-  try {
-    const raw = await env.health_kv.get(DAILY_PREFIX + day);
-    doc = raw ? JSON.parse(raw) : null;
-  } catch {
-    return { ok: false, reason: "kv_read_failed" };
-  }
-  if (doc?.day !== day) doc = { v: 1, day };
+  try { doc = await readDaily(env, day); } catch (e) { return abortOnKvRead(e); }
   if (doc.calendar?.closed === true) return { ok: true, skipped: "already_recorded", wrote: false };
   doc.calendar = { closed: true, reason: status.reason || null, source: status.source || null, checkedAt: now.toISOString() };
   await writeDaily(env, doc);
@@ -694,8 +710,8 @@ export async function runPreOpen(env, deps = {}) {
   if (!env?.health_kv) return { ok: false, reason: "no_kv" };
   const p = taipeiParts(now);
   if (p.weekday === 0 || p.weekday === 6) return { ok: true, skipped: "weekend" };
-  const doc = await readDaily(env, p.day);
-  if (!doc) return KV_READ_FAILED;
+  let doc;
+  try { doc = await readDaily(env, p.day); } catch (e) { return abortOnKvRead(e); }
   const slot = minuteToLabel(p.minuteOfDay - (p.minuteOfDay % PRE_OPEN_WRITE_EVERY));
   const canWrite = doc.preOpen?.slot !== slot;
 
@@ -894,9 +910,13 @@ export async function fillMarketClose(env, deps = {}) {
   const p = taipeiParts(now);
   if (p.weekday === 0 || p.weekday === 6) return { ok: true, skipped: "weekend" };
   if (p.minuteOfDay < CLOSE_MINUTE) return { ok: true, skipped: "before_close" };
-  const stored = await readDaily(env, p.day);
-  if (!stored) return KV_READ_FAILED;
-  const intraday = await readJson(env, INTRADAY_PREFIX + p.day);
+  let stored, intraday;
+  try {
+    stored = await readDaily(env, p.day);
+    intraday = await readJson(env, INTRADAY_PREFIX + p.day);
+  } catch (e) {
+    return abortOnKvRead(e);
+  }
   const doc = withPrep(stored, intraday?.market?.prep || null, p.day);
   // dirty：doc 跟 KV 不一樣；fresh：這一輪拿到新資料（收盤值或行事曆結果），才值得用掉一次寫入。
   let dirty = doc.calendar !== stored.calendar || doc.prev5 !== stored.prev5 || doc.weights !== stored.weights;
@@ -926,7 +946,9 @@ export async function fillMarketClose(env, deps = {}) {
     doc.sectorNames = names;
     dirty = true;
   }
-  const known = await sectorRosterFor(env, p.day, intraday);
+  // 前幾天的名冊讀不到時不能拿較短的名冊重判定案，整輪不寫（這一輪的行事曆結果下一輪會再查）。
+  let known;
+  try { known = await sectorRosterFor(env, p.day, intraday); } catch (e) { return abortOnKvRead(e); }
   // 解析好的名冊存一份：讀取端用這同一份、同一個 FINAL.sectors.gaps 判斷還缺什麼，不各自重算。
   // 已有官方值時名冊會改變定案判斷，值得用掉一次寫入；只有失敗紀錄時搭別的寫入。
   if (known.length && JSON.stringify(known) !== JSON.stringify(doc.sectorRoster ?? null)) {
@@ -1026,11 +1048,9 @@ function withPreOpenCache(k, block, todayDaily, today) {
  * intraday:<day> 只留 36 小時；過期後退到 market-daily 收盤補的 final（留 10 天），連假後也找得到最後一個交易日。
  * 今天的區塊沒有值也沒有 error（例如權重還沒算好只有 reason）時另外帶回 pending，讓讀取端說明原因。
  */
-async function latestMarkets(env, today, todayDaily, todayIntraday, todayError = null) {
+async function latestMarkets(env, today, todayDaily, todayIntraday) {
   const found = {};
-  // 今天的 intraday 暫時讀不到：每一區都帶這次失敗，退回的舊值才會標 stale 並說明原因。
-  const todayFailure = todayError ? { error: todayError, fetchedAt: null } : null;
-  const failures = Object.fromEntries(LOOKUP_KEYS.map((k) => [k, { mis: todayFailure, closeFill: null }]));
+  const failures = Object.fromEntries(LOOKUP_KEYS.map((k) => [k, { mis: null, closeFill: null }]));
   const pending = {};
   const intradays = new Map([[today, todayIntraday]]);
   const dailies = new Map([[today, todayDaily]]);
@@ -1562,10 +1582,10 @@ function futuresBlock(block, day, daily, state, now, twse) {
 
 async function readContext(env, now) {
   const today = taipeiParts(now).day;
-  const { value: todayIntraday, error } = await kvRead(env, INTRADAY_PREFIX + today);
+  const todayIntraday = await readJson(env, INTRADAY_PREFIX + today);
   const todayDaily = withPrep(await readJson(env, DAILY_PREFIX + today), todayIntraday?.market?.prep, today);
   const state = marketState(now, holidayFromDaily(todayDaily, today));
-  const markets = await latestMarkets(env, today, todayDaily, todayIntraday, error);
+  const markets = await latestMarkets(env, today, todayDaily, todayIntraday);
   return { state, markets, todayDaily };
 }
 
@@ -1586,12 +1606,20 @@ function preOpenBlock(block, state, now) {
   return { ...rest, status: statusFor(block, state, now, { session: "pre_open", staleAfterMs: PRE_OPEN_STALE_MS }) };
 }
 
+// 讀取端遇到 KV 讀取失敗：快取可能還在，只是這次讀不到，不能回成「沒有資料」。
+function kvUnavailable(e, now) {
+  if (!(e instanceof KvReadError)) throw e;
+  return { ok: false, status: "unavailable", generatedAt: now.toISOString(), error: e.message, reason: "市場快取這次讀取失敗（不是沒有資料），請稍後再試。" };
+}
+
 export async function readMarketSnapshot(env, args = {}, now = new Date()) {
   if (!env?.health_kv) return { ok: false, error: "沒有 KV 綁定，無法讀取市場快取" };
   const asked = Array.isArray(args.sections) && args.sections.length ? args.sections.map(String) : SNAPSHOT_SECTIONS;
   const sections = asked.filter((s) => SNAPSHOT_SECTIONS.includes(s));
   const unsupported = asked.filter((s) => !SNAPSHOT_SECTIONS.includes(s));
-  const { state, markets, todayDaily } = await readContext(env, now);
+  let ctx;
+  try { ctx = await readContext(env, now); } catch (e) { return kvUnavailable(e, now); }
+  const { state, markets, todayDaily } = ctx;
   const out = { ok: true, generatedAt: now.toISOString(), sections };
   if (sections.includes("state")) out.state = stateBlock(state, todayDaily);
   if (sections.includes("index")) {
@@ -1618,6 +1646,7 @@ export async function readTaiexTurnover(env, now = new Date()) {
     const turnover = day ? turnoverSummary("twse", block, day, daily, state, now, failures) : null;
     return turnover ? { turnover, reason: null } : { turnover: null, reason: "no_cached_turnover" };
   } catch (e) {
+    if (e instanceof KvReadError) return { turnover: null, status: "unavailable", reason: "kv_read_failed", error: e.message };
     return { turnover: null, reason: `turnover_read_failed: ${errText(e)}` };
   }
 }
@@ -1634,11 +1663,16 @@ export async function readIndexTurnover(env, args = {}, now = new Date()) {
   const today = taipeiParts(now).day;
   const day = typeof args.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(args.date) ? args.date : today;
 
-  const { value: intraday, error: intradayError } = await kvRead(env, INTRADAY_PREFIX + day);
-  const todayPrep = day === today ? intraday?.market?.prep : (await readJson(env, INTRADAY_PREFIX + today))?.market?.prep;
-  const todayDaily = withPrep(await readJson(env, DAILY_PREFIX + today), todayPrep, today);
+  let intraday, todayDaily, daily;
+  try {
+    intraday = await readJson(env, INTRADAY_PREFIX + day);
+    const todayPrep = day === today ? intraday?.market?.prep : (await readJson(env, INTRADAY_PREFIX + today))?.market?.prep;
+    todayDaily = withPrep(await readJson(env, DAILY_PREFIX + today), todayPrep, today);
+    daily = day === today ? todayDaily : withPrep(await readJson(env, DAILY_PREFIX + day), intraday?.market?.prep, day);
+  } catch (e) {
+    return { ...kvUnavailable(e, now), day, market };
+  }
   const state = marketState(now, holidayFromDaily(todayDaily, today));
-  const daily = day === today ? todayDaily : withPrep(await readJson(env, DAILY_PREFIX + day), intraday?.market?.prep, day);
   const block = intraday?.market?.[market] || null;
   const { final, complete } = pickTurnover(daily, day, market, block);
   const closeFill = closeFillStatus(daily, day, market, state, now);
@@ -1651,7 +1685,7 @@ export async function readIndexTurnover(env, args = {}, now = new Date()) {
   if (!rows) {
     // 沒有序列也要說為什麼：MIS 失敗為主因，收盤補抓失敗（盤中也照列，那是已發生的失敗）另列。
     const fill = daily?.day === day ? fetchFailure(daily.final?.[market]) : null;
-    const primary = (intradayError ? { error: intradayError, fetchedAt: null } : null) || blockFailure || fill;
+    const primary = blockFailure || fill;
     return {
       ok: true,
       found: false,
@@ -1659,7 +1693,7 @@ export async function readIndexTurnover(env, args = {}, now = new Date()) {
       market,
       ...(primary ? { fetchedAt: primary.fetchedAt } : {}),
       ...errorFields(primary, fill, blockFailure),
-      reason: intradayError ? "盤中成交量快取這次讀不到（KV 暫時失敗），稍後再查。" : day === today
+      reason: day === today
         ? "今天還沒有盤中成交量紀錄（可能尚未開盤、休市，或排程還沒寫入）。"
         : "這一天沒有成交量紀錄（盤中序列只留約 36 小時；上市收盤後的 MI_5MINS 約留 10 天）。",
     };

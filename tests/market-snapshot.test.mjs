@@ -1877,3 +1877,175 @@ test('prev5 OpenAPI fallback: a later run that adds days keeps the fallback day\
   assert.equal(second.comparisonDays, 5);
   assert.deepEqual([second.days[0].day, second.days[0].source, second.days[0].fallbackFrom], ['2026-11-30', 'twse-mi5mins-openapi', { error: 'http_503', fetchedAt: tpe('2026-12-01T08:00:00').toISOString() }]);
 });
+
+// ── 第 13 輪：KV 讀取失敗不等於「沒有這個 key」──────────
+// 每條「讀 KV → 合併 → 寫 KV」的排程路徑：讀取丟例外時這次不寫，舊快取逐字保留；讀取端回 unavailable＋error。
+
+// 指定的 key 讀取丟例外，其餘照常；puts 照記，用來確認沒寫到受保護的 key。
+function flakyKV(initial, failing) {
+  const kv = fakeKV(initial);
+  const get = kv.get;
+  kv.get = async (k) => { if (failing.has(k)) throw new Error('kv down'); return get(k); };
+  return kv;
+}
+const DAILY = 'market-daily:2026-12-01';
+const INTRADAY = 'intraday:2026-12-01';
+const MIS_502 = async () => ({ twse: { error: 'http_502' }, tpex: { error: 'http_502' } });
+const fullPrev5 = () => ({
+  source: 'twse-mi5mins', fetchedAt: '2026-12-01T00:00:10.000Z', status: 'ok', comparisonDays: 5,
+  days: ['2026-11-30', '2026-11-27', '2026-11-26', '2026-11-25', '2026-11-24'].map((day) => ({ day, minutes: parseMi5Rwd(syntheticRwd(100)).minutes })),
+});
+// 盤前已有五日比較與有效試撮價、收盤補抓只拿到不完整報表：每一欄都是不能被洗掉的舊值。
+const seededDaily = (over = {}) => ({
+  v: 1, day: '2026-12-01',
+  calendar: { closed: false, reason: null, source: 'twse', checkedAt: '2026-12-01T00:00:05.000Z' },
+  prev5: { twse: fullPrev5(), tpex: { source: null, status: 'partial', days: [] } },
+  preOpen: {
+    twse: { source: 'twse-mis', fetchedAt: '2026-12-01T00:50:20.000Z', asOf: '2026-12-01T00:50:15.000Z', status: 'ok', price: 23000.5, prevClose: 22900, change: 100.5, changePct: 0.44 },
+    tpex: { source: 'twse-mis', fetchedAt: '2026-12-01T00:50:20.000Z', asOf: '2026-12-01T00:50:15.000Z', status: 'ok', price: 250.1, prevClose: 249, change: 1.1, changePct: 0.44 },
+    slot: '08:50',
+  },
+  final: { twse: { source: 'twse-mi5mins', asOf: '2026-12-01T02:20:00.000Z', fetchedAt: '2026-12-01T06:00:00.000Z', status: 'partial', error: 'mi5_incomplete:close_row', minutes: [['10:20', 100, 1, 1]] } },
+  ...over,
+});
+const seededIntraday = () => ({
+  v: 1, day: '2026-12-01',
+  bars: { '0050': [['10:30', 70, 70, 70, 70, 1]] },
+  quality: { streak: 0, cardOpen: false },
+  market: {
+    v: 1,
+    twse: mergeMarketMinute(null, parseMisIndices(MIS, '2026-12-01').twse, tpe('2026-12-01T10:30:20')),
+    tpex: mergeMarketMinute(null, parseMisIndices(MIS, '2026-12-01').tpex, tpe('2026-12-01T10:30:20')),
+    prep: { calendar: { closed: false, source: 'twse' }, prev5: { twse: fullPrev5(), tpex: { status: 'partial', days: [] } } },
+  },
+});
+const untouched = (kv, key, before) => {
+  assert.equal(kv.puts.filter((p) => p.k === key).length, 0, `${key} must not be written`);
+  assert.equal(kv.data.get(key), JSON.stringify(before));
+};
+
+test('KV read failure: pre-open (the Codex repro) with MIS 502 writes nothing; five-day comparison and the valid trial price survive', async () => {
+  for (const hm of ['08:30', '08:35', '08:50']) {
+    const kv = flakyKV({ [DAILY]: seededDaily() }, new Set([DAILY]));
+    const { calls, fetchImpl } = mi5Server();
+    const res = await runPreOpen({ health_kv: kv }, { now: () => tpe(`2026-12-01T${hm}:00`), fetchPreOpen: MIS_502, fetchImpl, sleep: async () => {}, marketClosedStatus: calendar() });
+    assert.deepEqual([res.ok, res.reason, res.wrote], [false, 'kv_read_failed', false]);
+    assert.match(res.error, /market-daily:2026-12-01/);
+    assert.equal(calls.length, 0, 'no MI_5MINS fetch on a doc that could not be read');
+    untouched(kv, DAILY, seededDaily());
+  }
+  // 讀取恢復後同一個 502 只把試撮標 stale，價格與五日比較都在。
+  const kv = fakeKV({ [DAILY]: seededDaily() });
+  await runPreOpen({ health_kv: kv }, { now: () => tpe('2026-12-01T08:55:00'), fetchPreOpen: MIS_502, marketClosedStatus: calendar() });
+  const after = kv.json(DAILY);
+  assert.deepEqual([after.preOpen.twse.status, after.preOpen.twse.price, after.prev5.twse.comparisonDays], ['stale', 23000.5, 5]);
+});
+
+test('KV read failure: 08:00 prep writes nothing when today\'s doc cannot be read', async () => {
+  const seeded = seededDaily({ prev5: { twse: { ...fullPrev5(), comparisonDays: 3, status: 'partial', days: fullPrev5().days.slice(0, 3) }, tpex: {} } });
+  const kv = flakyKV({ [DAILY]: seeded }, new Set([DAILY]));
+  const { calls, fetchImpl } = mi5Server();
+  const res = await prepareMarketDaily({ health_kv: kv }, { now: () => tpe('2026-12-01T08:00:00'), fetchImpl, sleep: async () => {}, marketClosedStatus: calendar() });
+  assert.deepEqual([res.ok, res.reason, res.wrote], [false, 'kv_read_failed', false]);
+  assert.equal(calls.length, 0);
+  untouched(kv, DAILY, seeded);
+});
+
+test('KV read failure: an earlier day\'s market-daily that cannot be read leaves the stored prev5 alone (calendar still recorded)', async () => {
+  const partial = { ...fullPrev5(), comparisonDays: 3, status: 'partial', days: fullPrev5().days.slice(0, 3), missingDays: ['2026-11-20'], error: '2026-11-25 http_503' };
+  const seeded = seededDaily({ calendar: undefined, prev5: { twse: partial, tpex: {} } });
+  delete seeded.calendar;
+  const kv = flakyKV({ [DAILY]: seeded }, new Set(['market-daily:2026-11-30']));
+  const { calls, fetchImpl } = mi5Server({ perDay: { 20261125: syntheticRwd(100), 20261124: syntheticRwd(100) } });
+  const res = await prepareMarketDaily({ health_kv: kv }, { now: () => tpe('2026-12-01T08:00:00'), fetchImpl, sleep: async () => {}, marketClosedStatus: calendar() });
+  assert.match(res.error, /kv_read_failed:market-daily:2026-11-30/);
+  assert.equal(calls.length, 0);
+  const stored = kv.json(DAILY);
+  assert.deepEqual(stored.prev5, seeded.prev5);
+  assert.deepEqual([stored.calendar.closed, stored.preOpen, stored.final], [false, seeded.preOpen, seeded.final]);
+});
+
+test('KV read failure: intraday per-minute run writes nothing when intraday:<day> cannot be read; bars, market series and prep survive', async () => {
+  const kv = flakyKV({ [DAILY]: seededDaily(), [INTRADAY]: seededIntraday() }, new Set([INTRADAY]));
+  const base = { now: () => tpe('2026-12-01T10:31:05'), marketClosed: async () => false, scanSymbols: async () => [], fetchMarket: MIS_502, prepareMarket: async () => null };
+  for (const fetchQuotes of [quoteAt(tpe('2026-12-01T10:31:05').toISOString()), async () => ({ quotes: {} })]) {
+    const res = await recordIntradayMinute({ health_kv: kv, INTRADAY_SYMBOLS: '0050' }, { ...base, fetchQuotes });
+    assert.deepEqual([res.ok, res.reason], [false, 'kv_read_failed']);
+    untouched(kv, INTRADAY, seededIntraday());
+  }
+});
+
+test('KV read failure: in-session rebuild (ensureMarketDaily) returns no prep, so the per-minute put keeps the stored prep', async () => {
+  const seeded = seededDaily({ calendar: { closed: null }, prev5: undefined });
+  const kv = flakyKV({ [DAILY]: seeded, [INTRADAY]: seededIntraday() }, new Set([DAILY]));
+  const { calls, fetchImpl } = mi5Server();
+  const res = await ensureMarketDaily({ health_kv: kv }, { now: () => tpe('2026-12-01T10:30:00'), fetchImpl, sleep: async () => {}, marketClosedStatus: calendar() });
+  assert.deepEqual([res.ok, res.reason, res.prep], [false, 'kv_read_failed', undefined]);
+  assert.equal(calls.length, 0);
+
+  // 走整條盤中路徑：market-daily 讀不到，intraday 照常寫，但舊的 prep 不被從零重建的結果蓋掉。
+  await recordIntradayMinute({ health_kv: kv, INTRADAY_SYMBOLS: '0050' }, {
+    now: () => tpe('2026-12-01T10:30:00'), marketClosedStatus: calendar(), scanSymbols: async () => [], fetchImpl,
+    fetchQuotes: quoteAt(tpe('2026-12-01T10:30:00').toISOString()), fetchMarket: MIS_502,
+  });
+  assert.deepEqual(kv.json(INTRADAY).market.prep, seededIntraday().market.prep);
+  untouched(kv, DAILY, seeded);
+});
+
+test('KV read failure: close fill writes nothing when either market-daily or intraday:<day> cannot be read', async () => {
+  for (const failing of [DAILY, INTRADAY]) {
+    const kv = flakyKV({ [DAILY]: seededDaily(), [INTRADAY]: seededIntraday() }, new Set([failing]));
+    const { calls, fetchImpl } = mi5Server({ perDay: { 20261201: new Response('bad gateway', { status: 502 }) } });
+    const res = await fillMarketClose({ health_kv: kv }, { now: () => tpe('2026-12-01T15:00:00'), fetchImpl, marketClosedStatus: calendar() });
+    assert.deepEqual([res.ok, res.reason, res.wrote], [false, 'kv_read_failed', false]);
+    assert.equal(calls.length, 0);
+    untouched(kv, DAILY, seededDaily());
+  }
+});
+
+test('KV read failure: holiday found in session writes no calendar over a doc it could not read', async () => {
+  const seeded = seededDaily({ calendar: { closed: null } });
+  const kv = flakyKV({ [DAILY]: seeded }, new Set([DAILY]));
+  const res = await recordIntradayMinute({ health_kv: kv }, { now: () => tpe('2026-12-01T09:30:00'), marketClosedStatus: async () => ({ closed: true, reason: '測試休市', source: 'twse' }) });
+  assert.equal(res.calendarRecorded, undefined);
+  untouched(kv, DAILY, seeded);
+});
+
+test('KV read failure: corrupt JSON is a read failure too, never an empty doc', async () => {
+  const kv = fakeKV();
+  kv.data.set(DAILY, '{"v":1,"day":"2026-12-01","prev5":');
+  const res = await runPreOpen({ health_kv: kv }, { now: () => tpe('2026-12-01T08:35:00'), fetchPreOpen: MIS_502, marketClosedStatus: calendar() });
+  assert.deepEqual([res.reason, kv.puts.length], ['kv_read_failed', 0]);
+});
+
+test('KV read failure: MCP tools answer unavailable with the error instead of "no data"', async () => {
+  for (const failing of [DAILY, INTRADAY]) {
+    const kv = flakyKV({ [DAILY]: seededDaily(), [INTRADAY]: seededIntraday() }, new Set([failing]));
+    const snap = await readMarketSnapshot({ health_kv: kv }, {}, tpe('2026-12-01T10:31:00'));
+    assert.deepEqual([snap.ok, snap.status], [false, 'unavailable']);
+    assert.match(snap.error, new RegExp(`kv_read_failed:${failing}`));
+    assert.equal(snap.index, undefined);
+    const series = await readIndexTurnover({ health_kv: kv }, { market: 'twse' }, tpe('2026-12-01T10:31:00'));
+    assert.deepEqual([series.ok, series.status, series.found, series.day, series.market], [false, 'unavailable', undefined, '2026-12-01', 'twse']);
+    assert.match(series.error, /kv_read_failed/);
+    const taiex = await readTaiexTurnover({ health_kv: kv }, tpe('2026-12-01T10:31:00'));
+    assert.deepEqual([taiex.turnover, taiex.status, taiex.reason], [null, 'unavailable', 'kv_read_failed']);
+  }
+  // 跨日備援時讀到更早的日子才失敗，也一樣不能當成沒資料。
+  const kv = flakyKV({ 'market-daily:2026-11-30': { v: 1, day: '2026-11-30' } }, new Set(['intraday:2026-11-30']));
+  const snap = await readMarketSnapshot({ health_kv: kv }, {}, tpe('2026-12-01T10:31:00'));
+  assert.deepEqual([snap.ok, snap.status], [false, 'unavailable']);
+  // 經過 MCP：isError 為 true，內容帶 unavailable 與錯誤。
+  const env = { health_kv: flakyKV({ [DAILY]: seededDaily(), [INTRADAY]: seededIntraday() }, new Set([DAILY])) };
+  mock.timers.enable({ apis: ['Date'], now: tpe('2026-12-01T10:31:00') });
+  try {
+    for (const name of ['market_snapshot', 'index_turnover']) {
+      const r = await mcp(env, 'tools/call', { name, arguments: {} });
+      assert.equal(r.isError, true);
+      assert.equal(r.structuredContent.status, 'unavailable');
+      assert.match(r.structuredContent.error, /kv_read_failed/);
+    }
+  } finally {
+    mock.timers.reset();
+  }
+});
