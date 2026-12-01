@@ -657,7 +657,7 @@ function indexBlock(marketKey, { day, block, daily, failure }, state, now) {
 function missingBlock(day, state, now, extra = {}) {
   return {
     source: null, asOf: null, fetchedAt: null,
-    status: isLiveSession(state, now) ? "stale" : "closed",
+    status: pastDayStatus(state, now, null),
     day,
     reason: day ? "cache_expired" : "no_cached_data",
     ...extra,
@@ -685,9 +685,29 @@ function rollupItems(blockStatus, items, state, now) {
 }
 
 /**
+ * 類股／權值股／期貨退回前一交易日（或連一筆都沒有）時，跟指數一樣照 pastDayStatus：
+ * 盤中、或今天抓過卻失敗就是 stale，整塊與逐筆一起改，並帶上今天那次失敗。
+ * 前一交易日的收盤定案仍標 finalized: true（那天的值確實定案），但 status 不能是 closed，
+ * 否則開盤後只剩昨日快取時看起來像今天正常收盤。
+ */
+function asOfToday(out, { day, failure }, state, now) {
+  if (day === state.today) return out;
+  const status = pastDayStatus(state, now, failure);
+  if (status !== "stale") return out;
+  const { staleCodes, ...rest } = out;
+  return {
+    ...rest,
+    status,
+    ...(failure ? { error: failure.error, fetchedAt: failure.fetchedAt || out.fetchedAt } : {}),
+    ...(out.items ? { items: out.items.map((it) => ({ ...it, status })) } : {}),
+  };
+}
+
+/**
  * 盤中用 MIS，逐檔判斷 freshness。收盤後逐檔換成 MI_INDEX 官方收盤值（finalized／source／asOf 逐檔標）；
  * MI_INDEX 沒有開高低與昨收，這幾欄沿用盤中最後一筆，另以 intraday 標出來源與時間。
  * 官方值沒涵蓋全部類股時整塊維持 partial，不冒充已定案。
+ * 合併取盤中與官方的聯集：盤中只收到部分類股時，官方有、盤中沒有的類股照官方值補上（沒有開高低）。
  */
 const SECTOR_INTRADAY_FIELDS = ["prevClose", "open", "high", "low"];
 
@@ -698,17 +718,20 @@ function sectorsBlock(block, day, daily, state, now) {
   const live = items.length && day === state.today ? freshness(block, state, now) : "closed";
   if (live !== "closed") return { ...blockMeta(block, live), day, ...rollupItems(live, items, state, now) };
   if (!final) return { ...blockMeta(block, "partial"), day, finalized: false, finalReason: FINAL_PENDING.sectors, items: items.map((it) => ({ ...it, status: "closed", finalized: false })) };
-  const merged = items.length
-    ? items.map((it) => {
-      const f = final.items[it.name];
-      if (!f) return { ...it, source: block.source, status: "closed", finalized: false };
-      return {
-        code: it.code, name: it.name, source: final.source, asOf: final.asOf, status: "closed", finalized: true,
-        price: f.close, prevClose: it.prevClose, change: f.change, changePct: f.changePct, open: it.open, high: it.high, low: it.low,
-        intraday: { source: block.source, asOf: it.asOf, fields: SECTOR_INTRADAY_FIELDS },
-      };
-    })
-    : Object.entries(final.items).map(([name, f]) => ({ code: null, name, source: final.source, asOf: final.asOf, status: "closed", finalized: true, price: f.close, prevClose: null, change: f.change, changePct: f.changePct, open: null, high: null, low: null }));
+  const seen = new Set(items.map((it) => it.name));
+  const merged = items.map((it) => {
+    const f = final.items[it.name];
+    if (!f) return { ...it, source: block.source, status: "closed", finalized: false };
+    return {
+      code: it.code, name: it.name, source: final.source, asOf: final.asOf, status: "closed", finalized: true,
+      price: f.close, prevClose: it.prevClose, change: f.change, changePct: f.changePct, open: it.open, high: it.high, low: it.low,
+      intraday: { source: block.source, asOf: it.asOf, fields: SECTOR_INTRADAY_FIELDS },
+    };
+  });
+  for (const [name, f] of Object.entries(final.items)) {
+    if (seen.has(name)) continue;
+    merged.push({ code: null, name, source: final.source, asOf: final.asOf, status: "closed", finalized: true, price: f.close, prevClose: null, change: f.change, changePct: f.changePct, open: null, high: null, low: null });
+  }
   const pending = merged.filter((it) => !it.finalized);
   if (!pending.length) return { ...blockMeta(final, "closed"), day, finalized: true, items: merged };
   return {
@@ -828,9 +851,9 @@ export async function readMarketSnapshot(env, args = {}, now = new Date()) {
     }
   }
   const { sectors: sec, weights: w, futures: fut } = markets;
-  if (sections.includes("sectors")) out.sectors = sectorsBlock(sec.block, sec.day, sec.daily, state, now);
-  if (sections.includes("weights")) out.weights = weightsBlock(w.block, w.day, state, now);
-  if (sections.includes("futures")) out.futures = futuresBlock(fut.block, fut.day, fut.daily, state, now, markets.twse.block);
+  if (sections.includes("sectors")) out.sectors = asOfToday(sectorsBlock(sec.block, sec.day, sec.daily, state, now), sec, state, now);
+  if (sections.includes("weights")) out.weights = asOfToday(weightsBlock(w.block, w.day, state, now), w, state, now);
+  if (sections.includes("futures")) out.futures = asOfToday(futuresBlock(fut.block, fut.day, fut.daily, state, now, markets.twse.block), fut, state, now);
   if (unsupported.length) out.unsupportedSections = unsupported;
   return out;
 }

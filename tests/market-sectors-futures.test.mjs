@@ -695,3 +695,52 @@ test('market_snapshot: after the 36h intraday cache expires, a day where only se
   // 每一區各自往回找：那天指數沒有任何值，不借類股／期貨的日期。
   assert.deepEqual([out.index.twse.day, out.index.twse.reason, out.index.twse.turnover], [null, 'no_cached_data', null]);
 });
+
+test('market_snapshot: after the open with only yesterday\'s cache, sectors, weights and futures are stale (finalized or not)', async () => {
+  const market = await cachedMarket('13:44:20');
+  const final = {
+    sectors: { source: 'twse-mi-index', asOf: '2026-12-01T05:30:00.000Z', fetchedAt: '2026-12-01T07:00:00.000Z', status: 'ok', items: { 水泥類指數: { close: 120.9, change: -0.18, changePct: -0.15 }, 電子工業類指數: { close: 2640, change: 76.3, changePct: 2.98 }, 半導體類指數: { close: 1460, change: 44.34, changePct: 3.13 } } },
+    futures: { source: 'taifex-daily-report', asOf: '2026-12-01T05:45:00.000Z', fetchedAt: '2026-12-01T07:00:00.000Z', status: 'ok', contractMonth: '2026-12', price: 42150, change: 900, changePct: 2.18, open: 41305, high: 42300, low: 40965 },
+  };
+  const NEXT = '2026-12-02';
+  const store = (todayIntraday) => fakeKV({
+    [`intraday:${TODAY}`]: { v: 1, day: TODAY, bars: {}, market },
+    [`market-daily:${TODAY}`]: dailyWithWeights({ final }),
+    [`market-daily:${NEXT}`]: { v: 1, day: NEXT, calendar: { closed: false, source: 'twse', checkedAt: '2026-12-02T00:00:05.000Z' } },
+    ...(todayIntraday ? { [`intraday:${NEXT}`]: { v: 1, day: NEXT, bars: {}, market: todayIntraday } } : {}),
+  });
+
+  const open = await readMarketSnapshot({ health_kv: store() }, {}, tpe(`${NEXT}T10:00:00`));
+  for (const k of ['sectors', 'weights', 'futures']) {
+    assert.deepEqual([k, open[k].day, open[k].status], [k, TODAY, 'stale']);
+    for (const it of open[k].items || []) assert.equal(it.status, 'stale', `${k} item`);
+  }
+  // 昨天的收盤確實定案，但今天盤中不能標 closed
+  assert.deepEqual([open.sectors.finalized, open.futures.finalized, open.futures.price], [true, true, 42150]);
+
+  // 今天抓過卻失敗：照樣 stale，並帶上今天那次的錯誤與時間
+  const failedAt = '2026-12-02T02:00:00.000Z';
+  const failed = await readMarketSnapshot({ health_kv: store({ sectors: { error: 'mis_not_today', fetchedAt: failedAt }, futures: { error: 'not_json', fetchedAt: failedAt } }) }, { sections: ['sectors', 'futures'] }, tpe(`${NEXT}T10:00:00`));
+  assert.deepEqual([failed.sectors.status, failed.sectors.error, failed.sectors.fetchedAt], ['stale', 'mis_not_today', failedAt]);
+  assert.deepEqual([failed.futures.status, failed.futures.error, failed.futures.price], ['stale', 'not_json', 42150]);
+
+  // 開盤前（今天還沒抓過）前一交易日的收盤值是正常狀態
+  const early = await readMarketSnapshot({ health_kv: store() }, {}, tpe(`${NEXT}T08:10:00`));
+  assert.deepEqual([early.sectors.status, early.weights.status, early.futures.status], ['closed', 'closed', 'closed']);
+});
+
+test('market_snapshot after the close: sectors missing from the intraday cache are filled from the official MI_INDEX close', async () => {
+  const market = await cachedMarket('13:44:20');
+  const onlyCement = { ...market, sectors: { ...market.sectors, items: market.sectors.items.filter((it) => it.name === '水泥類指數') } };
+  const sectors = { source: 'twse-mi-index', asOf: '2026-12-01T05:30:00.000Z', fetchedAt: '2026-12-01T07:00:00.000Z', status: 'ok', items: { 水泥類指數: { close: 120.9, change: -0.18, changePct: -0.15 }, 電子工業類指數: { close: 2640, change: 76.3, changePct: 2.98 }, 半導體類指數: { close: 1460, change: 44.34, changePct: 3.13 } } };
+  const kv = fakeKV({ [`intraday:${TODAY}`]: { v: 1, day: TODAY, bars: {}, market: onlyCement }, [`market-daily:${TODAY}`]: dailyWithWeights({ final: { sectors } }) });
+  const out = (await readMarketSnapshot({ health_kv: kv }, { sections: ['sectors'] }, tpe('2026-12-01T15:10:00'))).sectors;
+  assert.deepEqual([out.status, out.finalized, out.items.length], ['closed', true, 3]);
+  assert.deepEqual(out.items.map((it) => [it.name, it.code, it.price, it.finalized]), [
+    ['水泥類指數', 't01', 120.9, true],
+    ['電子工業類指數', null, 2640, true],
+    ['半導體類指數', null, 1460, true],
+  ]);
+  // 盤中沒收到的類股沒有開高低與昨收，不拿別檔或猜值補
+  assert.deepEqual([out.items[1].open, out.items[1].prevClose, out.items[1].intraday], [null, null, undefined]);
+});
