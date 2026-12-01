@@ -1,6 +1,6 @@
 /**
  * functions/market-data.js — 大盤資料的共用純函式（市場狀態、資料狀態、MIS／MI_5MINS 解析、量比、
- * 類股、權值股貢獻點數、台指期與基差）。
+ * 類股、權值股貢獻點數、台指期與基差、漲跌家數）。
  *
  * 每個資料區塊都帶 source / asOf（來源時間）/ fetchedAt / status：
  *   ok       正常
@@ -754,3 +754,284 @@ export function mergeFutures(prev, parsed, twse, fetchedAt, source = "twse-mis-f
 }
 
 const FUTURES_OPTIONAL_FIELDS = ["prevSettle", "high", "low"];
+
+// ── 漲跌家數（盤中 MIS 分批；收盤用證交所 MI_INDEX MS 與櫃買 highlight）──────────
+
+export const BREADTH_MARKETS = { twse: "tse", tpex: "otc" };
+export const BREADTH_BATCH_SIZE = 100;
+export const BREADTH_BATCHES_PER_MINUTE = 4;
+export const BREADTH_BLOCKED = "intraday_source_blocked";
+const BREADTH_FROM = OPEN;
+// 盤中 cron 最後一分鐘（13:45）；收不完的一輪不開始。
+const BREADTH_LAST = 13 * 60 + 45;
+const BREADTH_COUNTS = ["up", "down", "flat", "noTrade", "limitUp", "limitDown", "covered"];
+// 一批 100 檔至少要有 95 檔有效列才採用；少一兩檔是當天暫停交易或下市，不算截斷。
+const BREADTH_MIN_COVERAGE = 0.95;
+// 盤中來源時間落後抓取時間超過 3 分鐘，就是 MIS 回了舊的 JSON（100 檔裡不會 3 分鐘都沒有任何一檔更新）。
+const BREADTH_SOURCE_LAG_MS = 3 * 60 * 1000;
+
+/** 普通股：4 位數、首位非 0（排除 ETF、權證、債券）。 */
+export const isCommonStockCode = (code) => /^[1-9]\d{3}$/.test(code);
+
+/** openapi 每日清單 → { basisDay, codes }；basisDay 取自 Date（民國年）。 */
+export function breadthCodesFrom(rows, codeKey) {
+  if (!Array.isArray(rows)) return { error: "codes_not_array" };
+  const codes = new Set();
+  let basisDay = null;
+  for (const r of rows) {
+    const code = String(r?.[codeKey] ?? "").trim();
+    if (!isCommonStockCode(code)) continue;
+    codes.add(code);
+    basisDay ||= rocDay(r.Date);
+  }
+  if (!codes.size || !basisDay) return { error: "codes_empty" };
+  return { basisDay, codes: [...codes].sort() };
+}
+
+/** 代號清單 → 依市場切成每批 100 檔：[{ key: "twse:0", market, channels }]。 */
+export function breadthBatches(codeLists) {
+  const out = [];
+  for (const [market, ex] of Object.entries(BREADTH_MARKETS)) {
+    const codes = codeLists?.[market]?.codes || [];
+    for (let i = 0; i * BREADTH_BATCH_SIZE < codes.length; i++) {
+      const part = codes.slice(i * BREADTH_BATCH_SIZE, (i + 1) * BREADTH_BATCH_SIZE);
+      out.push({ key: `${market}:${i}`, market, codes: part, channels: part.map((c) => `${ex}_${c}.tw`) });
+    }
+  }
+  return out;
+}
+
+/**
+ * 這一分鐘送哪幾批：09:00 起每 ceil(批數 ÷ 4) 分鐘一輪（20 批 = 5 分鐘），每分鐘最多 4 批。
+ * 依時鐘決定，漏跑的那一分鐘就是該輪那幾批沒抓到，下一輪再補。
+ */
+export function breadthSlot(minuteOfDay, batchCount) {
+  if (!batchCount || minuteOfDay < BREADTH_FROM) return null;
+  const roundMinutes = Math.ceil(batchCount / BREADTH_BATCHES_PER_MINUTE);
+  const k = minuteOfDay - BREADTH_FROM;
+  const start = BREADTH_FROM + k - (k % roundMinutes);
+  if (start + roundMinutes - 1 > BREADTH_LAST) return null;
+  const slot = k % roundMinutes;
+  return {
+    round: minuteToLabel(start),
+    from: slot * BREADTH_BATCHES_PER_MINUTE,
+    to: Math.min(batchCount, (slot + 1) * BREADTH_BATCHES_PER_MINUTE),
+    last: slot === roundMinutes - 1,
+  };
+}
+
+/**
+ * 一批 MIS 個股列 → 家數。價格規則沿用 quote.js（z，沒有就 trade.z／pz），都沒有算未成交；
+ * 漲停 = 價格 ≥ u、跌停 = 價格 ≤ w（漲停也算在上漲裡，跟證交所的「上漲(漲停)」一樣）。
+ * 只算這批要的代號；sourceAt 是各列 tlong 的最大值（MIS 的資料時間，不是抓取時間）。
+ */
+export function countBreadth(json, today, codes = null) {
+  const rows = Array.isArray(json?.msgArray) ? json.msgArray : [];
+  if (!rows.length) return { error: "mis_missing_row" };
+  const wanted = codes ? new Set(codes) : null;
+  const c = Object.fromEntries(BREADTH_COUNTS.map((k) => [k, 0]));
+  let notToday = null;
+  let sourceMs = 0;
+  for (const row of rows) {
+    if (wanted && !wanted.has(String(row?.c ?? ""))) continue;
+    const day = misDay(row);
+    if (day !== today) { notToday = day; continue; }
+    const q = parseTwseItem(row);
+    if (!q) continue;
+    const tlong = Number(row.tlong);
+    if (Number.isFinite(tlong) && tlong > sourceMs) sourceMs = tlong;
+    if (q.price == null) { c.covered++; c.noTrade++; continue; }
+    // 有成交卻沒有漲跌停價：分不出是不是漲跌停，這一列不算有效列，不當成「沒漲停」。
+    const u = num(row.u), w = num(row.w);
+    if (!(u > 0) || !(w > 0)) continue;
+    c.covered++;
+    if (q.price > q.prevClose) c.up++;
+    else if (q.price < q.prevClose) c.down++;
+    else c.flat++;
+    if (q.price >= u) c.limitUp++;
+    if (q.price <= w) c.limitDown++;
+  }
+  if (!c.covered) return notToday ? { error: "mis_not_today", sourceDay: notToday } : { error: "mis_missing_fields" };
+  if (!sourceMs) return { error: "mis_missing_time" };
+  return { ...c, sourceAt: new Date(sourceMs).toISOString() };
+}
+
+const breadthShort = (r) => r.covered < Math.ceil(r.size * BREADTH_MIN_COVERAGE);
+
+/**
+ * 這一批能不能蓋掉上一次的值，回 { reject } 或 { incomplete }。順序固定，先看時間再看完整度：
+ * 1. 來源時間早於已採用的 → source_time_regressed；盤中來源時間落後抓取時間超過 3 分鐘（MIS 回了舊 JSON）→ source_not_updated；
+ * 2. 有效列太少（截斷、欄位壞）：沒有舊值、或舊值也是截斷且這次不比它少，才先用並標 incomplete；
+ *    舊值完整、或這次比舊的截斷得更多 → 不採用。
+ */
+function breadthBatchVerdict(r, prev) {
+  const src = Date.parse(r.sourceAt);
+  if (prev && !(src >= Date.parse(prev.sourceAt))) return { reject: "source_time_regressed" };
+  if (taipeiParts(new Date(src)).minuteOfDay < CLOSE && Date.parse(r.fetchedAt) - src > BREADTH_SOURCE_LAG_MS) return { reject: "source_not_updated" };
+  if (!breadthShort(r)) return {};
+  const reason = `batch_incomplete:${r.covered}/${r.size}`;
+  if (prev && (!prev.incomplete || r.covered < prev.covered)) return { reject: reason };
+  return { incomplete: true };
+}
+
+/**
+ * asOf／windowStart／windowEnd 是 MIS 來源時間，fetchedAt 是這一輪最後一批抓到的時間。
+ * 這一輪的問題（第一個沒更新的批次、缺欄）記進 errors（noteError，跟類股／權值股／期貨同一套，成功不清）；
+ * 現在的值完不完整看 status 與 failedBatches。
+ */
+function breadthSummary(state, market, start, now) {
+  const keys = Array.from({ length: state.batchCount?.[market] || 0 }, (_, i) => `${market}:${i}`);
+  const at = now.toISOString();
+  const prevErrors = state[market]?.errors || [];
+  const base = { source: state.source, fetchedAt: at, round: start, expected: state.expected?.[market] ?? null };
+  if (!keys.length) return { ...base, status: "unavailable", reason: "codes_not_prepared", errors: prevErrors };
+  const used = keys.map((k) => state.batches[k]).filter(Boolean);
+  const failedBatches = keys
+    .filter((k) => state.batches[k]?.round !== start || state.batches[k].incomplete)
+    .map((k) => ({ batch: k, error: state.round?.failed?.[k] || (state.batches[k]?.incomplete ? `batch_incomplete:${state.batches[k].covered}/${state.batches[k].size}` : "not_attempted") }));
+  if (!used.length) return { ...base, status: "unavailable", reason: failedBatches[0].error, failedBatches, errors: noteError(prevErrors, "mis", failedBatches[0].error, at) };
+  // 任何一批缺某一欄就不加總那一欄（留 null、標 partial），不把缺的當 0。
+  const missing = BREADTH_COUNTS.filter((k) => used.some((b) => !Number.isFinite(b[k])));
+  const totals = Object.fromEntries(BREADTH_COUNTS.map((k) => [k, missing.includes(k) ? null : used.reduce((s, b) => s + b[k], 0)]));
+  const sourceAt = used.map((b) => b.sourceAt).sort();
+  const fetched = used.map((b) => b.fetchedAt).sort();
+  const fresh = used.some((b) => b.round === start);
+  const error = failedBatches[0]?.error || (missing.length ? `batch_missing_fields:${missing.join(",")}` : null);
+  return {
+    ...base,
+    asOf: sourceAt[sourceAt.length - 1],
+    fetchedAt: fetched[fetched.length - 1],
+    status: !error ? "ok" : fresh ? "partial" : "stale",
+    ...totals,
+    windowStart: sourceAt[0],
+    windowEnd: sourceAt[sourceAt.length - 1],
+    ...(failedBatches.length ? { failedBatches } : {}),
+    ...(missing.length ? { missing } : {}),
+    errors: error ? noteError(prevErrors, "mis", error, at) : prevErrors,
+  };
+}
+
+/**
+ * 這一分鐘拿不到代號清單：KV 讀取失敗記 kv，其他（還沒準備好）記 mis，跟權值股的 basisError 同一個規則。
+ * 已有家數的市場保留舊值標 stale；從來沒有家數的市場是 unavailable 附 reason。
+ */
+function codesMissingSummary(s, parsed, now, source) {
+  const at = now.toISOString();
+  const errors = noteError(s?.errors, parsed.basisError ? "kv" : "mis", parsed.basisError || parsed.reason, at);
+  if (Number.isFinite(s?.up)) return { ...s, status: "stale", errors };
+  return { ...(s || {}), source, fetchedAt: at, status: "unavailable", reason: parsed.reason, errors };
+}
+
+/**
+ * 併進每分鐘的 market.breadth。batches 存每批最近一次採用的家數（帶它是哪一輪抓的）；
+ * 一輪最後一分鐘（或漏跑時下一輪第一分鐘）才把各批加總成 twse／tpex。失敗、截斷或來源沒更新的批沿用上一次的值、標 partial；
+ * 整個市場這一輪都沒抓到就 stale，從來沒抓到過就 unavailable。
+ * 代號清單這一分鐘讀不到（例如 KV 暫時失敗）時保留已有的批次與家數，只標 stale 附原因；只缺一個市場時只標那個市場。
+ * 上市、上櫃的批次、失敗與加總各自獨立。
+ */
+export function mergeBreadth(prev, parsed, now, source = "twse-mis") {
+  const keep = prev && typeof prev === "object" ? prev : null;
+  if (!parsed || parsed.idle) return keep;
+  if (parsed.reason) {
+    const markets = Object.fromEntries(Object.keys(BREADTH_MARKETS).map((m) => [m, codesMissingSummary(keep?.[m], parsed, now, source)]));
+    return { ...(keep || { source }), fetchedAt: now.toISOString(), ...markets };
+  }
+  const state = {
+    source,
+    batchCount: parsed.batchCount,
+    expected: parsed.expected,
+    batches: { ...(keep?.batches || {}) },
+    round: keep?.round || null,
+    twse: keep?.twse || null,
+    tpex: keep?.tpex || null,
+  };
+  // 這一分鐘只有一個市場沒有代號清單（例如 market-daily 暫時讀不到、盤中補建只補到另一個市場）：
+  // 那個市場沿用上次的批數，批次記 codes_not_prepared，加總時是 stale 並保留舊家數，不會被 unavailable 蓋掉。
+  const noCodes = Object.keys(BREADTH_MARKETS).filter((m) => !parsed.batchCount?.[m] && keep?.batchCount?.[m]);
+  for (const m of noCodes) {
+    state.batchCount = { ...state.batchCount, [m]: keep.batchCount[m] };
+    state.expected = { ...state.expected, [m]: keep.expected?.[m] ?? null };
+  }
+  const finalize = (start) => {
+    for (const market of Object.keys(BREADTH_MARKETS)) state[market] = breadthSummary(state, market, start, now);
+    state.round = { ...state.round, done: true };
+  };
+  if (state.round && state.round.start !== parsed.round && !state.round.done) finalize(state.round.start);
+  if (state.round?.start !== parsed.round) state.round = { start: parsed.round, failed: {} };
+  const failed = { ...state.round.failed };
+  for (const m of noCodes) for (let i = 0; i < state.batchCount[m]; i++) failed[`${m}:${i}`] = "codes_not_prepared";
+  for (const [key, r] of Object.entries(parsed.results || {})) {
+    if (r.error) { failed[key] = r.error; continue; }
+    const verdict = breadthBatchVerdict(r, state.batches[key]);
+    if (verdict.reject) { failed[key] = verdict.reject; continue; }
+    delete failed[key];
+    state.batches[key] = { ...r, round: parsed.round, ...(verdict.incomplete ? { incomplete: true } : {}) };
+  }
+  state.round = { ...state.round, failed };
+  if (parsed.last) finalize(parsed.round);
+  return state;
+}
+
+// MS「漲跌證券數合計」的列：上漲、下跌的格子是「家數(漲停／跌停家數)」。
+const MS_ROWS = [["up", "上漲", "limitUp"], ["down", "下跌", "limitDown"], ["flat", "持平"], ["noTrade", "未成交"]];
+const MS_COUNT_WITH_LIMIT = /^([\d,]+)\(([\d,]+)\)$/;
+
+/**
+ * 證交所 MI_INDEX（type=MS）「漲跌證券數合計」的「股票」欄 → 家數；不是當天的不收。
+ * 欄位依表頭的「股票」找，不靠位置；四列任何一列不在、格子不是數字（上漲／下跌少了括號裡的漲跌停）
+ * 就回 error 列出缺什麼，不補 0：收盤端保留已存的值、之後的排程再抓。
+ */
+export function parseTwseBreadthClose(json, day) {
+  if (!json || typeof json !== "object") return { error: "mi_index_not_json" };
+  if (json.stat !== "OK") return /沒有符合條件/.test(String(json.stat || "")) ? { noData: true } : { error: `mi_index_stat:${String(json.stat || "").slice(0, 40)}` };
+  if (json.date && json.date !== day.replace(/-/g, "")) return { error: `mi_index_date:${json.date}` };
+  const label = (r) => String(Array.isArray(r) ? r[0] ?? "" : "").trim();
+  const isMsRow = (r) => MS_ROWS.some(([, name]) => label(r).startsWith(name));
+  const table = (Array.isArray(json.tables) ? json.tables : []).find((t) => Array.isArray(t?.data) && t.data.some(isMsRow));
+  if (!table) return { error: "mi_index_ms_no_table" };
+  const col = Array.isArray(table.fields) ? table.fields.indexOf("股票") : -1;
+  if (col < 1) return { error: "mi_index_ms_no_stock_column" };
+  const out = {};
+  const missing = [];
+  for (const [key, name, limitKey] of MS_ROWS) {
+    const cell = String(table.data.find((r) => label(r).startsWith(name))?.[col] ?? "").replace(/\s/g, "");
+    if (limitKey) {
+      const m = MS_COUNT_WITH_LIMIT.exec(cell);
+      out[key] = m ? num(m[1]) : null;
+      out[limitKey] = m ? num(m[2]) : null;
+      if (out[key] == null) missing.push(key);
+      if (out[limitKey] == null) missing.push(limitKey);
+    } else {
+      out[key] = /^[\d,]+$/.test(cell) ? num(cell) : null;
+      if (out[key] == null) missing.push(key);
+    }
+  }
+  if (missing.length) return { error: `mi_index_ms_missing:${missing.join(",")}` };
+  return {
+    up: out.up, down: out.down, flat: out.flat, noTrade: out.noTrade, limitUp: out.limitUp, limitDown: out.limitDown,
+    covered: out.up + out.down + out.flat + out.noTrade,
+  };
+}
+
+const TPEX_CLOSE_FIELDS = {
+  up: "上漲家數", limitUp: "漲停家數", down: "下跌家數", limitDown: "跌停家數", flat: "平盤家數", noTrade: "未成交(含暫停交易)家數",
+};
+
+/** 櫃買中心「上櫃股票當日彙總資訊」→ 家數；查無資料（還沒公布）回 noData。 */
+export function parseTpexBreadthClose(json, day) {
+  if (!json || typeof json !== "object") return { error: "tpex_not_json" };
+  if (json.stat !== "ok") return /查無資料/.test(String(json.stat || "")) ? { noData: true } : { error: `tpex_stat:${String(json.stat || "").slice(0, 40)}` };
+  if (json.date !== day.replace(/-/g, "")) return { error: `tpex_date:${json.date}` };
+  const table = (Array.isArray(json.tables) ? json.tables : []).find((t) => Array.isArray(t?.fields) && t.fields.includes(TPEX_CLOSE_FIELDS.up));
+  const row = table?.data?.[0];
+  if (!row) return { noData: true };
+  const out = {};
+  const missing = [];
+  for (const [k, name] of Object.entries(TPEX_CLOSE_FIELDS)) {
+    const i = table.fields.indexOf(name);
+    out[k] = i >= 0 ? num(row[i]) : null;
+    if (!Number.isInteger(out[k]) || out[k] < 0) missing.push(k);
+  }
+  if (missing.length) return { error: `tpex_missing_fields:${missing.join(",")}` };
+  return { ...out, covered: out.up + out.down + out.flat + out.noTrade };
+}

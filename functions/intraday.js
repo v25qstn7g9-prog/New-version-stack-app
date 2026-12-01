@@ -13,7 +13,7 @@
  *   intraday:<YYYY-MM-DD>   { v:1, day, bars:{ <代號>: [[HH:MM, o, h, l, c, n], ...] } }
  *   - 每天只有一個 key、每分鐘覆寫一次 → 一個交易日約 271 次寫入（帳號共用的 KV 每日寫入額度有限）
  *   - 36 小時 TTL：只暫存「今天（以及盤後／隔天早上還看得到昨天）」，之後自動消失
- *   - market：大盤、類股、權值股貢獻、台指期（functions/market-snapshot.js），跟分 K 同一次寫入
+ *   - market：大盤、類股、權值股貢獻、台指期、漲跌家數（functions/market-snapshot.js），跟分 K 同一次寫入
  *
  * 只寫在盤中（台北 09:00–13:45、週一到週五）；休市日抓到的報價不是今天的，會被丟掉、不寫入。
  */
@@ -275,6 +275,7 @@ export function nextQuality(prev, bad, minuteLabel) {
 }
 
 export async function recordIntradayMinute(env, deps = {}) {
+  const startedAt = Date.now();
   const now = deps.now ? deps.now() : new Date();
   if (!env?.health_kv) return { ok: false, reason: "no_kv" };
   if (!isRecordingWindow(now)) return { ok: true, skipped: "outside_market_hours" };
@@ -340,7 +341,8 @@ export async function recordIntradayMinute(env, deps = {}) {
     // 08:45–08:57 盤前排程會先建好只有 market.futures 的文件，09:00 第一分鐘接著寫。
     return d.bars && typeof d.bars === "object" ? d : { ...d, bars: {} };
   };
-  const marketTask = (deps.fetchMarket || ((day, tap) => fetchMarketMinute(env, day, { tap, futures: futuresTask })))(start.day, misTap)
+  // 漲跌家數的批次在取價那一批之後循序送：送哪幾批看排程分鐘，時間預算從這次排程開始算。
+  const marketTask = (deps.fetchMarket || ((day, tap) => fetchMarketMinute(env, day, { tap, futures: futuresTask, scheduledTime: deps.scheduledTime, startedAt })))(start.day, misTap)
     .catch((e) => failedMinute(String(e?.message || e)));
   const [market, prep] = await Promise.all([marketTask, prepTask]);
   let doc;
