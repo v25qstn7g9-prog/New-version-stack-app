@@ -228,8 +228,12 @@ async function knownDaysFromKv(env, candidates) {
 }
 
 /**
- * 前 5 個交易日。先用 KV 裡昨天以前的 market-daily（前一天的 prev5 + 前一天收盤補的 final），
- * 缺的才打 MI_5MINS；遇到錯誤就停，不連續硬打。
+ * 前 5 個交易日，分兩階段：
+ *   1. 往回走出「前 5 個交易日」的範圍：KV 裡已完整的日子、稍早確認沒資料的日子直接定案，
+ *      其餘（行事曆說開市或不明）先佔位。這一階段只讀 KV 與行事曆，不打 MI_5MINS。
+ *   2. 依序補抓佔位的日子，每次最多 MI5_FETCHES_PER_RUN 份；遇到錯誤只停掉後面的外部請求，
+ *      第 1 階段已定案的日子照用，沒補到的留缺口、標 partial，下次排程再補。
+ * 行事曆不明且 MI_5MINS 沒資料的日子不算交易日，範圍再往前多走一天。
  */
 async function collectPrev5(env, today, existing, now, deps) {
   const fetchImpl = deps.fetchImpl || fetch;
@@ -243,37 +247,56 @@ async function collectPrev5(env, today, existing, now, deps) {
   const kvFloor = shiftDay(today, -KV_LOOKBACK_DAYS);
   const known = await knownDaysFromKv(env, candidates.filter((d) => d >= kvFloor));
   for (const d of existing?.days || []) if (completeMinutes(d?.minutes)) known.set(d.day, d.minutes);
-
-  const days = [];
-  // 行事曆確認開市、MI_5MINS 卻沒有資料的日子：留缺口、降 comparisonDays，不往前拿第六天補。
-  const missingDays = [];
   // 同一天稍早已確認沒資料的不再重打，免得每次都吃掉抓取額度。
   const knownMissing = new Set(existing?.missingDays || []);
+
+  // slot：{ day, minutes } 已有資料／{ day, missing } 確認開市但沒資料／{ day, open, latest } 待補抓。
+  // latest：比它新的平日全是行事曆確認的休市日、它自己確認開市 → 確定是最近交易日，才可用 OpenAPI 備援。
+  const slots = [];
+  let next = 0;
+  let onlyClosedSoFar = true;
+  const fillSlots = async () => {
+    while (slots.length < PREV_DAYS && next < candidates.length) {
+      const day = candidates[next++];
+      if (known.has(day)) slots.push({ day, minutes: known.get(day) });
+      else if (knownMissing.has(day)) slots.push({ day, missing: true });
+      else {
+        const cal = await closedStatus(day).catch(() => ({ closed: null }));
+        if (cal?.closed === true) continue;
+        const open = cal?.closed === false;
+        slots.push({ day, open, latest: onlyClosedSoFar && open });
+      }
+      onlyClosedSoFar = false;
+    }
+  };
+  await fillSlots();
+
   let fetches = 0;
   let error = null;
-  let tradingSeen = 0;
-  for (const day of candidates) {
-    if (days.length + missingDays.length >= PREV_DAYS) break;
-    if (known.has(day)) { days.push({ day, minutes: known.get(day) }); tradingSeen++; continue; }
-    if (knownMissing.has(day)) { missingDays.push(day); tradingSeen++; continue; }
-    const cal = await closedStatus(day).catch(() => ({ closed: null }));
-    if (cal?.closed === true) continue;
-    if (fetches >= MI5_FETCHES_PER_RUN) break;
+  for (let i = 0; i < slots.length; i++) {
+    const slot = slots[i];
+    if (slot.minutes || slot.missing) continue;
+    if (error || fetches >= MI5_FETCHES_PER_RUN) continue;
     if (fetches) await sleep(TWSE_GAP_MS);
     fetches++;
-    let got = completeOrError(await fetchMi5(day, fetchImpl));
-    if (got.error && tradingSeen === 0) {
-      const fallback = completeOrError(await fetchMi5OpenApi(day, now, fetchImpl));
+    let got = completeOrError(await fetchMi5(slot.day, fetchImpl));
+    if (got.error && slot.latest) {
+      const fallback = completeOrError(await fetchMi5OpenApi(slot.day, now, fetchImpl));
       if (fallback.minutes) got = { ...fallback, source: "twse-mi5mins-openapi" };
     }
     if (got.noData) {
-      if (cal?.closed === false) { missingDays.push(day); tradingSeen++; }
+      // 行事曆確認開市卻沒資料：留缺口，不往前拿第六天補。行事曆不明：當作非交易日，範圍往前補一天。
+      if (slot.open) slot.missing = true;
+      else { slots.splice(i--, 1); await fillSlots(); }
       continue;
     }
-    if (got.error) { error = `${day} ${got.error}`; break; }
-    days.push({ day, minutes: got.minutes, ...(got.source ? { source: got.source } : {}) });
-    tradingSeen++;
+    if (got.error) { error = `${slot.day} ${got.error}`; continue; }
+    slot.minutes = got.minutes;
+    if (got.source) slot.source = got.source;
   }
+
+  const days = slots.filter((s) => s.minutes).map(({ day, minutes, source }) => ({ day, minutes, ...(source ? { source } : {}) }));
+  const missingDays = slots.filter((s) => s.missing).map((s) => s.day);
   const block = {
     source: MI5_SOURCE,
     fetchedAt: now.toISOString(),
@@ -445,7 +468,7 @@ export async function fillMarketClose(env, deps = {}) {
   const last = got.minutes[got.minutes.length - 1];
   const candidate = {
     source: MI5_SOURCE,
-    asOf: new Date(`${p.day}T${last[0]}:00+08:00`).toISOString(),
+    asOf: new Date(`${p.day}T${last[4] || `${last[0]}:00`}+08:00`).toISOString(),
     fetchedAt,
     status: "ok",
     cumLots: last[1],
