@@ -709,12 +709,14 @@ test('invariant C: calendar unknown — freshness still follows the session cloc
   const fresh = await read(kvWith('2026-12-01T02:25:00.000Z'), '10:30'); // 10:25
   assert.deepEqual([fresh.breadth.twse.status, fresh.breadth.twse.finalized], ['ok', undefined]);
 
-  // 13:30 後：最後一輪接近收盤 → partial 等官方家數；最後一輪停在 12:30 → stale
+  // 13:30 後：stale 只在盤中，盤外沒有官方家數一律 partial 等官方值（最後一輪停在 12:30 也一樣，盤中那段已經是 stale）
   const nearClose = await read(kvWith('2026-12-01T05:28:00.000Z'), '14:10');
   assert.deepEqual([nearClose.breadth.twse.status, nearClose.breadth.twse.finalized], ['partial', false]);
   assert.match(nearClose.breadth.twse.finalReason, /證交所/);
-  const early = await read(kvWith('2026-12-01T04:30:00.000Z'), '14:10');
-  assert.deepEqual([early.breadth.twse.status, early.breadth.twse.finalized], ['stale', false]);
+  const stoppedAt1230 = kvWith('2026-12-01T04:30:00.000Z');
+  const early = await read(stoppedAt1230, '14:10');
+  assert.deepEqual([early.breadth.twse.status, early.breadth.twse.finalized], ['partial', false]);
+  assert.equal((await read(stoppedAt1230, '13:20')).breadth.twse.status, 'stale', 'the 12-minute rule applies during the session');
 });
 
 test('invariant C: open session with a known calendar behaves the same; after the close with official counts it is closed', async () => {
@@ -801,4 +803,28 @@ test('mergeBreadth: a stored batch missing a count leaves that total null and th
   const { limitUp, ...noLimit } = counts(100, 100, at('09:00:30'));
   const s = mergeBreadth(null, oneBatch('09:00', { 'twse:0': noLimit }), tpe(`${TODAY}T09:00:40`));
   assert.deepEqual([s.twse.up, s.twse.limitUp, s.twse.status, s.twse.missing, s.twse.errors.map((e) => e.error)], [100, null, 'partial', ['limitUp'], ['batch_missing_fields:limitUp']]);
+});
+
+test('after the close: a complete 13:30 round followed by an all-502 13:35 round stays partial (failure only in errors) until the official counts arrive, then closed', async () => {
+  const failed = { source: 'mis', error: 'http_502', at: '2026-12-01T05:35:02.000Z' };
+  // 寫入端在 13:35 全部失敗時把區塊標 stale、沿用 13:30 的完整家數
+  const lastRound = (up) => summary(up, '2026-12-01T05:30:00.000Z', { status: 'stale', errors: [failed] });
+  const kv = fakeKV({
+    [`market-daily:${TODAY}`]: daily(),
+    [`intraday:${TODAY}`]: breadthIntraday(TODAY, { source: 'twse-mis', twse: lastRound(520), tpex: lastRound(400) }),
+  });
+  const read = async (hm) => (await readMarketSnapshot({ health_kv: kv }, { sections: ['breadth'] }, tpe(`${TODAY}T${hm}:00`))).breadth;
+  const pending = await read('13:40');
+  for (const m of ['twse', 'tpex']) {
+    assert.deepEqual([pending[m].status, pending[m].finalized, pending[m].day], ['partial', false, TODAY], m);
+    assert.deepEqual(pending[m].errors.map((e) => e.error), ['http_502'], `${m}: the failure stays in errors`);
+  }
+  assert.equal((await read('15:30')).twse.status, 'partial', 'still waiting, never stale after the close');
+
+  kv.data.set(`market-daily:${TODAY}`, JSON.stringify(daily({ final: { breadth: {
+    twse: { source: 'twse-mi-index-ms', asOf: '2026-12-01T05:30:00.000Z', status: 'ok', ...closeCounts(600) },
+    tpex: { source: 'tpex-highlight', asOf: '2026-12-01T05:30:00.000Z', status: 'ok', ...closeCounts(450) } } } })));
+  const settled = await read('15:30');
+  assert.deepEqual([settled.twse.status, settled.twse.finalized, settled.twse.up], ['closed', true, 600]);
+  assert.deepEqual([settled.tpex.status, settled.tpex.finalized, settled.tpex.up], ['closed', true, 450]);
 });

@@ -1480,16 +1480,15 @@ function unavailableIndex(e) {
 /**
  * 各區的 status 只在這裡決定（規則同 PR-1），不各自寫 stale。
  * live: false 用在已定型的資料（收盤報表、前一交易日的值），不看現在時間。
- * closedAt：時段外沿用盤中最後一筆（還沒換成收盤值）時，以收盤那一刻判斷它當時是不是已經停更。
+ * stale 只在盤中：時段外只有 partial（還在等定案值）或 closed，抓取失敗留在 errors。
  */
-function statusFor(current, state, now, { session = "open", staleAfterMs, incomplete = false, live, closedAt } = {}) {
+function statusFor(current, state, now, { session = "open", staleAfterMs, incomplete = false, live } = {}) {
   const partial = incomplete || current?.status === "partial";
   const liveNow = live ?? isLiveSession(state, now, session);
-  if (!liveNow && !(closedAt && current)) return partial ? "partial" : "closed";
+  if (!liveNow) return partial ? "partial" : "closed";
   if (!current) return "stale";
   // 寫入端在抓取失敗時把區塊標 stale、沿用舊值；原因記在 errors，不在區塊上。
-  const fresh = current.status === "stale" ? "stale"
-    : freshness(current, liveNow ? state : { session }, liveNow ? now : closedAt, { session, staleAfterMs });
+  const fresh = current.status === "stale" ? "stale" : freshness(current, state, now, { session, staleAfterMs });
   return fresh === "ok" && partial ? "partial" : fresh;
 }
 
@@ -1823,7 +1822,7 @@ const BREADTH_KEYS = { twse: "breadthTwse", tpex: "breadthTpex" };
 /**
  * 一個市場的家數（block 是 intraday 的 market.breadth.<市場>）。盤中與否一律照 isLiveSession（行事曆 unknown 時看時鐘），收盤後才標 closed。
  * 盤中：來源時間超過 12 分鐘沒前進就是 stale。收盤後：有官方家數就 closed／finalized；
- * 還沒有就沿用盤中最後一輪，標 partial 附 finalReason，但最後一輪的來源時間早於收盤前 12 分鐘時是 stale。
+ * 還沒有就沿用盤中最後一輪，標 partial 附 finalReason。盤後那幾輪失敗（例如 13:35 全部 502）只記在 errors，不改 status。
  * 退回前一交易日、失敗清單（errors）與 no_data_today 由 sectionBlock 處理，跟其他區同一套。
  */
 function breadthMarket(market, block, day, daily, state, now) {
@@ -1833,9 +1832,7 @@ function breadthMarket(market, block, day, daily, state, now) {
   if (liveSession && hasLive) return { ...block, status: statusFor(block, state, now, { staleAfterMs: BREADTH_STALE_AFTER_MS }), day };
   if (!liveSession && final) return { ...final, status: statusFor(null, state, now, { live: false }), day, expected: block?.expected ?? null, finalized: true };
   if (!liveSession && hasLive) {
-    const closedAt = new Date(`${day}T13:30:00+08:00`);
-    const status = statusFor(block, state, now, { live: false, incomplete: true, closedAt, staleAfterMs: BREADTH_STALE_AFTER_MS });
-    return { ...block, status, day, finalized: false, finalReason: FINAL_PENDING[BREADTH_KEYS[market]] };
+    return { ...block, status: statusFor(block, state, now, { live: false, incomplete: true }), day, finalized: false, finalReason: FINAL_PENDING[BREADTH_KEYS[market]] };
   }
   return {
     source: block?.source ?? null,
