@@ -172,7 +172,6 @@ async function readJson(env, key) {
   try { return JSON.parse(raw); } catch (e) { throw new KvReadError(key, e); }
 }
 
-// 寫入路徑的出口：KV 讀不到就這次不寫，其他錯誤照常往上丟。
 function abortOnKvRead(e) {
   if (e instanceof KvReadError) return { ok: false, reason: "kv_read_failed", error: e.message, wrote: false };
   throw e;
@@ -238,8 +237,7 @@ const unverifiedDays = (b) => b?.noDataDays?.length || 0;
 const prev5Settled = (b) => (b?.comparisonDays ?? -1) >= PREV_DAYS && !unverifiedDays(b);
 
 /**
- * 影響下一次排程決策的前 5 日狀態：哪幾天、到哪一分鐘、哪幾天確認沒資料、哪幾天當非交易日跳過、最近的失敗原因。
- * 這些有變才寫；fetchedAt 不算，免得每次重試都寫一樣的內容。
+ * 只比會影響下一次排程決策的欄位；fetchedAt 不算，免得每次重試都寫一樣的內容。
  */
 const prev5Key = (b) => JSON.stringify([
   (b?.days || []).map((d) => [d.day, d.minutes?.[d.minutes.length - 1]?.[0] ?? null]),
@@ -609,7 +607,6 @@ async function prepareDoc(env, doc, p, now, deps) {
   return { changed: true, ...info };
 }
 
-/** 每天第一次（08:00）：記今天的行事曆、算好權重與前 5 日同時間。 */
 export async function prepareMarketDaily(env, deps = {}) {
   deps = withRunCalendar(deps);
   const now = deps.now ? deps.now() : new Date();
@@ -1042,49 +1039,52 @@ function withPreOpenCache(k, block, todayDaily, today) {
 }
 
 /**
- * 每一區各自往回找最近一次有值的區塊。當天第一次 MIS 就失敗時，intraday 裡只有 { error }，
+ * 讀取端每次請求共用一份 KV 讀取結果：各區塊往回找時會碰到同一批 key，同一個 key 只讀一次，
+ * 讀取失敗也只記一次，依賴它的區塊拿到的是同一個錯誤。
+ */
+function kvReader(env) {
+  const cache = new Map();
+  return (key) => {
+    if (!cache.has(key)) cache.set(key, readJson(env, key));
+    return cache.get(key);
+  };
+}
+
+const readDailyDoc = async (read, day) => withPrep(await read(DAILY_PREFIX + day), (await read(INTRADAY_PREFIX + day))?.market?.prep, day);
+
+/**
+ * 往回找這一區最近一次有值的區塊。當天第一次 MIS 就失敗時，intraday 裡只有 { error }，
  * 不能擋住前一交易日的值；這時帶回前一交易日的值，並附上跳過的日子裡最新的失敗：
  * failures.mis 是 MIS，failures.closeFill 是收盤補抓（final 只有錯誤、沒有值）。
  * intraday:<day> 只留 36 小時；過期後退到 market-daily 收盤補的 final（留 10 天），連假後也找得到最後一個交易日。
- * 今天的區塊沒有值也沒有 error（例如權重還沒算好只有 reason）時另外帶回 pending，讓讀取端說明原因。
+ * 各區塊各找各的：往回讀到壞掉的 key，不能拖垮今天就有值的其他區塊。
+ * 今天的區塊沒有值也沒有 error（例如權重還沒算好只有 reason）時帶回它（found false），讓讀取端說明原因。
  */
-async function latestMarkets(env, today, todayDaily, todayIntraday) {
-  const found = {};
-  const failures = Object.fromEntries(LOOKUP_KEYS.map((k) => [k, { mis: null, closeFill: null }]));
-  const pending = {};
-  const intradays = new Map([[today, todayIntraday]]);
-  const dailies = new Map([[today, todayDaily]]);
-  const dailyOf = async (day) => {
-    if (!dailies.has(day)) dailies.set(day, withPrep(await readJson(env, DAILY_PREFIX + day), intradays.get(day)?.market?.prep, day));
-    return dailies.get(day);
-  };
-  for (let i = 0; i < KV_LOOKBACK_DAYS && LOOKUP_KEYS.some((k) => !found[k]); i++) {
+async function latestBlock(read, k, today, todayDaily = null) {
+  const failures = { mis: null, closeFill: null };
+  let pending = null;
+  for (let i = 0; i < KV_LOOKBACK_DAYS; i++) {
     const day = shiftDay(today, -i);
     if (isWeekend(day)) continue;
-    if (!intradays.has(day)) intradays.set(day, await readJson(env, INTRADAY_PREFIX + day));
-    const market = intradays.get(day)?.market;
-    for (const k of LOOKUP_KEYS) {
-      if (found[k]) continue;
-      const block = day === today ? withPreOpenCache(k, market?.[k], todayDaily, today) : market?.[k];
-      if (LOOKUP[k].has(block)) found[k] = { day, block };
-      else if (block?.error) failures[k].mis ||= fetchFailure(block);
-      else if (block && day === today && !MARKETS.includes(k)) pending[k] = block;
+    const raw = (await read(INTRADAY_PREFIX + day))?.market?.[k];
+    const block = day === today ? withPreOpenCache(k, raw, todayDaily, today) : raw;
+    if (LOOKUP[k].has(block)) {
+      // 區塊的值只來自 intraday；market-daily 讀不到只影響依賴它的欄位（成交量摘要、收盤定案）。
+      try { return { day, block, daily: await readDailyDoc(read, day), found: true, failures }; } catch (e) {
+        if (!(e instanceof KvReadError)) throw e;
+        return { day, block, daily: null, dailyError: e, found: true, failures };
+      }
     }
-    if (LOOKUP_KEYS.every((k) => found[k])) break;
-    const daily = await dailyOf(day);
-    for (const k of LOOKUP_KEYS) {
-      if (found[k]) continue;
-      if (LOOKUP[k].final(daily)) found[k] = { day, block: null };
-      else failures[k].closeFill ||= closeFillFailure(daily, k);
-    }
+    if (block?.error) failures.mis ||= fetchFailure(block);
+    else if (block && day === today && !MARKETS.includes(k)) pending = block;
+    const daily = await readDailyDoc(read, day);
+    if (LOOKUP[k].final(daily)) return { day, block: null, daily, found: true, failures };
+    failures.closeFill ||= closeFillFailure(daily, k);
   }
-  const out = {};
-  for (const k of LOOKUP_KEYS) {
-    if (!found[k]) { out[k] = { day: pending[k] ? today : null, block: pending[k] || null, daily: null, found: false, failures: failures[k] }; continue; }
-    out[k] = { ...found[k], daily: await dailyOf(found[k].day), found: true, failures: failures[k] };
-  }
-  return out;
+  return { day: pending ? today : null, block: pending, daily: null, found: false, failures };
 }
+
+const latestMarket = (read, m, today) => latestBlock(read, m, today);
 
 const NO_DATA_TODAY = { error: "no_data_today", fetchedAt: null };
 
@@ -1255,7 +1255,7 @@ function turnoverSummary(marketKey, block, day, daily, state, now, failures = nu
  * 指數不取自收盤報表，主因只看 MIS；今天的收盤補抓失敗另列 closeFillError（只在退回前一日、
  * 或今天什麼都沒有時：今天有資料時報表原因由 turnover 自己揭露）。
  */
-function indexBlock(marketKey, { day, block, daily, failures }, state, now) {
+function indexBlock(marketKey, { day, block, daily, dailyError, failures }, state, now) {
   const mis = failures?.mis || null;
   if (!block) {
     // 今天只剩收盤報表（指數那份過期或沒抓到）：盤中才 stale，盤外 closed；失敗原因照附。
@@ -1290,7 +1290,7 @@ function indexBlock(marketKey, { day, block, daily, failures }, state, now) {
     open: block.open ?? null,
     high: block.high ?? null,
     low: block.low ?? null,
-    turnover: turnoverSummary(marketKey, block, day, daily, state, now, failures),
+    turnover: dailyError ? unavailableTurnover(dailyError, day) : turnoverSummary(marketKey, block, day, daily, state, now, failures),
   };
 }
 
@@ -1593,13 +1593,13 @@ function futuresBlock(block, day, daily, state, now, twse) {
   };
 }
 
-async function readContext(env, now) {
+// 盤中／休市判斷要用今天的行事曆，它可能只在盤中補建的 prep 裡，所以今天兩個 key 都要讀。
+const unavailableTurnover = (e, day) => ({ source: null, asOf: null, fetchedAt: null, day, status: "unavailable", error: e.message, reason: "kv_read_failed" });
+
+async function readToday(read, now) {
   const today = taipeiParts(now).day;
-  const todayIntraday = await readJson(env, INTRADAY_PREFIX + today);
-  const todayDaily = withPrep(await readJson(env, DAILY_PREFIX + today), todayIntraday?.market?.prep, today);
-  const state = marketState(now, holidayFromDaily(todayDaily, today));
-  const markets = await latestMarkets(env, today, todayDaily, todayIntraday);
-  return { state, markets, todayDaily };
+  const todayDaily = await readDailyDoc(read, today);
+  return { today, todayDaily, state: marketState(now, holidayFromDaily(todayDaily, today)) };
 }
 
 function stateBlock(state, daily) {
@@ -1625,27 +1625,51 @@ function kvUnavailable(e, now) {
   return { ok: false, status: "unavailable", generatedAt: now.toISOString(), error: e.message, reason: "市場快取這次讀取失敗（不是沒有資料），請稍後再試。" };
 }
 
+function unavailableSection(e) {
+  if (!(e instanceof KvReadError)) throw e;
+  return { source: null, asOf: null, fetchedAt: null, status: "unavailable", error: e.message, reason: "kv_read_failed", day: null };
+}
+
+function unavailableIndex(e) {
+  if (!(e instanceof KvReadError)) throw e;
+  return { source: null, asOf: null, fetchedAt: null, status: "unavailable", error: e.message, reason: "kv_read_failed", day: null, turnover: null };
+}
+
 export async function readMarketSnapshot(env, args = {}, now = new Date()) {
   if (!env?.health_kv) return { ok: false, error: "沒有 KV 綁定，無法讀取市場快取" };
   const asked = Array.isArray(args.sections) && args.sections.length ? args.sections.map(String) : SNAPSHOT_SECTIONS;
   const sections = asked.filter((s) => SNAPSHOT_SECTIONS.includes(s));
   const unsupported = asked.filter((s) => !SNAPSHOT_SECTIONS.includes(s));
+  const read = kvReader(env);
+  // 今天的 key 讀不到時，每個區塊都少了盤中／休市判斷，整份回 unavailable。
   let ctx;
-  try { ctx = await readContext(env, now); } catch (e) { return kvUnavailable(e, now); }
-  const { state, markets, todayDaily } = ctx;
+  try { ctx = await readToday(read, now); } catch (e) { return kvUnavailable(e, now); }
+  const { state, todayDaily } = ctx;
   const out = { ok: true, generatedAt: now.toISOString(), sections };
   if (sections.includes("state")) out.state = stateBlock(state, todayDaily);
   if (sections.includes("index")) {
     out.index = {};
     for (const m of MARKETS) {
-      out.index[m] = indexBlock(m, markets[m], state, now);
+      try {
+        out.index[m] = indexBlock(m, await latestMarket(read, m, state.today), state, now);
+      } catch (e) {
+        out.index[m] = unavailableIndex(e);
+      }
       out.index[m].preOpen = preOpenBlock(todayDaily?.day === state.today ? todayDaily.preOpen?.[m] : null, state, now);
     }
   }
-  const { sectors: sec, weights: w, futures: fut } = markets;
-  if (sections.includes("sectors")) out.sectors = asOfToday(sectorsBlock(sec.block, sec.day, sec.daily, state, now), sec, state, now);
-  if (sections.includes("weights")) out.weights = asOfToday(weightsBlock(w.block, w.day, state, now), w, state, now);
-  if (sections.includes("futures")) out.futures = asOfToday(futuresBlock(fut.block, fut.day, fut.daily, state, now, markets.twse.block), fut, state, now, futuresSession(state.today));
+  const section = async (key, build) => {
+    try { return await build(await latestBlock(read, key, state.today, todayDaily)); } catch (e) { return unavailableSection(e); }
+  };
+  if (sections.includes("sectors")) out.sectors = await section("sectors", (sec) => asOfToday(sectorsBlock(sec.block, sec.day, sec.daily, state, now), sec, state, now));
+  if (sections.includes("weights")) out.weights = await section("weights", (w) => asOfToday(weightsBlock(w.block, w.day, state, now), w, state, now));
+  if (sections.includes("futures")) {
+    out.futures = await section("futures", async (fut) => {
+      // 收盤基差要用加權指數；它讀不到只讓基差缺值，期貨本身照給。
+      const twse = await latestMarket(read, "twse", state.today).catch((e) => { if (e instanceof KvReadError) return {}; throw e; });
+      return asOfToday(futuresBlock(fut.block, fut.day, fut.daily, state, now, twse.block), fut, state, now, futuresSession(state.today));
+    });
+  }
   if (unsupported.length) out.unsupportedSections = unsupported;
   return out;
 }
@@ -1654,8 +1678,10 @@ export async function readMarketSnapshot(env, args = {}, now = new Date()) {
 export async function readTaiexTurnover(env, now = new Date()) {
   if (!env?.health_kv) return { turnover: null, reason: "no_kv" };
   try {
-    const { state, markets } = await readContext(env, now);
-    const { day, block, daily, failures } = markets.twse;
+    const read = kvReader(env);
+    const { state } = await readToday(read, now);
+    const { day, block, daily, dailyError, failures } = await latestMarket(read, "twse", state.today);
+    if (dailyError) throw dailyError;
     const turnover = day ? turnoverSummary("twse", block, day, daily, state, now, failures) : null;
     return turnover ? { turnover, reason: null } : { turnover: null, reason: "no_cached_turnover" };
   } catch (e) {
@@ -1676,16 +1702,16 @@ export async function readIndexTurnover(env, args = {}, now = new Date()) {
   const today = taipeiParts(now).day;
   const day = typeof args.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(args.date) ? args.date : today;
 
-  let intraday, todayDaily, daily;
+  const read = kvReader(env);
+  let intraday, daily;
   try {
-    intraday = await readJson(env, INTRADAY_PREFIX + day);
-    const todayPrep = day === today ? intraday?.market?.prep : (await readJson(env, INTRADAY_PREFIX + today))?.market?.prep;
-    todayDaily = withPrep(await readJson(env, DAILY_PREFIX + today), todayPrep, today);
-    daily = day === today ? todayDaily : withPrep(await readJson(env, DAILY_PREFIX + day), intraday?.market?.prep, day);
+    intraday = await read(INTRADAY_PREFIX + day);
+    daily = await readDailyDoc(read, day);
   } catch (e) {
     return { ...kvUnavailable(e, now), day, market };
   }
-  const state = marketState(now, holidayFromDaily(todayDaily, today));
+  // 過去日期一律當收盤定值，用不到今天的行事曆；不讀今天的 key，它讀不到也不影響歷史序列。
+  const state = marketState(now, holidayFromDaily(day === today ? daily : null, today));
   const block = intraday?.market?.[market] || null;
   const { final, complete } = pickTurnover(daily, day, market, block);
   const closeFill = closeFillStatus(daily, day, market, state, now);

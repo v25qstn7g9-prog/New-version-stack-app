@@ -67,13 +67,9 @@ export function futuresSession(day, contractMonth = null) {
   return (contractMonth ? day >= settlement : day === settlement) ? "futures_last_day" : "futures";
 }
 
-/** 台指期這一天的日盤收盤時間 HH:MM。 */
 export const futuresCloseLabel = (session) => minuteToLabel(session === "futures_last_day" ? FUTURES_LAST_DAY_CLOSE : FUTURES_CLOSE);
 
-/**
- * 市場狀態（純函式）。holiday = { closed: true|false|null, reason }，來自休市行事曆；
- * closed 為 null（行事曆抓不到）時平日回 unknown，不猜。
- */
+// 行事曆抓不到（closed 為 null）時平日回 unknown：分不出休市還是開盤，不猜。
 export function marketState(now, holiday = { closed: null, reason: null }) {
   const p = taipeiParts(now);
   const settlementDate = settlementDateOf(p.year, p.month);
@@ -118,7 +114,6 @@ export function isLiveSession(state, now, session = "open") {
   return session === "pre_open" ? m >= PRE_OPEN && m < OPEN : m >= OPEN && m < CLOSE;
 }
 
-/** 讀取時才決定 status：時段內看時間，確定不在時段內才 closed。 */
 export function freshness(block, state, now, { session = "open", staleAfterMs = STALE_AFTER_MS } = {}) {
   if (!block) return null;
   if (!isLiveSession(state, now, session)) return "closed";
@@ -129,7 +124,6 @@ export function freshness(block, state, now, { session = "open", staleAfterMs = 
   return block.status === "partial" ? "partial" : "ok";
 }
 
-/** 必要欄位檢查：回傳值為 null／非數字的欄位名稱（依物件鍵順序）。 */
 export const missingFields = (obj) => Object.keys(obj).filter((k) => !Number.isFinite(obj[k]));
 
 const num = (v) => {
@@ -141,7 +135,6 @@ const num = (v) => {
 };
 const round2 = (x) => (x == null ? null : Math.round(x * 100) / 100);
 
-/** 漲跌與漲跌幅；沒有昨收就都是 null。 */
 export const priceChange = (price, prevClose) => ({
   change: prevClose != null ? round2(price - prevClose) : null,
   changePct: prevClose ? round2(((price - prevClose) / prevClose) * 100) : null,
@@ -157,7 +150,6 @@ function misDay(row) {
   return /^\d{8}$/.test(d) ? `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6)}` : null;
 }
 
-/** 指數列（大盤、櫃買、類股共用）→ 欄位或 { error }。 */
 function parseMisIndexRow(row, today) {
   const day = misDay(row);
   if (day !== today) return { error: "mis_not_today", sourceDay: day };
@@ -178,10 +170,7 @@ function parseMisIndexRow(row, today) {
   };
 }
 
-/**
- * MIS 回應 → { twse, tpex }；每個市場是指數欄位與累計張數／筆數，缺欄位或不是今天的就回 { error }。
- * m 是累計成交量（張），r 是累計成交筆數；MIS 沒有盤中累計成交金額。
- */
+// MIS 的 m 是累計成交量（張）、r 是累計成交筆數；盤中沒有累計成交金額。
 export function parseMisIndices(json, today) {
   const rows = Array.isArray(json?.msgArray) ? json.msgArray : [];
   const out = {};
@@ -293,7 +282,6 @@ const MI5_DEFAULT_INDEX = { trades: 5, lots: 6, value: 7 };
 // 一份全日報表約 3,240 列，每列都跑 regex 會吃掉幾 ms CPU；"HH:MM:SS"／"HHMMSS" 直接讀字元碼。
 const digit = (s, i) => s.charCodeAt(i) - 48;
 
-/** 5 秒列的時間 → 一天中的第幾秒；接受 "HH:MM:SS" 與 "HHMMSS"，格式不對回 -1。 */
 function secondOf5Sec(raw) {
   let s = typeof raw === "string" ? raw : String(raw ?? "");
   if (s.length !== 8 && s.length !== 6) s = s.replace(/\D/g, "");
@@ -314,7 +302,6 @@ const CLOSE_SOURCE_TIME = secondLabel(CLOSE * 60);
  * HH:MM 表示「累計到 HH:MM:00 為止」：取 (HH:MM-1:00, HH:MM:00] 這一分鐘的最後一列，
  * 跟盤中 MIS 在 HH:MM 剛過時取的累計量對齊。13:29:55 也歸在 13:30，所以收盤是否完整要看來源時間。
  * 開盤 09:00:00 那列還沒有成交，會略過。
- * 從尾端往回掃：時間先用 timeOf 讀，每分鐘只對最後一筆有效列呼叫 valuesOf 轉數字。
  */
 export function minuteRowsFrom5Sec(rows, timeOf = (r) => r?.time, valuesOf = (r) => r) {
   const byMinute = new Map();
@@ -343,7 +330,7 @@ export function mi5Missing(minutes) {
   return missing.concat(missingFields({ cumLots: last[1], cumTrades: last[2], cumValueMillion: last[3] }));
 }
 
-/** rwd 版（有 date 參數）：{ minutes } 或 { noData: true } 或 { error }。 */
+// rwd 版可指定日期；stat「沒有符合條件」是那天沒資料（休市或還沒公布），不是抓取失敗。
 export function parseMi5Rwd(json) {
   if (!json || typeof json !== "object") return { error: "mi5_not_json" };
   if (json.stat !== "OK") return /沒有符合條件/.test(String(json.stat || "")) ? { noData: true } : { error: `mi5_stat:${String(json.stat || "").slice(0, 40)}` };
@@ -365,7 +352,6 @@ export function parseMi5OpenApi(json) {
   return minutes.length ? { minutes } : { noData: true };
 }
 
-/** 依時間排序的分鐘列 → (minuteOfDay) => 到那一分鐘為止最後一列，沒有就 null。時間只解析一次、查詢用二分搜尋。 */
 export function minuteLookup(minutes) {
   const rows = minutes || [];
   const keys = rows.map((r) => labelToMinute(r[0]));
@@ -381,11 +367,9 @@ export function minuteLookup(minutes) {
   };
 }
 
-/** 到 label 為止最後一列（label 之前沒有列就回 null）。 */
 export const rowAt = (minutes, label) => minuteLookup(minutes)(labelToMinute(label));
 
 /**
- * 量比與全日預估。days = [{ day, minutes }]（前 N 個交易日）。
  * 量比 = 今日累計張數 ÷ 前 N 日同時間平均；全日預估 = 今日累計 × 平均(前 N 日全日 ÷ 同時間)。
  */
 export function turnoverComparison(cumLots, label, days) {
