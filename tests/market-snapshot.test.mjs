@@ -522,8 +522,9 @@ test('pre-open cron: MIS every minute, at most one KV write per 5-minute slot (�
     });
   }
   assert.equal(misCalls, 30);
-  assert.equal(kv.puts.length, 6);
-  assert.deepEqual(kv.puts.map((p) => p.k), Array(6).fill('market-daily:2026-12-01'));
+  // 08:45 起的台指期（這裡離線、一直失敗）寫在 intraday:<day>，失敗原因沒變就不再寫。
+  assert.deepEqual(kv.puts.map((p) => p.k).filter((k) => k.startsWith('market-daily:')), Array(6).fill('market-daily:2026-12-01'));
+  assert.deepEqual(kv.puts.map((p) => p.k).filter((k) => !k.startsWith('market-daily:')), ['intraday:2026-12-01']);
   const pre = kv.json('market-daily:2026-12-01').preOpen;
   assert.equal(pre.slot, '08:55');
   assert.equal(pre.twse.price, 41155);
@@ -658,7 +659,7 @@ test('close fill: retries until today\'s MI_5MINS is published; sources already 
   assert.equal(brokenKv.puts.length, 0);
   assert.equal((await fillMarketClose({ health_kv: brokenKv }, { ...down, now: () => tpe('2026-11-30T19:30:00') })).wrote, true);
   const failed = brokenKv.json('market-daily:2026-11-30').final;
-  assert.deepEqual([failed.twse.error, failed.sectors.error, failed.futures.error], ['http_502', 'http_502', 'TAIFEX HTTP 502']);
+  assert.deepEqual([failed.twse.error, failed.sectors.errors[0].error, failed.futures.errors[0].error], ['http_502', 'http_502', 'TAIFEX HTTP 502']);
   assert.equal((await fillMarketClose({ health_kv: brokenKv }, { ...down, now: () => tpe('2026-11-30T19:30:00') })).wrote, false, 'same failure → no extra write');
 });
 

@@ -223,10 +223,7 @@ export function mergeMarketMinute(prev, parsed, fetchedAt, source = "twse-mis") 
 
 const OPTIONAL_INDEX_FIELDS = ["prevClose", "open", "high", "low"];
 
-/**
- * 這一筆缺的欄位沿用上一筆（同一個標的、同一天）；回傳缺了哪些。
- * 昨收／昨結算補回來時漲跌要重算，否則會是 null 配舊價。
- */
+// 昨收／昨結算沿用上一筆時漲跌要重算，否則會是 null 配舊價。
 function keepMissing(fields, keep, keys, base) {
   const missing = keys.filter((k) => fields[k] == null);
   for (const k of missing) if (keep?.[k] != null) fields[k] = keep[k];
@@ -236,7 +233,7 @@ function keepMissing(fields, keep, keys, base) {
   return missing;
 }
 
-/** 權值股與基差能不能用這一分鐘的大盤：有新值（ok，或只缺開高低的 partial）且沒有錯誤。 */
+// 只缺開高低的 partial 也能用：權值股與基差只需要昨收與這一分鐘的價格。
 const indexUsable = (twse) => (twse?.status === "ok" || twse?.status === "partial") && !twse.error;
 
 /**
@@ -392,19 +389,24 @@ export function turnoverComparison(cumLots, label, days) {
   };
 }
 
+/**
+ * 類股、權值股、台指期的當日失敗清單：[{ source: "mis" | "closeFill" | "kv", error, at }]，每個 source 只留最後一筆。
+ * 成功不清掉：清單回答「今天哪些來源失敗過、最後一次是什麼時候」，現在新不新鮮由 status 回答。
+ * 清單跟著 intraday:<day>／market-daily:<day> 存，key 本身就是一天一份，不必另外按日期清。
+ */
+export function noteError(errors, source, error, at) {
+  return [...(errors || []).filter((e) => e.source !== source), { source, error, at }];
+}
+
 // ── 類股指數（MIS tse_t01–t33；收盤用證交所 MI_INDEX）──────────────
 
 // t19、t32、t33 目前 MIS 回空白列，留著是因為代碼不存在時 MIS 只會略過，不必維護名單。
 export const SECTOR_CODES = Array.from({ length: 33 }, (_, i) => `t${String(i + 1).padStart(2, "0")}`);
 
 /*
- * 類股狀態表。盤中區塊只存一張以代碼為 key 的表：
- *   codes: { t13: { name: "電子工業類指數" | null, value: { asOf, price, ... } | null, error: string | null } }
- *   - name：MIS 給過的名稱（成功或失敗列都算），沒給過就是 null；
- *   - value：今天最後一次解析成功的值；
- *   - error：最後一次成功之後還沒恢復的錯誤（從沒成功過也記），只有該代碼再解析成功才清掉。
- * 盤中合併（首次、整批失敗、部分缺價、漏列、恢復）、讀取、收盤官方報表對照、前日清單都只透過下面這幾個函式；
- * 名稱與代碼的對照只在 sectorRoster 解，完整性只在 sectorGaps 算。
+ * 類股狀態表：codes: { t13: { name, value, error } }。error 是該檔「現在的值是不是舊的」，
+ * 只有該代碼再解析成功才清掉；整塊的失敗歷史另記在 errors（noteError）。
+ * 完整性只用代碼判斷，名稱只拿來對官方收盤報表（MI_INDEX 以名稱為 key）。
  */
 
 /**
@@ -437,15 +439,16 @@ export function parseMisSectors(json, today) {
 const sectorEntries = (block) => Object.entries(block?.codes || {});
 
 /**
- * 這一分鐘的解析結果寫進狀態表。整批抓取失敗（沒有 rows）只標整塊 stale、表不動；
- * 有 rows 時表裡這一分鐘沒出現的代碼記 mis_missing_row，解析失敗記該列原因，來源時間倒退記 source_time_regressed，
- * 三者都保留上一次的成功值；解析成功才更新 value 並清掉 error。昨收／開高低缺值沿用上一筆、該檔標 partial。
+ * 整批失敗不動狀態表：每一檔的值都還是上一次成功的，標整塊 stale 就夠。
+ * 這一分鐘漏列、解析失敗或來源時間倒退的那一檔保留上一次的成功值，錯誤跟著該檔，不能讓一檔拖垮整塊。
  */
 export function mergeSectors(prev, parsed, fetchedAt, source = "twse-mis") {
   const codes = Object.fromEntries(sectorEntries(prev).map(([code, e]) => [code, { ...e }]));
+  const fetchedIso = fetchedAt.toISOString();
   const meta = (status, error) => {
     const asOf = Object.values(codes).reduce((max, e) => (e.value?.asOf > max ? e.value.asOf : max), "");
-    return { source, asOf, fetchedAt: fetchedAt.toISOString(), status, ...(error ? { error } : {}), codes };
+    const errors = error ? noteError(prev?.errors, "mis", error, fetchedIso) : prev?.errors || [];
+    return { source, asOf, fetchedAt: fetchedIso, status, errors, codes };
   };
   if (!parsed?.rows) return meta("stale", parsed?.error || "fetch_failed");
   for (const [code, e] of Object.entries(codes)) if (!parsed.rows[code]) e.error = "mis_missing_row";
@@ -463,7 +466,7 @@ export function mergeSectors(prev, parsed, fetchedAt, source = "twse-mis") {
   return meta(Object.values(codes).some((e) => e.error) ? "partial" : "ok");
 }
 
-/** 讀取用：有成功值的類股，照代碼排序；還沒恢復的錯誤跟著該檔（值是上一次的）。 */
+// 還沒恢復的錯誤跟著該檔帶出：值是上一次成功的。
 export function sectorItems(block) {
   return sectorEntries(block)
     .filter(([, e]) => e.value)
@@ -480,54 +483,31 @@ export function sectorErrors(block) {
 
 export const hasSectorValue = (block) => sectorEntries(block).some(([, e]) => e.value);
 
-/** 今天表裡已知的代碼→名稱（沒名稱的不列），收盤時存進 market-daily，隔天的前日清單才對得回代碼。 */
+/** 今天 MIS 出現過的代碼與名稱；收盤時存進 market-daily.sectorNames，下一個交易日用來補代碼清單與名稱。 */
 export function sectorNameMap(block) {
-  const out = {};
-  for (const [code, e] of sectorEntries(block)) if (e.name) out[code] = e.name;
-  return out;
+  return Object.fromEntries(sectorEntries(block).map(([code, e]) => [code, e.name || null]));
 }
 
 /**
- * 該有收盤值的類股名冊：今天狀態表的每個代碼，加上前一交易日官方清單（prev = { names, codes }）。
- * 名稱與代碼在這裡對齊並去重：
- *   - 今天沒名稱的代碼，用前一日存下的代碼→名稱補；
- *   - 前一日清單的名稱已在名冊（同名，或對照到同一個代碼）就不再多算一檔；
- *   - 前一日對照不到代碼的名稱，以 code null 加入。
- * 回傳 [{ code, name }]，code、name 至少有一個。
+ * prevNames 是前一交易日存下的 { 代碼: 名稱 }。名稱只來自 MIS 對同一代碼給過的值，
+ * 不從官方報表反推：反推要靠「剩下哪幾列」去猜，猜錯會把真的缺列藏起來。
  */
-export function sectorRoster(block, prev = null) {
-  const prevCodes = prev?.codes || {};
-  const byCode = new Map(sectorEntries(block).map(([code, e]) => [code, e.name || prevCodes[code] || null]));
-  const codeOfName = new Map();
-  for (const [code, name] of byCode) if (name && !codeOfName.has(name)) codeOfName.set(name, code);
-  const nameOnly = new Set();
-  const prevCodeOf = new Map(Object.entries(prevCodes).map(([code, name]) => [name, code]));
-  for (const name of prev?.names || []) {
-    if (codeOfName.has(name) || nameOnly.has(name)) continue;
-    const code = prevCodeOf.get(name);
-    // 今天沒這個代碼、或有代碼但還不知道名稱：併成同一檔
-    if (code && byCode.get(code) == null) { byCode.set(code, name); codeOfName.set(name, code); }
-    else nameOnly.add(name);
-  }
-  return [
-    ...[...byCode].sort(([a], [b]) => a.localeCompare(b)).map(([code, name]) => ({ code, name })),
-    ...[...nameOnly].map((name) => ({ code: null, name })),
-  ];
+export function sectorRoster(block, prevNames = {}) {
+  const names = { ...prevNames };
+  for (const [code, e] of sectorEntries(block)) names[code] = e.name || names[code] || null;
+  return Object.keys(names).sort().map((code) => ({ code, name: names[code] || null }));
 }
 
 /**
- * 官方收盤報表（items：{ 名稱: { close, change, changePct } }）對名冊還缺什麼。完整＝名冊每一檔都有一列且有漲跌：
- *   - 有名稱的：該名稱沒有列，列名稱；
- *   - 只有代碼、名稱對不到的：官方列以名稱為 key，沒有可確認的對照就不能認定哪一列是它，一律列代碼。
- *     不拿「官方多出幾列」去抵：多出來的可能是別的類股，抵掉會把真的缺列藏起來；
- *   - 有列但缺漲跌，列名稱。
- * 代碼與名稱的對照只來自 MIS 的名稱或前一日存下的 sectorNames（sectorRoster 已補上）；對到名稱後才會消失。
+ * 對不到代碼的官方列不拿來抵名冊的缺：不知道是哪一檔，寧可多報缺。
+ * 報表自己缺漲跌的列也算缺（以名稱列出），即使它對不到名冊。
  */
 export function sectorGaps(items, roster) {
-  const noRow = roster.filter((r) => r.name && !items[r.name]).map((r) => r.name);
-  const unnamed = roster.filter((r) => !r.name).map((r) => r.code);
-  const noChange = Object.entries(items).filter(([, v]) => v.change == null || v.changePct == null).map(([name]) => name);
-  return [...new Set([...noRow, ...unnamed, ...noChange])];
+  const complete = (row) => Boolean(row) && row.change != null && row.changePct != null;
+  const codes = roster.filter(({ name }) => !complete(name ? items[name] : null)).map(({ code }) => code);
+  const listed = new Set(roster.map(({ name }) => name).filter(Boolean));
+  const rows = Object.entries(items).filter(([name, row]) => !listed.has(name) && !complete(row)).map(([name]) => name);
+  return [...codes, ...rows];
 }
 
 const stripTags = (v) => String(v ?? "").replace(/<[^>]*>/g, "").trim();
@@ -620,28 +600,26 @@ export function parseMisStocks(json, today, codes) {
 
 /**
  * 貢獻點數 ≈ 加權指數昨收 × 權重 × 個股漲跌幅（估算，非證交所公布）。
- * basis 是當天 market-daily 的 weights；這一分鐘拿不到 basis（KV 暫時讀不到，附 basisError）而已有估算時，
- * 保留上一次的估算標 stale，不清空。twse 是這一分鐘併好的大盤，沒有新值（本分鐘沒抓到、時間倒退），
- * 或來源時間落後個股超過 STALE_AFTER_MS，就不重算，整塊保留上一次的估算並標 stale，
- * 免得舊指數漲跌配新個股價。個股這一分鐘沒有可用成交價、或來源時間比已存的舊，保留該股上一次的值並附 error。
+ * 大盤這一分鐘沒有新值、或落後個股超過 STALE_AFTER_MS 時不重算，保留上一次的估算：舊指數漲跌配新個股價會算錯。
  */
 export function mergeWeights(prev, parsed, twse, fetchedAt, source = "twse-mis") {
   const fetchedIso = fetchedAt.toISOString();
   const keep = prev && typeof prev === "object" ? prev : { method: "estimate", items: [] };
-  if (!parsed || parsed.error) return { ...keep, source, fetchedAt: fetchedIso, status: "stale", error: parsed?.error || "fetch_failed" };
+  const errors = keep.errors || [];
+  const kept = (src, error) => ({ ...keep, source, fetchedAt: fetchedIso, status: "stale", errors: noteError(errors, src, error, fetchedIso) });
+  if (!parsed || parsed.error) return kept("mis", parsed?.error || "fetch_failed");
   if (!parsed.basis?.pool?.length) {
-    const error = parsed.basisError || "weights_basis_missing";
-    if (keep.items?.length) return { ...keep, source, fetchedAt: fetchedIso, status: "stale", error };
-    return { source, method: "estimate", fetchedAt: fetchedIso, status: "partial", reason: "weights_not_prepared", ...(parsed.basisError ? { error } : {}), items: [] };
+    // 權重還沒算好不是失敗；KV 讀不到才是。
+    if (keep.items?.length) return kept(parsed.basisError ? "kv" : "mis", parsed.basisError || "weights_basis_missing");
+    return {
+      source, method: "estimate", fetchedAt: fetchedIso, status: "partial", reason: "weights_not_prepared",
+      errors: parsed.basisError ? noteError(errors, "kv", parsed.basisError, fetchedIso) : errors, items: [],
+    };
   }
-  if (!indexUsable(twse) || !(twse.prevClose > 0)) {
-    return { ...keep, source, fetchedAt: fetchedIso, status: "stale", error: `index_${twse?.error || "unavailable"}` };
-  }
+  if (!indexUsable(twse) || !(twse.prevClose > 0)) return kept("mis", `index_${twse?.error || "unavailable"}`);
   // MIS 大盤停更時每分鐘回同一個 tlong，合併後仍是 ok；拿個股時間比才看得出來。
   const newestStock = Object.values(parsed.stocks || {}).reduce((max, q) => (q?.asOf > max ? q.asOf : max), "");
-  if (Date.parse(newestStock) - Date.parse(twse.asOf) > STALE_AFTER_MS) {
-    return { ...keep, source, fetchedAt: fetchedIso, status: "stale", error: "index_stale" };
-  }
+  if (Date.parse(newestStock) - Date.parse(twse.asOf) > STALE_AFTER_MS) return kept("mis", "index_stale");
   const indexPrev = twse.prevClose;
   const before = new Map((keep.items || []).map((it) => [it.code, it]));
   const items = parsed.basis.pool.slice(0, WEIGHT_TOP).map(({ code, name, weight }) => {
@@ -675,6 +653,7 @@ export function mergeWeights(prev, parsed, twse, fetchedAt, source = "twse-mis")
     asOf: asOf || twse.asOf,
     fetchedAt: fetchedIso,
     status: "ok",
+    errors,
     indexPrevClose: indexPrev,
     indexChange,
     indexAsOf: twse.asOf,
@@ -743,16 +722,17 @@ const sameTaipeiMinute = (a, b) => {
 };
 
 /**
- * 基差只用同一分鐘（台北日期＋分鐘）的大盤；twse 是這一分鐘併好的大盤，status 不是 ok
- * 或來源時間不在同一分鐘就不算，附 basisReason，避免拿舊指數配新期貨。
- * 來源時間比已存的舊（邊緣快取回舊檔）就保留舊值標 stale。
- * 同一個合約的昨結算／高低缺值時沿用上一筆，標 partial 並列出 missing。
+ * 盤前（08:45 起）與盤中寫的是同一份 intraday:<day>.market.futures，都走這裡：
+ * 來源時間比已存的舊（邊緣快取回舊檔）就保留舊值標 stale；同一個合約缺的昨結算／高低沿用上一筆、標 partial。
+ * 基差只用同一分鐘（台北日期＋分鐘）的大盤，否則附 basisReason，避免拿舊指數配新期貨；盤前沒有大盤。
  */
 export function mergeFutures(prev, parsed, twse, fetchedAt, source = "twse-mis-futures") {
   const fetchedIso = fetchedAt.toISOString();
   const keep = prev && typeof prev === "object" ? prev : {};
-  if (!parsed || parsed.error) return { ...keep, source, fetchedAt: fetchedIso, status: "stale", error: parsed?.error || "fetch_failed" };
-  if (keep.asOf && parsed.asOf < keep.asOf) return { ...keep, source, fetchedAt: fetchedIso, status: "stale", error: "source_time_regressed" };
+  const errors = keep.errors || [];
+  const kept = (error) => ({ ...keep, source, fetchedAt: fetchedIso, status: "stale", errors: noteError(errors, "mis", error, fetchedIso) });
+  if (!parsed || parsed.error) return kept(parsed?.error || "fetch_failed");
+  if (keep.asOf && parsed.asOf < keep.asOf) return kept("source_time_regressed");
   const fields = { ...parsed };
   const missing = keepMissing(fields, keep.contract === parsed.contract ? keep : null, FUTURES_OPTIONAL_FIELDS, "prevSettle");
   let basisReason = null;
@@ -763,6 +743,7 @@ export function mergeFutures(prev, parsed, twse, fetchedAt, source = "twse-mis-f
     source,
     fetchedAt: fetchedIso,
     status: missing.length ? "partial" : "ok",
+    errors,
     ...fields,
     ...(missing.length ? { missing } : {}),
     indexPrice,
@@ -773,24 +754,3 @@ export function mergeFutures(prev, parsed, twse, fetchedAt, source = "twse-mis-f
 }
 
 const FUTURES_OPTIONAL_FIELDS = ["prevSettle", "high", "low"];
-
-/**
- * 台指期有兩份快取：盤前寫在 market-daily 的 preOpen.futures（08:45–08:59，每 5 分鐘一格）與盤中 intraday。
- * 兩份的落地順序不固定（08:59 那格可能晚於 09:00 的盤中寫入），所以盤中寫入端的舊值與讀取端顯示的值都走這裡：
- *   1. 比來源時間（asOf），較新的為基底；一樣新時用 current（盤中）；
- *   2. 同一個合約時，基底缺的昨結算／高低用另一份補（缺欄保留，列進 missing、標 partial）。
- * 只有一份有價格就用那一份；都沒有價格時回 current（可能只帶 error）。fromCached 表示基底是盤前那份。
- */
-export function pickFutures(current, cached) {
-  const has = (b) => b?.price > 0;
-  if (!has(cached)) return { block: current ?? cached ?? null, fromCached: false };
-  if (!has(current)) return { block: cached, fromCached: true };
-  const fromCached = (cached.asOf || "") > (current.asOf || "");
-  const [base, other] = fromCached ? [cached, current] : [current, cached];
-  if (base.contract !== other.contract) return { block: base, fromCached };
-  const fields = { ...base };
-  const filled = keepMissing(fields, other, FUTURES_OPTIONAL_FIELDS, "prevSettle").filter((k) => fields[k] != null);
-  if (!filled.length) return { block: base, fromCached };
-  const missing = [...new Set([...(base.missing || []), ...filled])];
-  return { block: { ...fields, status: base.status === "ok" ? "partial" : base.status, missing }, fromCached };
-}
