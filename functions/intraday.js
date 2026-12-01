@@ -317,16 +317,23 @@ export async function recordIntradayMinute(env, deps = {}) {
     if (bar) bars[sym] = bar;
   }
   const key = KV_PREFIX + start.day;
+  // KV 暫時讀不到時這一分鐘不寫：拿空白文件寫回去會清掉今天的分 K、品質狀態與大盤快照。
   const readDoc = async () => {
+    let text;
+    try {
+      text = await env.health_kv.get(key);
+    } catch {
+      return null;
+    }
     let d = null;
     try {
-      const text = await env.health_kv.get(key);
       d = text ? JSON.parse(text) : null;
     } catch {
       d = null;
     }
     return !d || d.day !== start.day || typeof d.bars !== "object" ? { v: 1, day: start.day, bars: {} } : d;
   };
+  const KV_READ_FAILED = { ok: false, error: "kv_read_failed" };
   const [market, prep] = await Promise.all([marketTask, prepTask]);
   if (!Object.keys(bars).length) {
     // 這一分鐘完全沒有可用報價：盤中仍要記品質（連續失敗也要警示）；
@@ -334,13 +341,15 @@ export async function recordIntradayMinute(env, deps = {}) {
     // 當天還沒有快取時，讀取端退回前一交易日也要看得到這次的 error。仍是這一分鐘唯一一次寫入。
     const marketError = market?.twse?.error || market?.tpex?.error || null;
     const doc = await readDoc();
-      await applyQuality(doc);
+    if (!doc) return KV_READ_FAILED;
+    await applyQuality(doc);
     doc.market = mergeMarket(doc.market, market, now, prep);
     await env.health_kv.put(key, JSON.stringify(doc), { expirationTtl: TTL_SECONDS });
     return { ok: true, skipped: "no_fresh_quotes", ...(marketError ? { marketError } : {}) };
   }
 
   const doc = await readDoc();
+  if (!doc) return KV_READ_FAILED;
   for (const [sym, bar] of Object.entries(bars)) doc.bars[sym] = mergeBar(doc.bars[sym], bar);
   await applyQuality(doc);
   doc.market = mergeMarket(doc.market, market, now, prep);

@@ -113,11 +113,21 @@ async function fetchJson(url, opts) {
 }
 
 async function readJson(env, key) {
+  return (await kvRead(env, key)).value;
+}
+
+/** KV 讀取失敗（暫時性）回 { value: null, error }；不存在或內容壞掉回 { value: null }。 */
+async function kvRead(env, key) {
+  let raw;
   try {
-    const raw = await env.health_kv.get(key);
-    return raw ? JSON.parse(raw) : null;
+    raw = await env.health_kv.get(key);
   } catch {
-    return null;
+    return { value: null, error: "kv_read_failed" };
+  }
+  try {
+    return { value: raw ? JSON.parse(raw) : null };
+  } catch {
+    return { value: null };
   }
 }
 
@@ -168,18 +178,24 @@ function isWeekend(day) {
 
 export const failedMinute = (error) => ({ twse: { error }, tpex: { error }, sectors: { error }, weights: { error }, futures: { error } });
 
-/** 權值股名單：當天 market-daily 的 weights（08:00 算好），沒有就看盤中補建的 prep.weights。 */
+/**
+ * 權值股名單：當天 market-daily 的 weights（08:00 算好），沒有就看盤中補建的 prep.weights。
+ * 讀不到 KV（暫時失敗）和「還沒算好」要分開：前者帶 basisError，合併時保留上一次的估算。
+ */
 async function weightsBasis(env, today) {
   if (!env?.health_kv) return { basis: null };
-  const daily = await readJson(env, DAILY_PREFIX + today);
-  if (daily?.day === today && daily.weights?.pool?.length) return { basis: daily.weights };
-  const fromPrep = (await readJson(env, INTRADAY_PREFIX + today))?.market?.prep?.weights;
-  return { basis: fromPrep?.pool?.length ? fromPrep : null };
+  const daily = await kvRead(env, DAILY_PREFIX + today);
+  const fromDaily = daily.value?.day === today && daily.value.weights?.pool?.length ? daily.value.weights : null;
+  if (fromDaily) return { basis: fromDaily };
+  const intraday = await kvRead(env, INTRADAY_PREFIX + today);
+  const fromPrep = intraday.value?.market?.prep?.weights;
+  if (fromPrep?.pool?.length) return { basis: fromPrep };
+  return daily.error || intraday.error ? { basis: null, basisError: daily.error || intraday.error } : { basis: null };
 }
 
 /** 每分鐘一次：getStockInfo 一個批次（45 個 channel）＋ futures_side.txt，兩者並行。 */
 export async function fetchMarketMinute(env, today, { fetchImpl = fetch } = {}) {
-  const { basis } = await weightsBasis(env, today);
+  const { basis, basisError } = await weightsBasis(env, today);
   const codes = basis ? basis.pool.slice(0, WEIGHT_TOP).map((p) => p.code) : [];
   const headers = { referer: MIS_REFERER };
   const [batch, futures] = await Promise.allSettled([
@@ -190,7 +206,7 @@ export async function fetchMarketMinute(env, today, { fetchImpl = fetch } = {}) 
     ? {
       ...parseMisIndices(batch.value.json, today),
       sectors: parseMisSectors(batch.value.json, today),
-      weights: { basis, stocks: parseMisStocks(batch.value.json, today, codes) },
+      weights: { basis, ...(basisError ? { basisError } : {}), stocks: parseMisStocks(batch.value.json, today, codes) },
     }
     : failedMinute(errText(batch.reason));
   out.futures = futures.status === "fulfilled" ? parseMisFutures(futures.value.json, today) : { error: errText(futures.reason) };
@@ -325,10 +341,17 @@ async function collectPrev5(env, today, existing, now, deps) {
   return { block, fetches };
 }
 
+/**
+ * 要寫回 market-daily 前的讀取。KV 暫時讀不到時回 null，呼叫端這一輪不寫：
+ * 拿空白文件寫回去會把已有的行事曆、前 5 日、權重、盤前試撮與收盤定案一起清掉。
+ */
 async function readDaily(env, day) {
-  const doc = await readJson(env, DAILY_PREFIX + day);
-  return doc?.day === day ? doc : { v: 1, day };
+  const { value, error } = await kvRead(env, DAILY_PREFIX + day);
+  if (error) return null;
+  return value?.day === day ? value : { v: 1, day };
 }
+
+const KV_READ_FAILED = { ok: false, error: "kv_read_failed", wrote: false };
 
 /**
  * openapi 只有最近一個交易日，08:00 應該是前一交易日。basisDay 到今天之間只要有一天行事曆確定開盤，
@@ -400,6 +423,7 @@ export async function prepareMarketDaily(env, deps = {}) {
   const p = taipeiParts(now);
   if (p.weekday === 0 || p.weekday === 6) return { ok: true, skipped: "weekend" };
   const doc = await readDaily(env, p.day);
+  if (!doc) return KV_READ_FAILED;
   const { changed, weightsAdded, ...info } = await prepareDoc(env, doc, p, now, deps);
   if (changed) await writeDaily(env, doc);
   return { ok: true, ...info, wrote: changed };
@@ -409,18 +433,21 @@ export async function prepareMarketDaily(env, deps = {}) {
  * 盤中排程每分鐘呼叫：今天的行事曆仍未知、前 5 日不齊或權重沒算好時補建（還沒有任何行事曆紀錄時每分鐘、
  * 之後每 10 分鐘），否則整個盤中會一直停在 unknown／partial。不寫 KV：有進展就回 prep，由呼叫端併進
  * intraday:<day> 那一次寫入；收盤後 fillMarketClose 再落到 market-daily。已準備好只多一次 KV 讀取。
+ * KV 讀取暫時失敗時不補建：看不到已有的結果，補了也只會白打一輪外部來源。
  */
 export async function ensureMarketDaily(env, deps = {}) {
   const now = deps.now ? deps.now() : new Date();
   if (!env?.health_kv) return { ok: false, reason: "no_kv" };
   const p = taipeiParts(now);
   if (p.weekday === 0 || p.weekday === 6) return { ok: true, skipped: "weekend" };
-  const daily = await readJson(env, DAILY_PREFIX + p.day);
+  const daily = await kvRead(env, DAILY_PREFIX + p.day);
+  if (daily.error) return { ok: false, error: daily.error, prep: null };
   const done = (d) => d?.calendar?.closed === true
     || (d?.calendar?.closed === false && prev5Days(d) >= PREV_DAYS && d.weights?.pool?.length > 0);
-  if (done(daily)) return { ok: true, skipped: "already_prepared" };
-  const prepKept = (await readJson(env, INTRADAY_PREFIX + p.day))?.market?.prep || null;
-  const doc = withPrep(daily, prepKept, p.day);
+  if (done(daily.value)) return { ok: true, skipped: "already_prepared" };
+  const intraday = await kvRead(env, INTRADAY_PREFIX + p.day);
+  if (intraday.error) return { ok: false, error: intraday.error, prep: null };
+  const doc = withPrep(daily.value, intraday.value?.market?.prep || null, p.day);
   if (done(doc)) return { ok: true, skipped: "already_prepared" };
   if (doc.calendar && p.minuteOfDay % PREP_RETRY_EVERY !== 0) return { ok: true, skipped: "retry_later" };
   const { changed, weightsAdded, ...info } = await prepareDoc(env, doc, p, now, deps);
@@ -458,6 +485,7 @@ export async function runPreOpen(env, deps = {}) {
   const p = taipeiParts(now);
   if (p.weekday === 0 || p.weekday === 6) return { ok: true, skipped: "weekend" };
   const doc = await readDaily(env, p.day);
+  if (!doc) return KV_READ_FAILED;
   const slot = minuteToLabel(p.minuteOfDay - (p.minuteOfDay % PRE_OPEN_WRITE_EVERY));
   const canWrite = doc.preOpen?.slot !== slot;
 
@@ -585,6 +613,7 @@ export async function fillMarketClose(env, deps = {}) {
   if (p.weekday === 0 || p.weekday === 6) return { ok: true, skipped: "weekend" };
   if (p.minuteOfDay < CLOSE_MINUTE) return { ok: true, skipped: "before_close" };
   const stored = await readDaily(env, p.day);
+  if (!stored) return KV_READ_FAILED;
   const prep = (await readJson(env, INTRADAY_PREFIX + p.day))?.market?.prep || null;
   const doc = withPrep(stored, prep, p.day);
   let changed = doc.calendar !== stored.calendar || doc.prev5 !== stored.prev5 || doc.weights !== stored.weights;
@@ -671,9 +700,10 @@ const LOOKUP_KEYS = Object.keys(LOOKUP);
  * intraday:<day> 只留 36 小時；過期後退到 market-daily 收盤補的 final（留 10 天），連假後也找得到最後一個交易日。
  * 今天的區塊沒有值也沒有 error（例如權重還沒算好只有 reason）時另外帶回 pending，讓讀取端說明原因。
  */
-async function latestMarkets(env, today, todayDaily, todayIntraday) {
+async function latestMarkets(env, today, todayDaily, todayIntraday, todayError = null) {
   const found = {};
-  const failure = {};
+  // 今天的 intraday 暫時讀不到：每一區都帶這次失敗，退回的舊值才會標 stale 並說明原因。
+  const failure = todayError ? Object.fromEntries(LOOKUP_KEYS.map((k) => [k, { error: todayError, fetchedAt: null }])) : {};
   const pending = {};
   const intradays = new Map([[today, todayIntraday]]);
   const dailies = new Map([[today, todayDaily]]);
@@ -706,8 +736,10 @@ async function latestMarkets(env, today, todayDaily, todayIntraday) {
   return out;
 }
 
-// 退回前一交易日的資料：盤中就是過期，其他時段是正常的收盤值；之後那天抓過卻失敗也是過期。
-const pastDayStatus = (state, now, failure) => (failure || isLiveSession(state, now) ? "stale" : "closed");
+// 退回前一交易日的資料：交易時段內就是過期，其他時段是正常的收盤值；之後那天抓過卻失敗也是過期。
+// session 照各區塊自己的時段：股票／指數 "open"（09:00–13:30）、台指期 "futures"（08:45–13:45）。
+const pastDayStatus = (state, now, failure, session = "open") => (failure || isLiveSession(state, now, session) ? "stale" : "closed");
+const FUTURES = { session: "futures" };
 
 // closed／stale／suspect 優先；比較天數不足另由 comparisonDays／comparisonReason 表達。
 function combineStatus(base, comparisonDays) {
@@ -795,10 +827,10 @@ function indexBlock(marketKey, { day, block, daily, failure }, state, now) {
   };
 }
 
-function missingBlock(day, state, now, extra = {}) {
+function missingBlock(day, state, now, extra = {}, session = "open") {
   return {
     source: null, asOf: null, fetchedAt: null,
-    status: pastDayStatus(state, now, null),
+    status: pastDayStatus(state, now, null, session),
     day,
     reason: day ? "cache_expired" : "no_cached_data",
     ...extra,
@@ -814,15 +846,16 @@ const blockMeta = (block, status) => ({
 });
 
 /**
- * 逐筆狀態（時段內：有 error 或來源時間太舊就是 stale）再彙總：整塊本身不是 ok 就照整塊；
- * 部分過期 partial 並列出 staleCodes；全部過期 stale。
+ * 逐筆狀態（時段內：有 error 或來源時間太舊就是 stale；缺欄位沿用舊值的是 partial）再彙總：
+ * 整塊本身不是 ok 就照整塊；全部過期 stale；有任何一筆不是 ok 就 partial，過期的列在 staleCodes。
  */
 function rollupItems(blockStatus, items, state, now) {
   const marked = items.map((it) => ({ ...it, status: blockStatus === "closed" ? "closed" : freshness(it, state, now) }));
   if (blockStatus !== "ok") return { status: blockStatus, items: marked };
-  const staleCodes = marked.filter((it) => it.status !== "ok").map((it) => it.code);
-  if (!staleCodes.length) return { status: "ok", items: marked };
-  return { status: staleCodes.length === marked.length ? "stale" : "partial", staleCodes, items: marked };
+  const staleCodes = marked.filter((it) => it.status === "stale" || it.status === "suspect").map((it) => it.code);
+  if (staleCodes.length && staleCodes.length === marked.length) return { status: "stale", staleCodes, items: marked };
+  if (!marked.some((it) => it.status !== "ok")) return { status: "ok", items: marked };
+  return { status: "partial", ...(staleCodes.length ? { staleCodes } : {}), items: marked };
 }
 
 /**
@@ -831,9 +864,9 @@ function rollupItems(blockStatus, items, state, now) {
  * 前一交易日的收盤定案仍標 finalized: true（那天的值確實定案），但 status 不能是 closed，
  * 否則開盤後只剩昨日快取時看起來像今天正常收盤。
  */
-function asOfToday(out, { day, failure }, state, now) {
+function asOfToday(out, { day, failure }, state, now, session = "open") {
   if (day === state.today) return out;
-  const status = pastDayStatus(state, now, failure);
+  const status = pastDayStatus(state, now, failure, session);
   if (status !== "stale") return out;
   const { staleCodes, ...rest } = out;
   return {
@@ -852,20 +885,34 @@ function asOfToday(out, { day, failure }, state, now) {
  */
 const SECTOR_INTRADAY_FIELDS = ["prevClose", "open", "high", "low"];
 
+/** 收盤定案的讀取：有值的才當定案；只記了失敗原因、或欄位不齊的，回 pending 說明。 */
+function finalOf(key, daily, day) {
+  const raw = daily?.day === day ? daily.final?.[key] : null;
+  if (!raw) return { final: null, pendingReason: FINAL_PENDING[key], pendingError: null };
+  if (!hasFinalValue(key, raw)) return { final: null, pendingReason: FINAL_PENDING[key], pendingError: raw.error || null };
+  return { final: raw, pendingReason: null, pendingError: null };
+}
+
 function sectorsBlock(block, day, daily, state, now) {
-  const final = daily?.day === day ? daily.final?.sectors : null;
+  const { final, pendingReason, pendingError } = finalOf("sectors", daily, day);
   const items = block?.items || [];
-  if (!items.length && !final) return missingBlock(day, state, now, { items: [] });
+  if (!items.length && !final) return missingBlock(day, state, now, { items: [], ...(pendingError ? { error: pendingError } : {}) });
   const live = items.length && day === state.today ? freshness(block, state, now) : "closed";
   if (live !== "closed") return { ...blockMeta(block, live), day, ...rollupItems(live, items, state, now) };
-  if (!final) return { ...blockMeta(block, "partial"), day, finalized: false, finalReason: FINAL_PENDING.sectors, items: items.map((it) => ({ ...it, status: "closed", finalized: false })) };
+  if (!final) {
+    return {
+      ...blockMeta(block, "partial"), ...(pendingError ? { error: pendingError } : {}),
+      day, finalized: false, finalReason: pendingReason, items: items.map((it) => ({ ...it, status: "closed", finalized: false })),
+    };
+  }
   const seen = new Set(items.map((it) => it.name));
   const merged = items.map((it) => {
     const f = final.items[it.name];
     if (!f) return { ...it, source: block.source, status: "closed", finalized: false };
     return {
       code: it.code, name: it.name, source: final.source, asOf: final.asOf, status: "closed", finalized: true,
-      price: f.close, prevClose: it.prevClose, change: f.change, changePct: f.changePct, open: it.open, high: it.high, low: it.low,
+      price: f.close, prevClose: it.prevClose, change: f.change ?? it.change ?? null, changePct: f.changePct ?? it.changePct ?? null,
+      open: it.open, high: it.high, low: it.low,
       intraday: { source: block.source, asOf: it.asOf, fields: SECTOR_INTRADAY_FIELDS },
     };
   });
@@ -874,14 +921,14 @@ function sectorsBlock(block, day, daily, state, now) {
     merged.push({ code: null, name, source: final.source, asOf: final.asOf, status: "closed", finalized: true, price: f.close, prevClose: null, change: f.change, changePct: f.changePct, open: null, high: null, low: null });
   }
   const pending = merged.filter((it) => !it.finalized);
-  if (!pending.length) return { ...blockMeta(final, "closed"), day, finalized: true, items: merged };
-  return {
-    ...blockMeta(final, "partial"),
-    day,
-    finalized: false,
-    finalReason: `證交所 MI_INDEX 沒有 ${pending.map((it) => it.name).join("、")} 的收盤值，這幾檔是盤中最後一筆（finalized false）。`,
-    items: merged,
-  };
+  // MI_INDEX 有列但漲跌缺值（final.missing）：收盤價照用，整塊 partial，等排程補齊。
+  const incomplete = final.missing?.length ? `證交所 MI_INDEX 的 ${final.missing.join("、")} 缺漲跌，排程會再補。` : null;
+  if (!pending.length && !incomplete) return { ...blockMeta(final, "closed"), day, finalized: true, items: merged };
+  const notes = [
+    pending.length ? `證交所 MI_INDEX 沒有 ${pending.map((it) => it.name).join("、")} 的收盤值，這幾檔是盤中最後一筆（finalized false）。` : null,
+    incomplete,
+  ].filter(Boolean);
+  return { ...blockMeta(final, "partial"), day, finalized: false, finalReason: notes.join(""), items: merged };
 }
 
 function weightsBlock(block, day, state, now) {
@@ -914,11 +961,15 @@ function contractFields(contractMonth, code, name, day) {
   return { contract: code, name, contractMonth: contractMonth || null, settlementDate, settlementDay: settlementDate ? day === settlementDate : null };
 }
 
+/**
+ * 台指期照自己的日盤時段（08:45–13:45）判斷 freshness：13:30 股票收盤後期貨仍在收，
+ * 這段時間停更或失敗要看得到 stale，不能被當成收盤後等定案的 partial。
+ */
 function futuresBlock(block, day, daily, state, now, twse) {
-  const final = daily?.day === day ? daily.final?.futures : null;
-  if (!block?.price && !final) return missingBlock(day, state, now);
+  const { final, pendingReason, pendingError } = finalOf("futures", daily, day);
+  if (!block?.price && !final) return missingBlock(day, state, now, pendingError ? { error: pendingError } : {}, "futures");
   const contract = contractFields(block?.contractMonth, block?.contract ?? null, block?.name ?? null, day);
-  const live = block?.price && day === state.today ? freshness(block, state, now) : "closed";
+  const live = block?.price && day === state.today ? freshness(block, state, now, FUTURES) : "closed";
   const intraday = block?.price
     ? {
       price: block.price, prevSettle: block.prevSettle ?? null, change: block.change ?? null, changePct: block.changePct ?? null,
@@ -926,23 +977,33 @@ function futuresBlock(block, day, daily, state, now, twse) {
       basis: block.basis ?? null, basisPct: block.basisPct ?? null, basisReason: block.basisReason ?? null,
     }
     : null;
-  if (live !== "closed") return { ...blockMeta(block, live), day, ...contract, ...intraday };
-  if (!final) return { ...blockMeta(block, "partial"), day, ...contract, finalized: false, finalReason: FINAL_PENDING.futures, ...intraday };
+  const missingNote = block?.missing?.length ? { missing: block.missing } : {};
+  if (live !== "closed") return { ...blockMeta(block, live), ...missingNote, day, ...contract, ...intraday };
+  if (!final) {
+    return {
+      ...blockMeta(block, "partial"), ...(pendingError ? { error: pendingError } : {}),
+      day, ...contract, finalized: false, finalReason: pendingReason, ...intraday,
+    };
+  }
   const index = closingIndex(twse, day);
   // 定案以日報的合約為準；換月時盤中快取可能是另一個合約，名稱與昨結算只在同一合約時沿用。
   const sameContract = block?.contractMonth === final.contractMonth;
+  // 日報缺的欄位（final.missing）用同一合約盤中最後一筆補，整塊 partial、不算定案。
+  const fill = (k) => final[k] ?? (sameContract ? block?.[k] ?? null : null);
+  const incomplete = final.missing?.length > 0;
   return {
-    ...blockMeta(final, "closed"),
+    ...blockMeta(final, incomplete ? "partial" : "closed"),
     day,
     ...contractFields(final.contractMonth, contractCodeOf(final.contractMonth), sameContract ? block.name ?? null : null, day),
-    finalized: true,
+    finalized: !incomplete,
+    ...(incomplete ? { missing: final.missing, finalReason: `期交所日報缺 ${final.missing.join("、")}，${sameContract ? "暫用盤中最後一筆，" : ""}排程會再補。` } : {}),
     price: final.price,
     prevSettle: sameContract ? block.prevSettle ?? null : null,
-    change: final.change,
-    changePct: final.changePct,
+    change: fill("change"),
+    changePct: fill("changePct"),
     open: final.open,
-    high: final.high,
-    low: final.low,
+    high: fill("high"),
+    low: fill("low"),
     indexPrice: index.price,
     indexAsOf: index.price ? twse.asOf : null,
     ...basisOf(final.price, index.price),
@@ -953,10 +1014,10 @@ function futuresBlock(block, day, daily, state, now, twse) {
 
 async function readContext(env, now) {
   const today = taipeiParts(now).day;
-  const todayIntraday = await readJson(env, INTRADAY_PREFIX + today);
+  const { value: todayIntraday, error } = await kvRead(env, INTRADAY_PREFIX + today);
   const todayDaily = withPrep(await readJson(env, DAILY_PREFIX + today), todayIntraday?.market?.prep, today);
   const state = marketState(now, holidayFromDaily(todayDaily, today));
-  const markets = await latestMarkets(env, today, todayDaily, todayIntraday);
+  const markets = await latestMarkets(env, today, todayDaily, todayIntraday, error);
   return { state, markets, todayDaily };
 }
 
@@ -995,7 +1056,7 @@ export async function readMarketSnapshot(env, args = {}, now = new Date()) {
   const { sectors: sec, weights: w, futures: fut } = markets;
   if (sections.includes("sectors")) out.sectors = asOfToday(sectorsBlock(sec.block, sec.day, sec.daily, state, now), sec, state, now);
   if (sections.includes("weights")) out.weights = asOfToday(weightsBlock(w.block, w.day, state, now), w, state, now);
-  if (sections.includes("futures")) out.futures = asOfToday(futuresBlock(fut.block, fut.day, fut.daily, state, now, markets.twse.block), fut, state, now);
+  if (sections.includes("futures")) out.futures = asOfToday(futuresBlock(fut.block, fut.day, fut.daily, state, now, markets.twse.block), fut, state, now, "futures");
   if (unsupported.length) out.unsupportedSections = unsupported;
   return out;
 }
@@ -1025,7 +1086,7 @@ export async function readIndexTurnover(env, args = {}, now = new Date()) {
   const today = taipeiParts(now).day;
   const day = typeof args.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(args.date) ? args.date : today;
 
-  const intraday = await readJson(env, INTRADAY_PREFIX + day);
+  const { value: intraday, error: intradayError } = await kvRead(env, INTRADAY_PREFIX + day);
   const todayPrep = day === today ? intraday?.market?.prep : (await readJson(env, INTRADAY_PREFIX + today))?.market?.prep;
   const todayDaily = withPrep(await readJson(env, DAILY_PREFIX + today), todayPrep, today);
   const state = marketState(now, holidayFromDaily(todayDaily, today));
@@ -1044,8 +1105,8 @@ export async function readIndexTurnover(env, args = {}, now = new Date()) {
       found: false,
       day,
       market,
-      ...(block?.error ? { error: block.error, fetchedAt: block.fetchedAt || null } : {}),
-      reason: day === today
+      ...(intradayError ? { error: intradayError } : block?.error ? { error: block.error, fetchedAt: block.fetchedAt || null } : {}),
+      reason: intradayError ? "盤中成交量快取這次讀不到（KV 暫時失敗），稍後再查。" : day === today
         ? "今天還沒有盤中成交量紀錄（可能尚未開盤、休市，或排程還沒寫入）。"
         : "這一天沒有成交量紀錄（盤中序列只留約 36 小時；上市收盤後的 MI_5MINS 約留 10 天）。",
     };

@@ -275,6 +275,8 @@ function mi5Server({ perDay = {}, openapi = null, lastModified = null } = {}) {
 }
 const SHARES_URL = 'https://openapi.twse.com.tw/v1/opendata/t187ap03_L';
 const DAY_ALL_URL = 'https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL';
+// 沒有要測外部來源的地方一律離線：權重（證交所 openapi）等步驟不能真的連網。
+const offline = async () => new Response('offline', { status: 503 });
 const calendar = (closedDays = {}) => async (day) => (day in closedDays ? { closed: true, reason: closedDays[day], source: 'twse' } : OPEN);
 
 test('daily prep: cold start walks back 5 trading days (holiday skipped via calendar), sequential with gaps, at most 2 reports per run', async () => {
@@ -380,7 +382,7 @@ test('daily prep: after Lunar New Year it keeps walking back until 5 trading day
 
 test('daily prep: a failed calendar lookup does not overwrite a known calendar (and costs no write)', async () => {
   const kv = fakeKV({ 'market-daily:2026-12-01': { v: 1, day: '2026-12-01', calendar: { closed: false, source: 'twse' }, prev5: { twse: { comparisonDays: 5 } } } });
-  const res = await prepareMarketDaily({ health_kv: kv }, { now: () => tpe('2026-12-01T08:00:00'), marketClosedStatus: async () => { throw new Error('down'); } });
+  const res = await prepareMarketDaily({ health_kv: kv }, { now: () => tpe('2026-12-01T08:00:00'), fetchImpl: offline, marketClosedStatus: async () => { throw new Error('down'); } });
   assert.equal(res.wrote, false);
   assert.equal(kv.json('market-daily:2026-12-01').calendar.closed, false);
 });
@@ -513,7 +515,7 @@ test('pre-open cron: MIS every minute, at most one KV write per 5-minute slot (�
   for (let m = 30; m <= 59; m++) {
     const hm = `08:${m}`;
     await runPreOpen({ health_kv: kv }, {
-      now: () => tpe(`2026-12-01T${hm}:10`), marketClosedStatus: calendar(),
+      now: () => tpe(`2026-12-01T${hm}:10`), marketClosedStatus: calendar(), fetchImpl: offline,
       fetchPreOpen: async (day) => { misCalls++; assert.equal(day, '2026-12-01'); return parsePreOpenMis(misPre({ t: `${hm}:05`, z: String(41100 + m) }), day); },
     });
   }
@@ -533,7 +535,7 @@ test('pre-open cron: MIS every minute, at most one KV write per 5-minute slot (�
 
 test('pre-open cron: a response older than the kept trial (e.g. yesterday\'s) never replaces it; kept value goes stale with an error', async () => {
   const kv = fakeKV({ 'market-daily:2026-12-01': { v: 1, day: '2026-12-01', calendar: { closed: false, source: 'twse' }, prev5: { twse: { comparisonDays: 5, days: [] } } } });
-  const run = (hm, mis) => runPreOpen({ health_kv: kv }, { now: () => tpe(`2026-12-01T${hm}:10`), marketClosedStatus: calendar(), fetchPreOpen: async (day) => parsePreOpenMis(mis, day) });
+  const run = (hm, mis) => runPreOpen({ health_kv: kv }, { now: () => tpe(`2026-12-01T${hm}:10`), marketClosedStatus: calendar(), fetchImpl: offline, fetchPreOpen: async (day) => parsePreOpenMis(mis, day) });
   await run('08:45', misPre({ t: '08:45:05', z: '41200.00' }));
   assert.equal(kv.json('market-daily:2026-12-01').preOpen.twse.price, 41200);
   const res = await run('08:50', misPre({ d: '20261130', t: '13:33:00', z: '41119.55' }));
@@ -549,7 +551,7 @@ test('pre-open cron: a response older than the kept trial (e.g. yesterday\'s) ne
 
 test('pre-open cron: a newer response without z keeps the last trial price and its asOf, stale with the reason', async () => {
   const kv = fakeKV({ 'market-daily:2026-12-01': { v: 1, day: '2026-12-01', calendar: { closed: false, source: 'twse' }, prev5: { twse: { comparisonDays: 5, days: [] } } } });
-  const run = (hm, mis) => runPreOpen({ health_kv: kv }, { now: () => tpe(`2026-12-01T${hm}:10`), marketClosedStatus: calendar(), fetchPreOpen: async (day) => parsePreOpenMis(mis, day) });
+  const run = (hm, mis) => runPreOpen({ health_kv: kv }, { now: () => tpe(`2026-12-01T${hm}:10`), marketClosedStatus: calendar(), fetchImpl: offline, fetchPreOpen: async (day) => parsePreOpenMis(mis, day) });
   await run('08:45', misPre({ t: '08:45:05', z: '41200.00' }));
   assert.equal((await run('08:50', misPre({ t: '08:50:05' }))).wrote, true);
   const twse = kv.json('market-daily:2026-12-01').preOpen.twse;
