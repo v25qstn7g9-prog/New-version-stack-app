@@ -296,8 +296,9 @@ export async function recordIntradayMinute(env, deps = {}) {
   // 兩者都併進下面同一次 put（盤中所有 key 加總每分鐘一次寫入）。
   const marketTask = (deps.fetchMarket || ((day) => fetchMarketMinute(env, day)))(start.day)
     .catch((e) => failedMinute(String(e?.message || e)));
+  // early：今天盤前的台指期快取，intraday 還沒有期貨值時當舊值合併；補建失敗就是沒讀到（unknown）。
   const prepTask = (deps.prepareMarket || (() => ensureMarketDaily(env, { now: () => now, marketClosedStatus: closedStatus })))()
-    .then((r) => r?.prep || null, () => null);
+    .then((r) => ({ prep: r?.prep || null, early: r?.early || null }), () => ({ prep: null, early: { unknown: true } }));
 
   // 一次取價就寫。Cron 若在函式裡睡 45 秒，免費方案常在 put 之前被掐掉。
   const samples = Object.fromEntries(symbols.map((s) => [s, []]));
@@ -344,7 +345,7 @@ export async function recordIntradayMinute(env, deps = {}) {
     return !d || d.day !== start.day || typeof d.bars !== "object" ? { v: 1, day: start.day, bars: {} } : d;
   };
   const KV_READ_FAILED = { ok: false, error: "kv_read_failed" };
-  const [market, prep] = await Promise.all([marketTask, prepTask]);
+  const [market, { prep, early }] = await Promise.all([marketTask, prepTask]);
   if (!Object.keys(bars).length) {
     // 這一分鐘完全沒有可用報價：盤中仍要記品質（連續失敗也要警示）；
     // 開盤前幾分鐘與收盤集合競價時個股常沒有成交價，但大盤 MIS（含類股、權值股、期貨）的新值或失敗原因都要存——
@@ -353,7 +354,7 @@ export async function recordIntradayMinute(env, deps = {}) {
     const doc = await readDoc();
     if (!doc) return KV_READ_FAILED;
     await applyQuality(doc);
-    doc.market = mergeMarket(doc.market, market, now, prep);
+    doc.market = mergeMarket(doc.market, market, now, prep, early);
     await env.health_kv.put(key, JSON.stringify(doc), { expirationTtl: TTL_SECONDS });
     return { ok: true, skipped: "no_fresh_quotes", ...(marketError ? { marketError } : {}) };
   }
@@ -362,7 +363,7 @@ export async function recordIntradayMinute(env, deps = {}) {
   if (!doc) return KV_READ_FAILED;
   for (const [sym, bar] of Object.entries(bars)) doc.bars[sym] = mergeBar(doc.bars[sym], bar);
   await applyQuality(doc);
-  doc.market = mergeMarket(doc.market, market, now, prep);
+  doc.market = mergeMarket(doc.market, market, now, prep, early);
 
   await env.health_kv.put(key, JSON.stringify(doc), { expirationTtl: TTL_SECONDS });
   return { ok: true, recorded: Object.keys(bars), minute: start.label };

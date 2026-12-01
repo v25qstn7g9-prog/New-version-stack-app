@@ -7,7 +7,7 @@ import {
   sectorItems, sectorErrors, sectorRoster, sectorGaps,
 } from '../functions/market-data.js';
 import { parseTxRows, regularCloseOf } from '../functions/taifex-tx.js';
-import { fetchMarketMinute, mergeMarket, prepareMarketDaily, runPreOpen, fillMarketClose, readMarketSnapshot, fetchPreOpenFutures } from '../functions/market-snapshot.js';
+import { fetchMarketMinute, mergeMarket, prepareMarketDaily, ensureMarketDaily, runPreOpen, fillMarketClose, readMarketSnapshot, fetchPreOpenFutures } from '../functions/market-snapshot.js';
 import { recordIntradayMinute } from '../functions/intraday.js';
 import { handlePreparedAssetMcp } from '../functions/ai-connector-prepared.js';
 
@@ -999,6 +999,92 @@ test('B: pre-open 08:45–08:59 — today\'s futures ride the pre-open slot writ
   assert.equal((await read('09:01')).price, 42117);
 });
 
+test('B: across 09:00 — the first intraday merge takes the pre-open futures cache as the old value (time regression rejected, missing fields kept)', async () => {
+  const settled = { twse: { status: 'ok', comparisonDays: 5, days: [] }, tpex: {} };
+  const preOpenDay = async () => {
+    const kv = fakeKV({ [`market-daily:${TODAY}`]: dailyWithWeights({ prev5: settled }) });
+    for (const hm of ['08:45', '08:50', '08:55']) {
+      await runPreOpen({ health_kv: kv }, {
+        now: () => tpe(`${TODAY}T${hm}:00`), marketClosedStatus: async () => OPEN, sleep: async () => {},
+        fetchImpl: async () => new Response('x', { status: 502 }),
+        fetchPreOpen: async () => ({ twse: { error: 'no_trial_price' }, tpex: { error: 'no_trial_price' } }),
+        fetchPreOpenFutures: async (day) => parseMisFutures(futuresAt(`${hm}:00`, { z: String(42000 + Number(hm.slice(3))) }), day),
+      });
+    }
+    const cached = kv.json(`market-daily:${TODAY}`).preOpen.futures;
+    assert.deepEqual([cached.asOf, cached.price, cached.prevSettle > 0, cached.high > 0, cached.low > 0], ['2026-12-01T00:55:00.000Z', 42055, true, true, true]);
+    return { kv, cached };
+  };
+  // 盤中寫入端走真正的 ensureMarketDaily（同一次讀 market-daily 帶出盤前快取）
+  const record = (env, hms, futures) => recordIntradayMinute(env, {
+    now: () => tpe(`${TODAY}T${hms}`), marketClosed: async () => false, scanSymbols: async () => [], priceCard: async () => {},
+    fetchQuotes: quoteAt(tpe(`${TODAY}T${hms}`).toISOString()), fetchMarket: async () => minuteParsed(futures),
+    prepareMarket: () => ensureMarketDaily(env, { now: () => tpe(`${TODAY}T${hms}`), marketClosedStatus: async () => OPEN, fetchImpl: async () => new Response('x', { status: 502 }) }),
+  });
+  const read = async (kv, hm) => (await readMarketSnapshot({ health_kv: kv }, { sections: ['futures'] }, tpe(`${TODAY}T${hm}:00`))).futures;
+
+  // 1) 09:00 第一筆是比盤前快取舊的 08:50 報價：不採用，保留 08:55 的值，標 stale／source_time_regressed
+  {
+    const { kv, cached } = await preOpenDay();
+    await record({ health_kv: kv }, '09:00:05', parseMisFutures(futuresAt('08:50:00', { z: '41990' }), TODAY));
+    const stored = kv.json(`intraday:${TODAY}`).market.futures;
+    assert.deepEqual([stored.asOf, stored.price, stored.status, stored.error], [cached.asOf, 42055, 'stale', 'source_time_regressed']);
+    const shown = await read(kv, '09:00');
+    assert.deepEqual([shown.price, shown.status, shown.error], [42055, 'stale', 'source_time_regressed']);
+  }
+
+  // 2) 09:00 新報價缺昨結算與高低：沿用盤前快取的值（同一合約），列在 missing、標 partial，不清空
+  {
+    const { kv, cached } = await preOpenDay();
+    await record({ health_kv: kv }, '09:00:05', parseMisFutures(futuresAt('09:00:02', { z: '42100', y: '-', h: '-', l: '-' }), TODAY));
+    const stored = kv.json(`intraday:${TODAY}`).market.futures;
+    assert.deepEqual([stored.price, stored.status, stored.missing], [42100, 'partial', ['prevSettle', 'high', 'low']]);
+    assert.deepEqual([stored.prevSettle, stored.high, stored.low], [cached.prevSettle, cached.high, cached.low]);
+    assert.deepEqual([stored.change, stored.changePct], [Math.round((42100 - cached.prevSettle) * 100) / 100, Math.round(((42100 - cached.prevSettle) / cached.prevSettle) * 10000) / 100]);
+    // 下一分鐘回來完整的值就照常更新
+    await record({ health_kv: kv }, '09:01:05', parseMisFutures(futuresAt('09:01:00', { z: '42110' }), TODAY));
+    const next = kv.json(`intraday:${TODAY}`).market.futures;
+    assert.deepEqual([next.price, next.status, 'missing' in next], [42110, 'ok', false]);
+  }
+
+  // 3) 09:00 第一分鐘期貨抓取失敗、09:01 才有值：中間那筆只有 error 也不算舊值，09:01 照樣跟盤前快取比
+  {
+    const { kv } = await preOpenDay();
+    await record({ health_kv: kv }, '09:00:05', { error: 'http_502' });
+    const failedMinute = kv.json(`intraday:${TODAY}`).market.futures;
+    assert.deepEqual([failedMinute.price, failedMinute.status, failedMinute.error], [42055, 'stale', 'http_502'], 'pre-open value kept with the failure');
+    await record({ health_kv: kv }, '09:01:05', parseMisFutures(futuresAt('08:52:00', { z: '41990' }), TODAY));
+    assert.deepEqual([kv.json(`intraday:${TODAY}`).market.futures.price, kv.json(`intraday:${TODAY}`).market.futures.error], [42055, 'source_time_regressed']);
+  }
+
+  // 4) 那一分鐘讀不到 market-daily（不知道盤前舊值）：不直接寫新報價，記失敗；讀取端仍顯示盤前快取並標 stale
+  {
+    const { kv } = await preOpenDay();
+    const realGet = kv.get.bind(kv);
+    kv.get = async (k) => { if (k.startsWith('market-daily:')) throw new Error('kv down'); return realGet(k); };
+    await record({ health_kv: kv }, '09:00:05', parseMisFutures(futuresAt('09:00:02', { z: '42100' }), TODAY));
+    kv.get = realGet;
+    const stored = kv.json(`intraday:${TODAY}`).market.futures;
+    assert.deepEqual([stored.price ?? null, stored.status, stored.error], [null, 'stale', 'preopen_cache_unread']);
+    const shown = await read(kv, '09:00');
+    assert.deepEqual([shown.price, shown.status, shown.error], [42055, 'stale', 'preopen_cache_unread']);
+    await record({ health_kv: kv }, '09:01:05', parseMisFutures(futuresAt('09:01:00', { z: '42110' }), TODAY));
+    assert.equal(kv.json(`intraday:${TODAY}`).market.futures.price, 42110, 'next minute reads the cache and merges normally');
+  }
+});
+
+test('B: reading across 09:00 — a pre-open cache newer than the intraday value (late 08:59 write) is not hidden by it', async () => {
+  const market = await cachedMarket('09:00:20');
+  const intradayFutures = { ...market.futures, asOf: '2026-12-01T00:58:00.000Z', price: 42040 };
+  const preOpenFutures = { ...market.futures, asOf: '2026-12-01T00:59:00.000Z', price: 42059, basis: null, basisReason: 'index_pre_open' };
+  const kv = fakeKV({
+    [`intraday:${TODAY}`]: { v: 1, day: TODAY, bars: {}, market: { ...market, futures: intradayFutures } },
+    [`market-daily:${TODAY}`]: dailyWithWeights({ preOpen: { futures: preOpenFutures } }),
+  });
+  const out = (await readMarketSnapshot({ health_kv: kv }, { sections: ['futures'] }, tpe(`${TODAY}T09:00:40`))).futures;
+  assert.deepEqual([out.price, out.asOf], [42059, '2026-12-01T00:59:00.000Z']);
+});
+
 test('B: pre-open futures — a night-session tick dated today (before 08:45) is not taken as today\'s day session', async () => {
   const at = (t) => fetchPreOpenFutures(TODAY, { fetchImpl: async () => json(futuresAt(t)) });
   assert.deepEqual(await at('04:59:58'), { error: 'futures_not_open' });
@@ -1358,9 +1444,9 @@ const SECTOR_CASES = [
     ],
   },
   {
-    name: '前日完整清單（舊資料沒有代碼對照）＋今日 t13 無名稱失敗：同一檔只算一次，官方完整就定案',
+    name: '前日完整清單（舊資料沒有代碼對照）＋今日 t13 無名稱失敗：無法確認 t13 是哪一列，官方完整也維持缺 t13',
     minutes: [{ spec: { t01: 'ok', t13: 'noName', t24: 'ok' }, status: 'partial', items: ['t01', 't24'], errors: { t13: 'mis_missing_fields:price' } }],
-    prev: prevDaily(ALL_OFFICIAL), official: ALL_OFFICIAL, gaps: [],
+    prev: prevDaily(ALL_OFFICIAL), official: ALL_OFFICIAL, gaps: ['t13'],
   },
   {
     name: '前日完整清單附代碼對照＋今日 t13 無名稱失敗：對照補回名稱，官方漏電子工業就列名稱',
@@ -1385,14 +1471,19 @@ const SECTOR_CASES = [
     official: ['水泥類指數', '半導體類指數'], gaps: ['t13'],
   },
   {
-    name: '無前日清單＋官方完整：無名稱的 t13 由多出來的列抵掉',
+    name: '無前日清單＋官方完整：多出來的列不能抵無名稱的 t13',
     minutes: [{ spec: { t01: 'ok', t13: 'noName', t24: 'ok' }, status: 'partial', items: ['t01', 't24'], errors: { t13: 'mis_missing_fields:price' } }],
-    official: ALL_OFFICIAL, gaps: [],
+    official: ALL_OFFICIAL, gaps: ['t13'],
   },
   {
-    name: '有值但 MIS 從沒給名稱的 t13：收盤對不到官方名稱也照樣列出盤中值，不消失',
+    name: '無前日清單＋官方漏電子工業但含鋼鐵等其他類股：其他類股的列抵不掉 t13',
+    minutes: [{ spec: { t01: 'ok', t13: 'noName', t24: 'ok' }, status: 'partial', items: ['t01', 't24'], errors: { t13: 'mis_missing_fields:price' } }],
+    official: ALL_OFFICIAL.filter((n) => n !== '電子工業類指數'), gaps: ['t13'], retry: true,
+  },
+  {
+    name: '有值但 MIS 從沒給名稱的 t13：收盤對不到官方名稱，照樣列出盤中值並維持缺 t13',
     minutes: [{ spec: { t01: 'ok', t13: 'okNoName', t24: 'ok' }, status: 'ok', items: ['t01', 't13', 't24'], errors: null }],
-    official: ALL_OFFICIAL, gaps: [], closedCodes: ['t01', 't13', 't24'],
+    official: ALL_OFFICIAL, gaps: ['t13'], closedCodes: ['t01', 't13', 't24'],
   },
   {
     name: '全缺價後部分恢復但漏列，收盤官方漏電子工業：收盤仍判缺',
@@ -1450,6 +1541,14 @@ for (const c of SECTOR_CASES) {
     const out = (await readMarketSnapshot({ health_kv: kv }, { sections: ['sectors'] }, tpe(`${TODAY}T15:10:00`))).sectors;
     if (c.gaps.length) assert.equal(out.finalized, false, c.name);
     for (const code of c.closedCodes || []) assert.ok(out.items.some((it) => it.code === code), `${c.name}: ${code} listed after the close`);
+    for (const gap of c.gaps) assert.ok(out.finalReason.includes(gap), `${c.name}: ${gap} named in finalReason`);
+    if (c.retry) {
+      // 缺口沒消失：下一輪收盤排程照樣再打 MI_INDEX
+      let fetched = 0;
+      const again = await fillMarketClose({ health_kv: kv }, { now: () => tpe(`${TODAY}T15:00:00`), fetchImpl: async (url) => { if (url.includes('MI_INDEX')) fetched++; return fetchImpl(url); }, sleep: async () => {} });
+      assert.equal(fetched, 1, `${c.name}: MI_INDEX fetched again`);
+      assert.deepEqual(again.partial?.sectors, c.gaps, c.name);
+    }
   });
 }
 
@@ -1467,11 +1566,24 @@ test('sector table: the roster merges codes and names in one place and never cou
   assert.deepEqual(sectorRoster(block, { names: ['鋼鐵類指數'], codes: { t10: '鋼鐵類指數' } }).map((r) => [r.code, r.name]), [
     ['t01', '水泥類指數'], ['t10', '鋼鐵類指數'], ['t13', null], ['t24', '半導體類指數'],
   ]);
-  // 只有名稱的前日列可以抵無名稱代碼（可能就是同一檔）；屬於其他代碼的列不行
-  const items = { 水泥類指數: { close: 1, change: 0, changePct: 0 }, 半導體類指數: { close: 1, change: 0, changePct: 0 }, 電子工業類指數: { close: 1, change: 0, changePct: 0 } };
-  assert.deepEqual(sectorGaps(items, sectorRoster(block, { names: ['電子工業類指數'] })), []);
+  // 無名稱代碼只有確認過的對照才能消掉；官方有哪些列、多幾列都不算數
+  const row = { close: 1, change: 0, changePct: 0 };
+  const items = { 水泥類指數: row, 半導體類指數: row, 電子工業類指數: row };
+  assert.deepEqual(sectorGaps(items, sectorRoster(block, { names: ['電子工業類指數'] })), ['t13']);
+  assert.deepEqual(sectorGaps(items, sectorRoster(block, { names: ['電子工業類指數'], codes: { t13: '電子工業類指數' } })), []);
   const { 電子工業類指數: _, ...twoRows } = items;
   assert.deepEqual(sectorGaps(twoRows, sectorRoster(block)), ['t13']);
+});
+
+test('sector gaps: other sectors\' rows in the official report never stand in for an unnamed code (more gaps rather than fewer)', () => {
+  // Codex 重現：t13 盤中無名稱、也沒成功值；官方漏電子工業，卻多了鋼鐵等列
+  const block = mergeSectors(null, parseMisSectors(misMinute({ t01: 'ok', t13: 'noName', t24: 'ok' }, '13:30:05'), TODAY), tpe(`${TODAY}T13:30:05`));
+  const row = { close: 1, change: 0, changePct: 0 };
+  const official = { 水泥類指數: row, 半導體類指數: row, 鋼鐵類指數: row, 航運類指數: row };
+  assert.deepEqual(sectorGaps(official, sectorRoster(block)), ['t13']);
+  // 前一日只有名稱、沒有代碼對照：不能認定 t13 就是電子工業，兩邊都列缺
+  assert.deepEqual(sectorGaps(official, sectorRoster(block, { names: ['電子工業類指數'] })), ['電子工業類指數', 't13']);
+
 });
 
 test('after the close: an item that kept an old value with an error is stale, not closed — sectors without an official close and weights alike', async () => {

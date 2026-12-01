@@ -328,19 +328,33 @@ export async function fetchPreOpenFutures(today, { fetchImpl = fetch } = {}) {
 }
 
 /**
+ * 台指期在 intraday 還沒有值時（09:00 第一次、或前幾分鐘都失敗），舊值是盤前寫在 market-daily 的 preOpen.futures：
+ * 一樣走 mergeFutures 的時間倒退拒絕與缺欄保留，不讓較舊或缺欄的盤中報價蓋掉盤前快取。
+ * preOpen 讀不到（KV 失敗）時不知道舊值是什麼，這一分鐘不採用新報價，只記失敗，下一分鐘再讀。
+ * early：{ futures: 盤前區塊或 null } 已讀到；{ unknown: true } 沒讀到。
+ */
+function futuresBase(prev, early) {
+  if (prev?.price > 0) return { base: prev };
+  if (early?.unknown) return { base: prev, blocked: true };
+  return { base: early?.futures?.price > 0 ? early.futures : prev };
+}
+
+/**
  * 權值股與基差都用「這一分鐘併好的大盤」：大盤沒有新值時它們不拿舊指數重算。
  * prep 是這一分鐘的盤中補建結果；沒有就沿用上一次的，收盤後由 fillMarketClose 落地。
+ * early 是今天的盤前快取（見 futuresBase）；類股與權值股盤前沒有快取。
  */
-export function mergeMarket(prev, parsed, now, prep = null) {
+export function mergeMarket(prev, parsed, now, prep = null, early = null) {
   const twse = mergeMarketMinute(prev?.twse, parsed?.twse, now);
   const keptPrep = prep || prev?.prep;
+  const fut = futuresBase(prev?.futures, early);
   return {
     v: 1,
     twse,
     tpex: mergeMarketMinute(prev?.tpex, parsed?.tpex, now),
     sectors: mergeSectors(prev?.sectors, parsed?.sectors, now),
     weights: mergeWeights(prev?.weights, parsed?.weights, twse, now),
-    futures: mergeFutures(prev?.futures, parsed?.futures, twse, now),
+    futures: mergeFutures(fut.base, fut.blocked ? { error: "preopen_cache_unread" } : parsed?.futures, twse, now),
     ...(keptPrep ? { prep: keptPrep } : {}),
   };
 }
@@ -587,20 +601,22 @@ export async function ensureMarketDaily(env, deps = {}) {
   const p = taipeiParts(now);
   if (p.weekday === 0 || p.weekday === 6) return { ok: true, skipped: "weekend" };
   const daily = await kvRead(env, DAILY_PREFIX + p.day);
-  if (daily.error) return { ok: false, error: daily.error, prep: null };
+  if (daily.error) return { ok: false, error: daily.error, prep: null, early: { unknown: true } };
+  // 盤前的台指期快取：盤中寫入端第一次合併要拿它當舊值（mergeMarket）。這裡本來就讀了 market-daily，不多一次讀取。
+  const early = { futures: daily.value?.day === p.day ? daily.value.preOpen?.futures || null : null };
   const done = (d) => d?.calendar?.closed === true
     || (d?.calendar?.closed === false && prev5Settled(d.prev5?.twse) && d.weights?.pool?.length > 0);
-  if (done(daily.value)) return { ok: true, skipped: "already_prepared" };
+  if (done(daily.value)) return { ok: true, skipped: "already_prepared", early };
   const intraday = await kvRead(env, INTRADAY_PREFIX + p.day);
-  if (intraday.error) return { ok: false, error: intraday.error, prep: null };
+  if (intraday.error) return { ok: false, error: intraday.error, prep: null, early };
   const doc = withPrep(daily.value, intraday.value?.market?.prep || null, p.day);
-  if (done(doc)) return { ok: true, skipped: "already_prepared" };
-  if (doc.calendar && p.minuteOfDay % PREP_RETRY_EVERY !== 0) return { ok: true, skipped: "retry_later" };
+  if (done(doc)) return { ok: true, skipped: "already_prepared", early };
+  if (doc.calendar && p.minuteOfDay % PREP_RETRY_EVERY !== 0) return { ok: true, skipped: "retry_later", early };
   const { changed, weightsAdded, ...info } = await prepareDoc(env, doc, p, now, deps);
   const prep = changed || weightsAdded
     ? { calendar: doc.calendar || null, prev5: doc.prev5 || null, ...(doc.weights ? { weights: doc.weights } : {}) }
     : null;
-  return { ok: true, ...info, prep };
+  return { ok: true, ...info, prep, early };
 }
 
 /**
@@ -964,10 +980,13 @@ const LOOKUP_KEYS = Object.keys(LOOKUP);
 /**
  * 今天盤中還沒有值（09:00 前根本還沒有 intraday）時，台指期改看盤前寫在 market-daily 的 preOpen.futures。
  * 盤中那一分鐘失敗時沿用盤前的值、標 stale 並帶這次失敗。preOpenCache 讓讀取端放寬到盤前的寫入間隔。
+ * 兩邊都有值時照「時間倒退拒絕」：盤中寫入端已拿盤前當舊值合併，正常不會比較舊；
+ * 08:59 的盤前寫入晚於 09:00 的盤中寫入落地時，才會是盤前較新，這時讀盤前的。
  */
 function withPreOpenCache(k, block, todayDaily, today) {
   const early = k === "futures" && todayDaily?.day === today ? todayDaily.preOpen?.futures : null;
-  if (!early || LOOKUP[k].has(block)) return block;
+  if (!early) return block;
+  if (LOOKUP[k].has(block)) return LOOKUP[k].has(early) && early.asOf > (block.asOf || "") ? { ...early, preOpenCache: true } : block;
   if (!LOOKUP[k].has(early)) return block || early;
   const cached = { ...early, preOpenCache: true };
   return block?.error ? { ...cached, status: "stale", error: block.error, fetchedAt: block.fetchedAt || cached.fetchedAt } : cached;

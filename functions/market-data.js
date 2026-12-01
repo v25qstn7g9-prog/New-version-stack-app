@@ -534,18 +534,16 @@ export function sectorRoster(block, prev = null) {
 /**
  * 官方收盤報表（items：{ 名稱: { close, change, changePct } }）對名冊還缺什麼。完整＝名冊每一檔都有一列且有漲跌：
  *   - 有名稱的：該名稱沒有列，列名稱；
- *   - 只有代碼的：要對到一列「不屬於其他有代碼類股」的列，一列只抵一檔，對不到的列代碼。
- *     只有名稱、沒有代碼的前日清單列可以抵，因為它可能就是這個代碼；
+ *   - 只有代碼、名稱對不到的：官方列以名稱為 key，沒有可確認的對照就不能認定哪一列是它，一律列代碼。
+ *     不拿「官方多出幾列」去抵：多出來的可能是別的類股，抵掉會把真的缺列藏起來；
  *   - 有列但缺漲跌，列名稱。
+ * 代碼與名稱的對照只來自 MIS 的名稱或前一日存下的 sectorNames（sectorRoster 已補上）；對到名稱後才會消失。
  */
 export function sectorGaps(items, roster) {
-  const named = roster.filter((r) => r.name);
-  const noRow = named.filter((r) => !items[r.name]).map((r) => r.name);
-  const owned = new Set(named.filter((r) => r.code).map((r) => r.name));
-  const spare = Object.keys(items).filter((name) => !owned.has(name)).length;
-  const unmatched = roster.filter((r) => !r.name).map((r) => r.code).slice(spare);
+  const noRow = roster.filter((r) => r.name && !items[r.name]).map((r) => r.name);
+  const unnamed = roster.filter((r) => !r.name).map((r) => r.code);
   const noChange = Object.entries(items).filter(([, v]) => v.change == null || v.changePct == null).map(([name]) => name);
-  return [...new Set([...noRow, ...unmatched, ...noChange])];
+  return [...new Set([...noRow, ...unnamed, ...noChange])];
 }
 
 const stripTags = (v) => String(v ?? "").replace(/<[^>]*>/g, "").trim();
