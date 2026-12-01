@@ -520,7 +520,7 @@ test('close fill: MI_5MINS in but breadth 502 at 14:00 → later run still fetch
 test('close fill: TPEx not published → only TWSE stored; snapshot keeps the last intraday round for TPEx as partial with the reason', async () => {
   const kv = fakeKV({ 'market-daily:2026-11-30': { v: 1, day: '2026-11-30', calendar: { closed: false } }, 'intraday:2026-11-30': {
     v: 1, day: '2026-11-30', bars: {}, market: { twse: { source: 'twse-mis', price: 1 }, breadth: { source: 'twse-mis',
-      tpex: { source: 'twse-mis', status: 'ok', fetchedAt: '2026-11-30T05:44:02.000Z', windowStart: '2026-11-30T05:42:02.000Z', windowEnd: '2026-11-30T05:44:02.000Z', up: 690, down: 140, flat: 44, noTrade: 20, limitUp: 84, limitDown: 0, covered: 894, expected: 897 } } },
+      tpex: { source: 'twse-mis', status: 'ok', asOf: '2026-11-30T05:29:58.000Z', fetchedAt: '2026-11-30T05:31:02.000Z', windowStart: '2026-11-30T05:26:01.000Z', windowEnd: '2026-11-30T05:29:58.000Z', up: 690, down: 140, flat: 44, noTrade: 20, limitUp: 84, limitDown: 0, covered: 894, expected: 897 } } },
   } });
   const { fetchImpl } = closeServer({ highlight: () => json({ date: '20261130', stat: '查無資料，請重新輸入日期查詢。' }) });
   const res = await fillMarketClose({ health_kv: kv }, { now: () => tpe('2026-11-30T15:00:00'), fetchImpl, sleep: async () => {} });
@@ -566,10 +566,132 @@ test('MCP market_snapshot: breadth is a default section, read from KV only — n
   }
 });
 
-test('intraday: main batch timed out → breadth batches are not sent and say why (skipped, not a fake timeout)', async () => {
-  const kv = fakeKV({ [`market-daily:${TODAY}`]: daily() });
-  const server = misServer({ main: () => { throw new Error('timeout'); } });
-  await minuteRunner({ health_kv: kv, INTRADAY_SYMBOLS: '0050' }, server).run('09:00:02');
-  assert.ok(!server.calls.some((c) => c.kind === 'breadth'));
-  assert.deepEqual(breadthOf(kv).round.failed, { 'twse:0': 'skipped:timeout', 'twse:1': 'skipped:timeout', 'twse:2': 'skipped:timeout', 'twse:3': 'skipped:timeout' });
+test('intraday: main batch timed out or 502 → breadth batches are still sent (only a block stops them); a slow timeout is cut by the time budget', async () => {
+  for (const main of [() => { throw new Error('timeout'); }, () => new Response('<html>502 Bad Gateway</html>', { status: 502 })]) {
+    const kv = fakeKV({ [`market-daily:${TODAY}`]: daily() });
+    const server = misServer({ main });
+    await minuteRunner({ health_kv: kv, INTRADAY_SYMBOLS: '0050' }, server).run('09:00:02');
+    assert.equal(server.calls.filter((c) => c.kind === 'breadth').length, 4);
+    assert.deepEqual(breadthOf(kv).round.failed, {});
+    assert.deepEqual(Object.keys(breadthOf(kv).batches), ['twse:0', 'twse:1', 'twse:2', 'twse:3']);
+  }
+
+  // 主批等到 15 秒才逾時：只剩一批的時間，其餘記 time_budget
+  const env = { health_kv: fakeKV({ [`market-daily:${TODAY}`]: daily() }) };
+  const t = timedMinutes(env, { mainMs: 15000, batchMs: 1500, server: misServer({ main: () => { throw new Error('timeout'); } }) });
+  const { out, elapsedMs } = await t.run('09:00:02');
+  assert.deepEqual(Object.values(out.breadth.results).map((r) => r.error || 'ok'), ['ok', 'time_budget', 'time_budget', 'time_budget']);
+  assert.ok(elapsedMs <= 24000, `${elapsedMs} ms`);
+});
+
+// ── 不變式：A 市場各自獨立、B 先時間後完整度、C freshness 照 isLiveSession ─────────
+
+const counts = (up, covered, sourceAt, fetchedAt = sourceAt) => ({ up, down: 0, flat: 0, noTrade: 0, limitUp: 0, limitDown: 0, covered, size: 100, sourceAt, fetchedAt });
+const oneBatch = (round, results, batchCount = { twse: 1, tpex: 0 }) => ({ batchCount, expected: { twse: 100, tpex: batchCount.tpex ? 100 : 0 }, round, last: true, results });
+const at = (hms) => tpe(`${TODAY}T${hms}`).toISOString();
+
+test('invariant B: truncated batches are checked for source time first — an older 1/100 never replaces a newer 50/100, nor a later but shorter one', () => {
+  let s = mergeBreadth(null, oneBatch('09:00', { 'twse:0': counts(50, 50, at('09:00:30')) }), tpe(`${TODAY}T09:00:40`));
+  assert.deepEqual([s.batches['twse:0'].covered, s.batches['twse:0'].incomplete], [50, true], 'no earlier value: the truncated batch is used, marked incomplete');
+
+  // 較舊的 1/100（例如邊緣快取回了舊的截斷回應）
+  s = mergeBreadth(s, oneBatch('09:01', { 'twse:0': counts(1, 1, at('09:00:10'), at('09:01:20')) }), tpe(`${TODAY}T09:01:30`));
+  assert.deepEqual([s.batches['twse:0'].covered, s.round.failed['twse:0']], [50, 'source_time_regressed']);
+  // 較新但截得更多
+  s = mergeBreadth(s, oneBatch('09:02', { 'twse:0': counts(1, 1, at('09:02:10'), at('09:02:20')) }), tpe(`${TODAY}T09:02:30`));
+  assert.deepEqual([s.batches['twse:0'].covered, s.round.failed['twse:0']], [50, 'batch_incomplete:1/100']);
+  assert.equal(s.twse.up, 50);
+  // 較舊但完整：時間先擋
+  s = mergeBreadth(s, oneBatch('09:03', { 'twse:0': counts(100, 100, at('09:00:05'), at('09:03:20')) }), tpe(`${TODAY}T09:03:30`));
+  assert.deepEqual([s.batches['twse:0'].covered, s.round.failed['twse:0']], [50, 'source_time_regressed']);
+  // 較新且截得較少：採用，仍標 incomplete
+  s = mergeBreadth(s, oneBatch('09:04', { 'twse:0': counts(60, 60, at('09:04:10'), at('09:04:20')) }), tpe(`${TODAY}T09:04:30`));
+  assert.deepEqual([s.batches['twse:0'].covered, s.batches['twse:0'].incomplete, s.twse.status], [60, true, 'partial']);
+  // 完整的新值
+  s = mergeBreadth(s, oneBatch('09:05', { 'twse:0': counts(100, 100, at('09:05:10'), at('09:05:20')) }), tpe(`${TODAY}T09:05:30`));
+  assert.deepEqual([s.batches['twse:0'].covered, s.batches['twse:0'].incomplete, s.twse.status], [100, undefined, 'ok']);
+  // 之後再來截斷的：舊值完整就不採用
+  s = mergeBreadth(s, oneBatch('09:06', { 'twse:0': counts(80, 80, at('09:06:10'), at('09:06:20')) }), tpe(`${TODAY}T09:06:30`));
+  assert.deepEqual([s.batches['twse:0'].covered, s.round.failed['twse:0'], s.twse.up], [100, 'batch_incomplete:80/100', 100]);
+  // 舊 JSON（來源時間落後抓取超過 3 分鐘）就算列數完整也不採用
+  s = mergeBreadth(s, oneBatch('09:10', { 'twse:0': counts(100, 100, at('09:06:00'), at('09:10:20')) }), tpe(`${TODAY}T09:10:30`));
+  assert.deepEqual([s.batches['twse:0'].sourceAt, s.round.failed['twse:0']], [at('09:05:10'), 'source_not_updated']);
+});
+
+test('invariant A: one market without a code list this minute → only that market goes stale with its counts kept; the other keeps updating', () => {
+  const both = { twse: 1, tpex: 1 };
+  let s = mergeBreadth(null, oneBatch('09:00', { 'twse:0': counts(50, 100, at('09:00:30')), 'tpex:0': counts(40, 100, at('09:00:31')) }, both), tpe(`${TODAY}T09:00:40`));
+  assert.deepEqual([s.twse.status, s.tpex.status], ['ok', 'ok']);
+  s = mergeBreadth(s, oneBatch('09:05', { 'twse:0': counts(55, 100, at('09:05:30')) }, { twse: 1, tpex: 0 }), tpe(`${TODAY}T09:05:40`));
+  assert.deepEqual([s.twse.status, s.twse.up], ['ok', 55]);
+  assert.deepEqual([s.tpex.status, s.tpex.up, s.tpex.error, s.tpex.expected], ['stale', 40, 'codes_not_prepared', 100]);
+  assert.deepEqual(s.batches['tpex:0'].up, 40);
+});
+
+const breadthIntraday = (day, breadth, extra = {}) => ({ v: 1, day, bars: {}, market: { twse: { source: 'twse-mis', asOf: `${day}T02:00:00.000Z` }, breadth, ...extra } });
+const summary = (up, asOf, extra = {}) => ({ source: 'twse-mis', status: 'ok', asOf, fetchedAt: asOf, windowStart: asOf, windowEnd: asOf, up, down: 1, flat: 1, noTrade: 1, limitUp: 0, limitDown: 0, covered: 103, expected: 103, ...extra });
+
+test('invariant A (read): TPEx failed all day today while TWSE is fine → TPEx falls back to its own last value (stale, with the reason), TWSE stays today', async () => {
+  const yesterday = '2026-11-30';
+  const kv = fakeKV({
+    [`market-daily:${TODAY}`]: daily(),
+    [`intraday:${TODAY}`]: breadthIntraday(TODAY, { source: 'twse-mis',
+      twse: summary(520, '2026-12-01T02:04:01.000Z'),
+      tpex: { source: 'twse-mis', status: 'unavailable', reason: 'http_502', fetchedAt: '2026-12-01T02:04:02.000Z', failedBatches: [{ batch: 'tpex:0', error: 'http_502' }] } }),
+    [`market-daily:${yesterday}`]: { v: 1, day: yesterday, calendar: { closed: false }, final: { breadth: {
+      twse: { source: 'twse-mi-index-ms', asOf: '2026-11-30T05:30:00.000Z', status: 'ok', up: 788 },
+      tpex: { source: 'tpex-highlight', asOf: '2026-11-30T05:30:00.000Z', status: 'ok', up: 693 } } } },
+  });
+  const read = async (hm) => (await readMarketSnapshot({ health_kv: kv }, { sections: ['breadth'] }, tpe(`${TODAY}T${hm}:00`))).breadth;
+  const live = await read('10:06');
+  assert.deepEqual([live.twse.day, live.twse.status, live.twse.up], [TODAY, 'ok', 520]);
+  assert.deepEqual([live.tpex.day, live.tpex.status, live.tpex.up, live.tpex.error, live.tpex.finalized], [yesterday, 'stale', 693, 'http_502', true]);
+  // 收盤後也一樣：今天抓過卻失敗，昨天的值不能當今天正常收盤
+  const after = await read('16:00');
+  assert.deepEqual([after.tpex.day, after.tpex.status, after.tpex.error], [yesterday, 'stale', 'http_502']);
+});
+
+test('invariant A (read): neither market has today\'s counts and nothing older is cached → each says unavailable with its own reason', async () => {
+  const kv = fakeKV({
+    [`market-daily:${TODAY}`]: daily(),
+    [`intraday:${TODAY}`]: breadthIntraday(TODAY, { source: 'twse-mis',
+      twse: { source: 'twse-mis', status: 'unavailable', reason: 'intraday_source_blocked', fetchedAt: '2026-12-01T02:04:02.000Z', failedBatches: [{ batch: 'twse:0', error: 'intraday_source_blocked' }] },
+      tpex: { source: 'twse-mis', status: 'unavailable', reason: 'http_502', fetchedAt: '2026-12-01T02:04:02.000Z' } }),
+  });
+  const b = (await readMarketSnapshot({ health_kv: kv }, { sections: ['breadth'] }, tpe(`${TODAY}T10:06:00`))).breadth;
+  assert.deepEqual([b.twse.status, b.twse.reason, b.twse.failedBatches.length], ['unavailable', 'intraday_source_blocked', 1]);
+  assert.deepEqual([b.tpex.status, b.tpex.reason], ['unavailable', 'http_502']);
+});
+
+test('invariant C: calendar unknown — freshness still follows the session clock: stale when the source stopped mid-session, never "waiting for the close"', async () => {
+  const unknownDaily = { v: 1, day: TODAY, breadthCodes: CODES };
+  const kvWith = (asOf) => fakeKV({ [`market-daily:${TODAY}`]: unknownDaily, [`intraday:${TODAY}`]: breadthIntraday(TODAY, { source: 'twse-mis', twse: summary(520, asOf), tpex: summary(400, asOf) }) });
+  const read = async (kv, hm) => (await readMarketSnapshot({ health_kv: kv }, { sections: ['state', 'breadth'] }, tpe(`${TODAY}T${hm}:00`)));
+
+  const stopped = kvWith('2026-12-01T01:30:00.000Z'); // 09:30
+  const mid = await read(stopped, '10:30');
+  assert.equal(mid.state.session, 'unknown');
+  assert.deepEqual([mid.breadth.twse.status, mid.breadth.twse.finalReason, mid.breadth.tpex.status], ['stale', undefined, 'stale']);
+
+  const fresh = await read(kvWith('2026-12-01T02:25:00.000Z'), '10:30'); // 10:25
+  assert.deepEqual([fresh.breadth.twse.status, fresh.breadth.twse.finalized], ['ok', undefined]);
+
+  // 13:30 後：最後一輪接近收盤 → partial 等官方家數；最後一輪停在 12:30 → stale
+  const nearClose = await read(kvWith('2026-12-01T05:28:00.000Z'), '14:10');
+  assert.deepEqual([nearClose.breadth.twse.status, nearClose.breadth.twse.finalized], ['partial', false]);
+  assert.match(nearClose.breadth.twse.finalReason, /證交所/);
+  const early = await read(kvWith('2026-12-01T04:30:00.000Z'), '14:10');
+  assert.deepEqual([early.breadth.twse.status, early.breadth.twse.finalized], ['stale', false]);
+});
+
+test('invariant C: open session with a known calendar behaves the same; after the close with official counts it is closed', async () => {
+  const kv = fakeKV({
+    [`market-daily:${TODAY}`]: { ...daily(), final: { breadth: { twse: { source: 'twse-mi-index-ms', asOf: '2026-12-01T05:30:00.000Z', status: 'ok', up: 600 } } } },
+    [`intraday:${TODAY}`]: breadthIntraday(TODAY, { source: 'twse-mis', twse: summary(520, '2026-12-01T01:30:00.000Z'), tpex: summary(400, '2026-12-01T05:28:00.000Z') }),
+  });
+  const read = async (hm) => (await readMarketSnapshot({ health_kv: kv }, { sections: ['breadth'] }, tpe(`${TODAY}T${hm}:00`))).breadth;
+  assert.equal((await read('10:30')).twse.status, 'stale');
+  const after = await read('14:10');
+  assert.deepEqual([after.twse.status, after.twse.finalized, after.twse.up], ['closed', true, 600]);
+  assert.deepEqual([after.tpex.status, after.tpex.finalized, after.tpex.up], ['partial', false, 400]);
 });

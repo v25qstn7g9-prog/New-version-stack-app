@@ -810,17 +810,22 @@ export function countBreadth(json, today, codes = null) {
   return { ...c, sourceAt: new Date(sourceMs).toISOString() };
 }
 
+const breadthShort = (r) => r.covered < Math.ceil(r.size * BREADTH_MIN_COVERAGE);
+
 /**
- * 這一批能不能蓋掉上一次的值：有效列太少（截斷、欄位壞）、來源時間倒退、
- * 或盤中來源時間明顯落後抓取時間（MIS 回了舊 JSON）都不行，回原因。
+ * 這一批能不能蓋掉上一次的值，回 { reject } 或 { incomplete }。順序固定，先看時間再看完整度：
+ * 1. 來源時間早於已採用的 → source_time_regressed；盤中來源時間落後抓取時間超過 3 分鐘（MIS 回了舊 JSON）→ source_not_updated；
+ * 2. 有效列太少（截斷、欄位壞）：沒有舊值、或舊值也是截斷且這次不比它少，才先用並標 incomplete；
+ *    舊值完整、或這次比舊的截斷得更多 → 不採用。
  */
-function breadthBatchProblem(r, prev) {
-  if (r.covered < Math.ceil(r.size * BREADTH_MIN_COVERAGE)) return `batch_incomplete:${r.covered}/${r.size}`;
+function breadthBatchVerdict(r, prev) {
   const src = Date.parse(r.sourceAt);
-  if (prev && src < Date.parse(prev.sourceAt)) return "source_time_regressed";
-  const p = taipeiParts(new Date(src));
-  if (p.minuteOfDay < CLOSE && Date.parse(r.fetchedAt) - src > BREADTH_SOURCE_LAG_MS) return "source_not_updated";
-  return null;
+  if (prev && !(src >= Date.parse(prev.sourceAt))) return { reject: "source_time_regressed" };
+  if (taipeiParts(new Date(src)).minuteOfDay < CLOSE && Date.parse(r.fetchedAt) - src > BREADTH_SOURCE_LAG_MS) return { reject: "source_not_updated" };
+  if (!breadthShort(r)) return {};
+  const reason = `batch_incomplete:${r.covered}/${r.size}`;
+  if (prev && (!prev.incomplete || r.covered < prev.covered)) return { reject: reason };
+  return { incomplete: true };
 }
 
 /** asOf／windowStart／windowEnd 是 MIS 來源時間，fetchedAt 是這一輪最後一批抓到的時間。 */
@@ -855,7 +860,8 @@ const staleSummary = (s, reason) => (Number.isFinite(s?.up) ? { ...s, status: "s
  * 併進每分鐘的 market.breadth。batches 存每批最近一次採用的家數（帶它是哪一輪抓的）；
  * 一輪最後一分鐘（或漏跑時下一輪第一分鐘）才把各批加總成 twse／tpex。失敗、截斷或來源沒更新的批沿用上一次的值、標 partial；
  * 整個市場這一輪都沒抓到就 stale，從來沒抓到過就 unavailable。
- * 代號清單這一分鐘讀不到（例如 KV 暫時失敗）時保留已有的批次與家數，只標 stale 附原因。
+ * 代號清單這一分鐘讀不到（例如 KV 暫時失敗）時保留已有的批次與家數，只標 stale 附原因；只缺一個市場時只標那個市場。
+ * 上市、上櫃的批次、失敗與加總各自獨立。
  */
 export function mergeBreadth(prev, parsed, now, source = "twse-mis") {
   const keep = prev && typeof prev === "object" ? prev : null;
@@ -873,6 +879,13 @@ export function mergeBreadth(prev, parsed, now, source = "twse-mis") {
     twse: keep?.twse || null,
     tpex: keep?.tpex || null,
   };
+  // 這一分鐘只有一個市場沒有代號清單（例如 market-daily 暫時讀不到、盤中補建只補到另一個市場）：
+  // 那個市場沿用上次的批數，批次記 codes_not_prepared，加總時是 stale 並保留舊家數，不會被 unavailable 蓋掉。
+  const noCodes = Object.keys(BREADTH_MARKETS).filter((m) => !parsed.batchCount?.[m] && keep?.batchCount?.[m]);
+  for (const m of noCodes) {
+    state.batchCount = { ...state.batchCount, [m]: keep.batchCount[m] };
+    state.expected = { ...state.expected, [m]: keep.expected?.[m] ?? null };
+  }
   const finalize = (start) => {
     for (const market of Object.keys(BREADTH_MARKETS)) state[market] = breadthSummary(state, market, start, now);
     state.round = { ...state.round, done: true };
@@ -880,14 +893,13 @@ export function mergeBreadth(prev, parsed, now, source = "twse-mis") {
   if (state.round && state.round.start !== parsed.round && !state.round.done) finalize(state.round.start);
   if (state.round?.start !== parsed.round) state.round = { start: parsed.round, failed: {} };
   const failed = { ...state.round.failed };
+  for (const m of noCodes) for (let i = 0; i < state.batchCount[m]; i++) failed[`${m}:${i}`] = "codes_not_prepared";
   for (const [key, r] of Object.entries(parsed.results || {})) {
     if (r.error) { failed[key] = r.error; continue; }
-    const old = state.batches[key];
-    const problem = breadthBatchProblem(r, old);
-    // 截斷的批次在沒有完整舊值時仍先用（標 incomplete），其他問題一律不採用。
-    if (problem && (!problem.startsWith("batch_incomplete") || (old && !old.incomplete))) { failed[key] = problem; continue; }
+    const verdict = breadthBatchVerdict(r, state.batches[key]);
+    if (verdict.reject) { failed[key] = verdict.reject; continue; }
     delete failed[key];
-    state.batches[key] = { ...r, round: parsed.round, ...(problem ? { incomplete: true } : {}) };
+    state.batches[key] = { ...r, round: parsed.round, ...(verdict.incomplete ? { incomplete: true } : {}) };
   }
   state.round = { ...state.round, failed };
   if (parsed.last) finalize(parsed.round);

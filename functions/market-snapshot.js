@@ -341,7 +341,8 @@ async function fetchBreadthBatch(batch, today, fetchImpl, now) {
 
 /**
  * 這一分鐘該送的批次（最多 4 批），在每分鐘那一批 MIS 之後循序送出。
- * 那一批被擋（not_json）就記 intraday_source_blocked、其他失敗記 skipped:<原因>，都不送；途中被擋就停，剩下的記同一個原因。
+ * 只有被擋（主批回安全頁等非 JSON，或途中某批回安全頁）才停，剩下的記 intraday_source_blocked；
+ * 主批逾時或 502 不代表 MIS 擋人，家數批次照送，只受這一分鐘的時間預算限制。
  */
 async function fetchBreadthMinute(codeLists, today, mainError, { fetchImpl, now, sleep, startedAt }) {
   const batches = breadthBatches(codeLists);
@@ -354,7 +355,7 @@ async function fetchBreadthMinute(codeLists, today, mainError, { fetchImpl, now,
     batchCount[market] = batches.filter((b) => b.market === market).length;
     expected[market] = codeLists?.[market]?.codes?.length || 0;
   }
-  let stop = mainError ? (mainError === "not_json" ? BREADTH_BLOCKED : `skipped:${mainError}`) : null;
+  let stop = mainError === "not_json" ? BREADTH_BLOCKED : null;
   const results = {};
   for (const batch of batches.slice(slot.from, slot.to)) {
     if (!stop && now().getTime() - startedAt + BREADTH_GAP_MS + BREADTH_TIMEOUT_MS > BREADTH_DEADLINE_MS) stop = "time_budget";
@@ -786,6 +787,7 @@ const BREADTH_CLOSE_FIELDS = ["up", "down", "flat", "noTrade", "limitUp", "limit
  *   merge  同一天同一列（分鐘／類股／合約）逐欄合併，新報表缺的欄位保留舊值，不整份替換
  *   fields 合併後的資料 → 存進 final 的欄位（含 asOf）
  *   gaps   跟已知集合比還缺什麼；空陣列才算定案，否則之後的排程再補
+ *   at     存在 final 的哪裡（沒有就是 final.<key>）；rwd 是證交所 rwd，同一輪連打要間隔
  */
 const FINAL = {
   twse: {
@@ -979,20 +981,40 @@ function holidayFromDaily(daily, day) {
 }
 
 const MARKETS = ["twse", "tpex"];
-const BREADTH_KEYS = { twse: "breadthTwse", tpex: "breadthTpex" };
 const hasQuote = (block) => Number.isFinite(Date.parse(block?.asOf || ""));
 
+const BREADTH_KEYS = { twse: "breadthTwse", tpex: "breadthTpex" };
+
+/**
+ * 漲跌家數上市、上櫃共用 intraday 的 market.breadth，但各自往回找：一個市場今天沒有家數，
+ * 不能因為另一個市場有值就停止往回查。今天這個市場有摘要卻沒有家數（整個市場失敗、清單讀不到）算失敗，
+ * 退回的舊值才會標 stale 並帶原因。
+ */
+function breadthLookup(market) {
+  const key = BREADTH_KEYS[market];
+  return {
+    pick: (m) => m?.breadth,
+    has: (b) => Number.isFinite(b?.[market]?.up),
+    failure(b) {
+      const s = b?.[market];
+      const error = s?.error || s?.reason || b?.reason;
+      if (!error) return null;
+      return { error, fetchedAt: s?.fetchedAt || b?.fetchedAt || null, ...(s?.failedBatches ? { failedBatches: s.failedBatches } : {}) };
+    },
+    final: (d) => hasFinalValue(key, finalGet(d?.final, key)),
+  };
+}
+
 // 每一區「有值」與「收盤定案」的判斷；權重沒有收盤來源。
+// pick：從 intraday 的 market 取這一區的區塊（預設 market[key]）；failure：區塊沒有值時算不算失敗（預設看 error）。
 const LOOKUP = {
   twse: { has: hasQuote, final: (d) => usableFinal(d, "twse") },
   tpex: { has: hasQuote, final: (d) => usableFinal(d, "tpex") },
   sectors: { has: (b) => b?.items?.length > 0, final: (d) => hasFinalValue("sectors", d?.final?.sectors) },
   weights: { has: (b) => b?.items?.length > 0, final: () => false },
   futures: { has: (b) => b?.price > 0, final: (d) => hasFinalValue("futures", d?.final?.futures) },
-  breadth: {
-    has: (b) => MARKETS.some((m) => Number.isFinite(b?.[m]?.up)),
-    final: (d) => MARKETS.some((m) => hasFinalValue(BREADTH_KEYS[m], finalGet(d?.final, BREADTH_KEYS[m]))),
-  },
+  breadthTwse: breadthLookup("twse"),
+  breadthTpex: breadthLookup("tpex"),
 };
 const LOOKUP_KEYS = Object.keys(LOOKUP);
 
@@ -1020,9 +1042,10 @@ async function latestMarkets(env, today, todayDaily, todayIntraday, todayError =
     const market = intradays.get(day)?.market;
     for (const k of LOOKUP_KEYS) {
       if (found[k]) continue;
-      const block = market?.[k];
+      const block = LOOKUP[k].pick ? LOOKUP[k].pick(market) : market?.[k];
+      const failed = LOOKUP[k].failure ? LOOKUP[k].failure(block) : block?.error ? { error: block.error, fetchedAt: block.fetchedAt || null } : null;
       if (LOOKUP[k].has(block)) found[k] = { day, block };
-      else if (block?.error && !failure[k]) failure[k] = { error: block.error, fetchedAt: block.fetchedAt || null };
+      else if (failed && !failure[k]) failure[k] = failed;
       else if (block && day === today && !MARKETS.includes(k)) pending[k] = block;
     }
     if (LOOKUP_KEYS.every((k) => found[k])) break;
@@ -1402,34 +1425,54 @@ function futuresBlock(block, day, daily, state, now, twse) {
 const BREADTH_STALE_AFTER_MS = 12 * 60 * 1000;
 const BREADTH_NOTE = "盤中是 MIS 個股報價分批統計（普通股：4 位數代號，上市約 11 批、上櫃約 9 批，每 5 分鐘一輪），windowStart～windowEnd 是這一輪各批 MIS 資料時間的最早與最晚，fetchedAt 是抓取時間；漲停／跌停以 MIS 的漲跌停價判斷，也算在上漲／下跌裡。收盤後換成證交所 MI_INDEX 與櫃買中心公布的家數（finalized true）。";
 
-function breadthMarket(market, block, day, daily, state, now) {
-  const { final } = finalOf(BREADTH_KEYS[market], daily, day);
+/**
+ * 一個市場的家數。盤中與否一律照 isLiveSession（行事曆 unknown 時看時鐘），收盤後才標 closed。
+ * 盤中：來源時間超過 12 分鐘沒前進就是 stale。收盤後：有官方家數就 closed／finalized；
+ * 還沒有就沿用盤中最後一輪，標 partial 附 finalReason，但最後一輪的來源時間早於收盤前 12 分鐘時是 stale。
+ */
+function breadthMarket(market, { day, block, daily, failure }, state, now) {
   const live = block?.[market] || null;
-  const open = state.session === "open" && day === state.today;
-  if (open && live) {
-    const old = !(now.getTime() - Date.parse(live.asOf || "") <= BREADTH_STALE_AFTER_MS);
-    return { ...live, status: live.status !== "unavailable" && old ? "stale" : live.status, day };
+  const hasLive = Number.isFinite(live?.up);
+  const today = day === state.today;
+  const liveSession = today && isLiveSession(state, now);
+  const { final, pendingReason, pendingError } = day ? finalOf(BREADTH_KEYS[market], daily, day) : { final: null };
+  const sourceMs = Date.parse(live?.asOf || "");
+  if (liveSession && hasLive) {
+    const old = !(now.getTime() - sourceMs <= BREADTH_STALE_AFTER_MS);
+    return { ...live, status: old ? "stale" : live.status, day };
   }
-  if (!open && final) return { ...final, status: "closed", day, expected: live?.expected ?? null, finalized: true };
-  if (!open && live?.status && live.status !== "unavailable") return { ...live, status: "partial", day, finalized: false, finalReason: FINAL_PENDING[BREADTH_KEYS[market]] };
+  if (!liveSession && final) return { ...final, status: "closed", day, expected: live?.expected ?? null, finalized: true };
+  if (!liveSession && hasLive) {
+    const closeMs = Date.parse(`${day}T13:30:00+08:00`);
+    const old = !(closeMs - sourceMs <= BREADTH_STALE_AFTER_MS);
+    return {
+      ...live,
+      status: old || live.status === "stale" ? "stale" : "partial",
+      day,
+      finalized: false,
+      finalReason: pendingReason,
+      ...(pendingError ? { finalError: pendingError } : {}),
+    };
+  }
   return {
     source: block?.source ?? null,
     asOf: null,
-    fetchedAt: live?.fetchedAt ?? block?.fetchedAt ?? null,
-    status: open ? "unavailable" : "closed",
-    day,
-    reason: live?.reason || block?.reason || (block ? "first_round_in_progress" : "no_cached_data"),
-    ...(live?.failedBatches ? { failedBatches: live.failedBatches } : {}),
+    fetchedAt: live?.fetchedAt ?? block?.fetchedAt ?? failure?.fetchedAt ?? null,
+    status: liveSession || (!day && isLiveSession(state, now)) ? "unavailable" : "closed",
+    day: day || null,
+    reason: live?.reason || live?.error || block?.reason || failure?.error || (block ? "first_round_in_progress" : "no_cached_data"),
+    ...(live?.failedBatches || failure?.failedBatches ? { failedBatches: live?.failedBatches || failure.failedBatches } : {}),
   };
 }
 
-/** 退回前一交易日時跟其他區一樣：盤中或今天抓過卻失敗就是 stale。 */
-function breadthBlock({ day, block, daily, failure }, state, now) {
+/** 上市、上櫃各自用自己的查找結果；退回前一交易日時跟其他區一樣：盤中或今天抓過卻失敗就是 stale。 */
+function breadthBlock(markets, state, now) {
   const out = { note: BREADTH_NOTE };
-  const past = day && day !== state.today ? pastDayStatus(state, now, failure) : null;
   for (const m of MARKETS) {
-    const b = breadthMarket(m, block, day, daily, state, now);
-    out[m] = past === "stale" ? { ...b, status: "stale", ...(failure ? { error: failure.error } : {}) } : b;
+    const look = markets[BREADTH_KEYS[m]];
+    const b = breadthMarket(m, look, state, now);
+    const past = look.day && look.day !== state.today ? pastDayStatus(state, now, look.failure) : null;
+    out[m] = past === "stale" ? { ...b, status: "stale", ...(look.failure ? { error: look.failure.error } : {}) } : b;
   }
   return out;
 }
@@ -1479,7 +1522,7 @@ export async function readMarketSnapshot(env, args = {}, now = new Date()) {
   if (sections.includes("sectors")) out.sectors = asOfToday(sectorsBlock(sec.block, sec.day, sec.daily, state, now), sec, state, now);
   if (sections.includes("weights")) out.weights = asOfToday(weightsBlock(w.block, w.day, state, now), w, state, now);
   if (sections.includes("futures")) out.futures = asOfToday(futuresBlock(fut.block, fut.day, fut.daily, state, now, markets.twse.block), fut, state, now, futuresSession(state.today));
-  if (sections.includes("breadth")) out.breadth = breadthBlock(markets.breadth, state, now);
+  if (sections.includes("breadth")) out.breadth = breadthBlock(markets, state, now);
   if (unsupported.length) out.unsupportedSections = unsupported;
   return out;
 }
