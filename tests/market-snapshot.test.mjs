@@ -1312,3 +1312,68 @@ test('prev5: valid days are merged from every cached daily doc in range, not jus
   snapKv.data.set('intraday:2026-12-01', JSON.stringify({ ...intraday, market: { ...intraday.market, prep: { calendar: null, prev5: { twse: fewer } } } }));
   assert.equal((await readMarketSnapshot({ health_kv: snapKv }, {}, tpe('2026-12-01T10:31:00'))).index.twse.turnover.comparisonDays, 4);
 });
+
+test('close fill: source time is checked before completeness — an older report never replaces a newer one, even with fewer missing items', async () => {
+  const kv = fakeKV({ 'market-daily:2026-12-01': { v: 1, day: '2026-12-01', calendar: { closed: false, source: 'twse' } } });
+  let body = rwdRows([['09:01:00', 100, 1, 1], ['13:29:55', 11000000, 4800000, '']]);
+  const at = (hm) => fillMarketClose({ health_kv: kv }, { now: () => tpe(`2026-12-01T${hm}:00`), fetchImpl: async () => json(body), sleep: async () => {} });
+  assert.deepEqual((await at('14:00')).partial.twse, ['close_row', 'cumValueMillion']);
+
+  // 10:20 的報表只缺收盤列（缺項較少），但來源時間較舊：逐列合併只補進 10:20 那列，累計量不從 1,100 萬退回 500 萬
+  body = rwdRows([['09:01:00', 100, 1, 1], ['10:20:00', 5000000, 2000000, 150000]]);
+  await at('14:30');
+  const kept = kv.json('market-daily:2026-12-01').final.twse;
+  assert.deepEqual([kept.asOf, kept.cumLots, kept.error], ['2026-12-01T05:29:55.000Z', 11000000, 'mi5_incomplete:close_row,cumValueMillion']);
+
+  // 反過來：舊的有金額、新的沒有 → 同一分鐘逐欄合併，較新的列缺的金額由舊列補上，缺項不變多
+  const kv2 = fakeKV({ 'market-daily:2026-12-01': { v: 1, day: '2026-12-01', calendar: { closed: false, source: 'twse' } } });
+  const at2 = (hm) => fillMarketClose({ health_kv: kv2 }, { now: () => tpe(`2026-12-01T${hm}:00`), fetchImpl: async () => json(body), sleep: async () => {} });
+  body = rwdRows([['09:01:00', 100, 1, 1], ['13:29:50', 10400000, 4700000, 370000]]);
+  await at2('14:00');
+  body = rwdRows([['09:01:00', 100, 1, 1], ['13:29:55', 10511004, 4800000, '']]);
+  await at2('14:30');
+  const kept2 = kv2.json('market-daily:2026-12-01').final.twse;
+  assert.deepEqual([kept2.asOf, kept2.cumLots, kept2.cumValueMillion, kept2.error], ['2026-12-01T05:29:55.000Z', 10511004, 370000, 'mi5_incomplete:close_row']);
+});
+
+test('prev5 merge: an older intraday prep is rejected before day counts are compared', async () => {
+  const full = parseMi5Rwd(syntheticRwd(100)).minutes;
+  const days = ['2026-11-30', '2026-11-27', '2026-11-26', '2026-11-25'].map((day) => ({ day, minutes: full }));
+  const newer = { comparisonDays: 1, status: 'partial', fetchedAt: '2026-12-01T02:00:00.000Z', days: days.slice(0, 1) };
+  const older = { comparisonDays: 4, status: 'partial', fetchedAt: '2026-12-01T01:00:00.000Z', days };
+  const kv = cachedEnv({ daily: { v: 1, day: '2026-12-01', calendar: { closed: false, source: 'twse' }, prev5: { twse: newer } } });
+  const intraday = kv.json('intraday:2026-12-01');
+  kv.data.set('intraday:2026-12-01', JSON.stringify({ ...intraday, market: { ...intraday.market, prep: { calendar: null, prev5: { twse: older } } } }));
+  assert.equal((await readMarketSnapshot({ health_kv: kv }, {}, tpe('2026-12-01T10:31:00'))).index.twse.turnover.comparisonDays, 1);
+});
+
+test('status by data day: a past day\'s incomplete close report stays partial with its error whatever the current session', async () => {
+  const kv = fakeKV({ 'market-daily:2026-11-30': { v: 1, day: '2026-11-30', calendar: { closed: false, source: 'twse' } } });
+  const env = { health_kv: kv };
+  await fillMarketClose(env, { now: () => tpe('2026-11-30T15:00:00'), fetchImpl: async () => json(truncatedRwd(100)) });
+  assert.equal(kv.json('market-daily:2026-11-30').final.twse.error, 'mi5_incomplete:close_row');
+  kv.data.set('market-daily:2026-12-01', JSON.stringify({ v: 1, day: '2026-12-01', calendar: { closed: false, source: 'twse' } }));
+
+  for (const hm of ['08:10', '10:00', '15:00']) {
+    const now = tpe(`2026-12-01T${hm}:00`);
+    const series = await readIndexTurnover(env, { date: '2026-11-30' }, now);
+    assert.deepEqual([series.day, series.status, series.error], ['2026-11-30', 'partial', 'mi5_incomplete:close_row'], `index_turnover at ${hm}`);
+    const t = (await readMarketSnapshot(env, {}, now)).index.twse.turnover;
+    assert.equal(t.error, 'mi5_incomplete:close_row', `snapshot at ${hm}`);
+    assert.notEqual(t.status, 'closed', `snapshot at ${hm}`);
+    assert.equal((await readTaiexTurnover(env, now)).turnover.error, 'mi5_incomplete:close_row', `taiex at ${hm}`);
+  }
+  // 盤中退回前一日本來就是 stale；收盤後不再是盤中，報表不完整就是 partial
+  assert.equal((await readMarketSnapshot(env, {}, tpe('2026-12-01T10:00:00'))).index.twse.turnover.status, 'stale');
+  assert.equal((await readMarketSnapshot(env, {}, tpe('2026-12-01T15:00:00'))).index.twse.turnover.status, 'partial');
+
+  // 今天 MIS 抓取失敗佔了 error：前一日報表不完整的原因另外列出
+  kv.data.set('intraday:2026-12-01', JSON.stringify({ v: 1, day: '2026-12-01', bars: {}, market: { v: 1, twse: { error: 'http_502', fetchedAt: '2026-12-01T02:00:00.000Z' } } }));
+  const failed = (await readMarketSnapshot(env, {}, tpe('2026-12-01T10:00:00'))).index.twse.turnover;
+  assert.deepEqual([failed.status, failed.error, failed.closeFillError], ['stale', 'http_502', 'mi5_incomplete:close_row']);
+
+  // 今天的報表在盤中不揭露（還在累積），收盤後才揭露
+  const today = fakeKV({ 'market-daily:2026-12-01': { v: 1, day: '2026-12-01', calendar: { closed: false, source: 'twse' }, final: { twse: { source: 'twse-mi5mins', status: 'partial', error: 'mi5_incomplete:close_row', minutes: parseMi5Rwd(truncatedRwd(100)).minutes } } } });
+  assert.equal((await readIndexTurnover({ health_kv: today }, {}, tpe('2026-12-01T11:00:00'))).error, undefined);
+  assert.equal((await readIndexTurnover({ health_kv: today }, {}, tpe('2026-12-01T14:00:00'))).error, 'mi5_incomplete:close_row');
+});

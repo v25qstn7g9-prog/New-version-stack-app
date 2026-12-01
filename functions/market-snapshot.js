@@ -151,15 +151,38 @@ function minutesSourceMs(day, minutes) {
 }
 
 /**
- * 當日累計量用哪一份：完整的 MI_5MINS 定案值優先；不完整時跟盤中 MIS 比來源時間（含秒），
- * 較新的那份才用（同一時刻用 MI_5MINS，有官方筆數）。回傳 { final, complete }，final 為 null 表示用 MIS。
+ * 兩份資料該留哪一份，所有比較點都走這裡，順序固定：
+ * 1. 候選的來源時間早於現有的 → "regressed"，不管它缺項少多少；
+ * 2. 再比缺項數：候選缺得多 → "less_complete"；
+ * 3. 缺得少、或一樣多但較新 → "take"；時間與缺項都一樣 → "same"（由呼叫端決定要不要換）。
+ * 參數是 { at: 來源時間 ms, missing: 缺項數 }；現有的沒有來源時間時視為最舊。
+ */
+function judgeCandidate(kept, candidate) {
+  if (!kept) return "take";
+  const keptAt = Number.isFinite(kept.at) ? kept.at : -Infinity;
+  if (!(candidate.at >= keptAt)) return "regressed";
+  if (candidate.missing > kept.missing) return "less_complete";
+  return candidate.missing < kept.missing || candidate.at > keptAt ? "take" : "same";
+}
+
+// 收盤報表和 MIS 比的時候，金額不算缺項：MIS 本來就沒有金額，算進去會讓舊報表永遠贏過較新的 MIS。
+const turnoverMissing = (minutes) => mi5Missing(minutes).filter((k) => k !== "cumValueMillion").length;
+
+/**
+ * 當日累計量用哪一份：以 MI_5MINS 為現有值、MIS 為候選，照 judgeCandidate 決定。
+ * 完整報表有收盤列，MIS 沒有，所以只要 MIS 不是缺項更少就用報表；同一時刻也用報表（有官方筆數）。
+ * 回傳 { final, complete }，final 為 null 表示用 MIS。
  */
 function pickTurnover(daily, day, market, block) {
   const final = daily?.day === day ? usableFinal(daily, market) : null;
   if (!final) return { final: null, complete: false };
-  if (!finalMissing(final).length) return { final, complete: true };
-  const misAt = block?.turnover?.length ? Date.parse(block.asOf || "") : NaN;
-  return misAt > minutesSourceMs(day, final.minutes) ? { final: null, complete: false } : { final, complete: false };
+  const complete = !finalMissing(final).length;
+  if (!block?.turnover?.length) return { final, complete };
+  const verdict = judgeCandidate(
+    { at: minutesSourceMs(day, final.minutes), missing: turnoverMissing(final.minutes) },
+    { at: Date.parse(block.asOf || ""), missing: turnoverMissing(block.turnover) },
+  );
+  return verdict === "take" ? { final: null, complete: false } : { final, complete };
 }
 
 const prev5Days = (doc) => doc?.prev5?.twse?.comparisonDays ?? -1;
@@ -176,17 +199,16 @@ const prev5Key = (b) => JSON.stringify([
 
 /**
  * market-daily 與盤中補建（intraday:<day>.market.prep）合併：行事曆取有定論的；
- * 前 5 日取比較天數多的那份，一樣多才取較新的（每次補建都從合併後的結果出發，較新的通常包含舊的天數，
- * 但不能讓一份天數較少的新結果蓋掉較完整的舊結果）；權重 market-daily 沒有才用盤中補的。
+ * 前 5 日照 judgeCandidate：較舊的補建不採用，較新但天數較少的也不能蓋掉較完整的舊結果；
+ * 權重 market-daily 沒有才用盤中補的。
  */
 function withPrep(daily, prep, day) {
   const base = daily?.day === day ? daily : { v: 1, day };
   if (!prep) return base;
   const out = { ...base };
   if (prep.calendar && base.calendar?.closed == null && (prep.calendar.closed != null || !base.calendar)) out.calendar = prep.calendar;
-  const at = (doc) => Date.parse(doc?.prev5?.twse?.fetchedAt || "") || -Infinity;
-  const more = prev5Days(prep) - prev5Days(base);
-  if (prep.prev5 && (!base.prev5 || more > 0 || (more === 0 && at(prep) > at(base)))) out.prev5 = prep.prev5;
+  const side = (doc) => ({ at: Date.parse(doc.prev5.twse?.fetchedAt || ""), missing: PREV_DAYS - Math.max(prev5Days(doc), 0) });
+  if (prep.prev5 && judgeCandidate(base.prev5 ? side(base) : null, side(prep)) === "take") out.prev5 = prep.prev5;
   if (prep.weights?.pool?.length && !base.weights?.pool?.length) out.weights = prep.weights;
   return out;
 }
@@ -522,15 +544,12 @@ function mergePreOpenMarket(prev, parsed, fetchedAt) {
   if (!parsed || parsed.error) {
     return { ...(prev || {}), source: "twse-mis", fetchedAt, status: "stale", error: parsed?.error || "fetch_failed" };
   }
-  // 邊緣快取偶爾回前一交易日或較早的一分鐘，不能蓋掉已拿到的試撮值。
-  const prevAsOf = Date.parse(prev?.asOf || "");
-  if (Number.isFinite(prevAsOf) && !(Date.parse(parsed.asOf || "") >= prevAsOf)) {
-    return { ...prev, source: "twse-mis", fetchedAt, status: "stale", error: "source_time_regressed" };
-  }
-  // 已有試撮價時，較新的回應少了 z 也不能把價格洗成 null：保留舊值與它的 asOf。
-  if (parsed.price == null && prev?.price != null) {
-    return { ...prev, source: "twse-mis", fetchedAt, status: "stale", error: parsed.reason || "no_trial_price" };
-  }
+  // 邊緣快取偶爾回前一交易日或較早的一分鐘，不能蓋掉已拿到的試撮值；
+  // 較新的回應少了 z 也不能把價格洗成 null：都保留舊值與它的 asOf。
+  const side = (b) => ({ at: Date.parse(b?.asOf || ""), missing: b?.price == null ? 1 : 0 });
+  const verdict = Number.isFinite(Date.parse(prev?.asOf || "")) ? judgeCandidate(side(prev), side(parsed)) : "take";
+  if (verdict === "regressed") return { ...prev, source: "twse-mis", fetchedAt, status: "stale", error: "source_time_regressed" };
+  if (verdict === "less_complete") return { ...prev, source: "twse-mis", fetchedAt, status: "stale", error: parsed.reason || "no_trial_price" };
   const out = { source: "twse-mis", fetchedAt, ...parsed };
   // 這一筆缺昨收：沿用上一筆的昨收重算漲跌，維持 partial 並保留 missing。
   if (parsed.prevClose == null && prev?.prevClose != null) {
@@ -878,18 +897,24 @@ function comparisonReason(marketKey, prev, days) {
   return null;
 }
 
-// 收盤後當日 MI_5MINS 不完整或抓不到：沒有官方金額，標 partial 並帶原因。
+/**
+ * 收盤報表不完整或抓不到：沒有官方金額，標 partial 並帶原因。看的是資料所屬那天：
+ * 今天的資料盤中還在累積，收盤後才揭露；過去日期的資料已經定型，不管現在是什麼時段都揭露。
+ */
 function closeFillStatus(daily, day, marketKey, state, now) {
   const raw = daily?.day === day ? daily.final?.[marketKey] : null;
-  if (!raw?.error || isLiveSession(state, now)) return null;
+  if (!raw?.error || (day === state.today && isLiveSession(state, now))) return null;
   return { status: "partial", error: raw.error };
 }
+
+// 時間判斷出 closed 時，報表不完整要改成 partial；stale／suspect 本身已經不是 closed，保留。
+const withCloseFill = (timeBase, closeFill) => (closeFill && timeBase === "closed" ? closeFill.status : timeBase);
 
 function turnoverSummary(marketKey, block, day, daily, state, now, failure = null) {
   const { final } = pickTurnover(daily, day, marketKey, block);
   const closeFill = closeFillStatus(daily, day, marketKey, state, now);
   const timeBase = day !== state.today ? pastDayStatus(state, now, failure) : final ? "closed" : freshness(block, state, now);
-  const base = closeFill && timeBase === "closed" ? closeFill.status : timeBase;
+  const base = withCloseFill(timeBase, closeFill);
   const last = block?.turnover?.[block.turnover.length - 1] || null;
   const cum = final
     ? { source: final.source, asOf: final.asOf, fetchedAt: final.fetchedAt, label: final.minutes[final.minutes.length - 1][0], lots: final.cumLots, trades: final.cumTrades, value: final.cumValueMillion }
@@ -905,6 +930,8 @@ function turnoverSummary(marketKey, block, day, daily, state, now, failure = nul
     fetchedAt: cum.fetchedAt,
     status: combineStatus(base, cmp.comparisonDays),
     ...(failure ? { error: failure.error } : !final && block.error ? { error: block.error } : closeFill ? { error: closeFill.error } : {}),
+    // 今天抓取失敗的原因佔了 error 時，那天報表不完整的原因另外列，不被蓋掉。
+    ...(closeFill && failure && failure.error !== closeFill.error ? { closeFillError: closeFill.error } : {}),
     cumLots: cum.lots,
     cumTrades: cum.trades,
     cumValueMillion: cum.value,
@@ -1322,7 +1349,7 @@ export async function readIndexTurnover(env, args = {}, now = new Date()) {
   const last = rows[rows.length - 1];
   const cmp = turnoverComparison(last[1], last[0], prevDays);
   const timeBase = fromFinal || day !== today ? "closed" : freshness(block, state, now);
-  const base = closeFill && timeBase === "closed" ? closeFill.status : timeBase;
+  const base = withCloseFill(timeBase, closeFill);
   return {
     ok: true,
     found: true,
