@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
   parseMisIndices, mergeMarketMinute, parseMisSectors, mergeSectors, parseMiIndexSectors, computeWeights, parseMisStocks,
-  mergeWeights, contractMonthOf, parseMisFutures, mergeFutures, SECTOR_CODES, futuresSession, futuresCloseLabel,
+  mergeWeights, contractMonthOf, parseMisFutures, mergeFutures, pickFutures, SECTOR_CODES, futuresSession, futuresCloseLabel,
   sectorItems, sectorErrors, sectorRoster, sectorGaps,
 } from '../functions/market-data.js';
 import { parseTxRows, regularCloseOf } from '../functions/taifex-tx.js';
@@ -1586,17 +1586,19 @@ test('sector gaps: other sectors\' rows in the official report never stand in fo
 
 });
 
-test('after the close: an item that kept an old value with an error is stale, not closed — sectors without an official close and weights alike', async () => {
+test('after the close: an item that kept an old value with an error is never stale — closed with its error kept, partial only when incomplete', async () => {
   const market = lastTickAtClose(await cachedMarket('13:44:20'));
   const { sectors } = withSectors(market, (e, code) => (code === 't13' ? { ...e, error: 'mis_missing_row' } : e));
   const weights = { ...market.weights, items: market.weights.items.map((it) => (it.code === '2317' ? { ...it, error: 'no_trade_price' } : it)) };
   const kv = fakeKV({ [`intraday:${TODAY}`]: { v: 1, day: TODAY, bars: {}, market: { ...market, sectors, weights } }, [`market-daily:${TODAY}`]: dailyWithWeights() });
   const out = await readMarketSnapshot({ health_kv: kv }, { sections: ['sectors', 'weights'] }, tpe('2026-12-01T14:10:00'));
-  // 類股沒有官方值：每一檔都是盤中最後一筆（partial），抓取失敗保留舊值的是 stale
-  assert.deepEqual(out.sectors.items.map((it) => [it.code, it.status, it.finalized]), [['t01', 'partial', false], ['t13', 'stale', false], ['t24', 'partial', false]]);
-  assert.deepEqual([out.weights.status, out.weights.staleCodes], ['partial', ['2317']]);
-  assert.equal(out.weights.items.find((it) => it.code === '2317').status, 'stale');
-  assert.ok(out.weights.items.filter((it) => it.code !== '2317').every((it) => it.status === 'closed'));
+  // 類股沒有官方值：每一檔都是盤中最後一筆（未定案 → partial），抓取失敗的那一檔照附 error，不是 stale
+  assert.deepEqual(out.sectors.items.map((it) => [it.code, it.status, it.finalized, it.error]), [['t01', 'partial', false, undefined], ['t13', 'partial', false, 'mis_missing_row'], ['t24', 'partial', false, undefined]]);
+  // 權值股：2317 保留舊價、算得出點數 → closed 帶 error，代碼列在 errorCodes；整塊 closed
+  const w2317 = out.weights.items.find((it) => it.code === '2317');
+  assert.deepEqual([w2317.status, w2317.error, w2317.points != null], ['closed', 'no_trade_price', true]);
+  assert.deepEqual([out.weights.status, out.weights.staleCodes, out.weights.errorCodes], ['closed', undefined, ['2317']]);
+  assert.ok(out.weights.items.every((it) => it.status === 'closed'));
 
   // 收盤後拿到官方值：盤中那一檔抓取失敗，開高低是更早的值，不算定案
   const final = { sectors: { source: 'twse-mi-index', asOf: AT_CLOSE, fetchedAt: '2026-12-01T07:00:00.000Z', status: 'ok', items: { 水泥類指數: { close: 120.9, change: -0.18, changePct: -0.15 }, 電子工業類指數: { close: 2640, change: 76.3, changePct: 2.98 }, 半導體類指數: { close: 1460, change: 44.34, changePct: 3.13 } } } };
@@ -1619,11 +1621,150 @@ test('weights: the per-stock error says what is actually missing (row, trade pri
   assert.equal(by['2330'].error, undefined);
 });
 
-test('weights after the close: if the last minutes failed and older estimates were kept, the block and its items are stale, not closed', async () => {
+test('weights after the close: the last minutes failed and older estimates were kept → closed with the error, not stale', async () => {
   const market = await cachedMarket('13:44:20');
   const weights = { ...market.weights, status: 'stale', error: 'index_stale' };
   const kv = fakeKV({ [`intraday:${TODAY}`]: { v: 1, day: TODAY, bars: {}, market: { ...market, weights } }, [`market-daily:${TODAY}`]: dailyWithWeights() });
   const out = (await readMarketSnapshot({ health_kv: kv }, { sections: ['weights'] }, tpe('2026-12-01T14:10:00'))).weights;
-  assert.deepEqual([out.status, out.error], ['stale', 'index_stale']);
-  assert.ok(out.items.every((it) => it.status === 'stale'));
+  assert.deepEqual([out.status, out.error], ['closed', 'index_stale']);
+  assert.ok(out.items.every((it) => it.status === 'closed'));
+  // 同一份快取在盤中（13:20）就是 stale
+  const live = (await readMarketSnapshot({ health_kv: kv }, { sections: ['weights'] }, tpe('2026-12-01T13:20:00'))).weights;
+  assert.deepEqual([live.status, live.error], ['stale', 'index_stale']);
+});
+
+// ── 第 11 輪：期貨兩份快取比來源時間、類股名冊共用一份、status 一律由同一個函式決定 ──────────
+
+test('futures: an 08:59 pre-open write landing after the 09:00 intraday write — the 09:01 merge and the reader keep its prevSettle/high/low', async () => {
+  const kv = fakeKV({ [`market-daily:${TODAY}`]: dailyWithWeights({ prev5: { twse: { status: 'ok', comparisonDays: 5, days: [] }, tpex: {} } }) });
+  const env = { health_kv: kv };
+  const gappy = (t, z) => parseMisFutures(futuresAt(t, { z, y: '-', h: '-', l: '-' }), TODAY);
+  const record = (hms, futures) => recordIntradayMinute(env, {
+    now: () => tpe(`${TODAY}T${hms}`), marketClosed: async () => false, scanSymbols: async () => [], priceCard: async () => {},
+    fetchQuotes: quoteAt(tpe(`${TODAY}T${hms}`).toISOString()), fetchMarket: async () => minuteParsed(futures),
+    prepareMarket: () => ensureMarketDaily(env, { now: () => tpe(`${TODAY}T${hms}`), marketClosedStatus: async () => OPEN, fetchImpl: async () => new Response('x', { status: 502 }) }),
+  });
+  // 09:00 盤中第一筆缺昨結算與高低，那時還沒有盤前快取
+  await record('09:00:05', gappy('09:00:02', '42100'));
+  const first = kv.json(`intraday:${TODAY}`).market.futures;
+  assert.deepEqual([first.price, first.prevSettle, first.high, first.low], [42100, null, null, null]);
+  // 08:59 那格的盤前寫入晚到（09:00:40 才落地），帶著完整的昨結算與高低
+  await runPreOpen(env, {
+    now: () => tpe(`${TODAY}T08:59:00`), marketClosedStatus: async () => OPEN, sleep: async () => {},
+    fetchImpl: async () => new Response('x', { status: 502 }),
+    fetchPreOpen: async () => ({ twse: { error: 'no_trial_price' }, tpex: { error: 'no_trial_price' } }),
+    fetchPreOpenFutures: async (day) => parseMisFutures(futuresAt('08:59:00', { z: '42059' }), day),
+  });
+  const cached = kv.json(`market-daily:${TODAY}`).preOpen.futures;
+  assert.deepEqual([cached.asOf, cached.prevSettle > 0, cached.high > 0, cached.low > 0], ['2026-12-01T00:59:00.000Z', true, true, true]);
+
+  // 讀取端（09:00:50，下一次盤中寫入之前）：盤中 09:00 較新為基底，缺的三欄用盤前補，不顯示成 null
+  const read = async (hms) => (await readMarketSnapshot(env, { sections: ['futures'] }, tpe(`${TODAY}T${hms}`))).futures;
+  const between = await read('09:00:50');
+  assert.deepEqual([between.price, between.prevSettle, between.high, between.low], [42100, cached.prevSettle, cached.high, cached.low]);
+  assert.deepEqual([between.status, between.missing], ['partial', ['prevSettle', 'high', 'low']]);
+  assert.equal(between.change, Math.round((42100 - cached.prevSettle) * 100) / 100, 'change recomputed from the filled prevSettle');
+
+  // 09:01 又是缺欄的回應：寫入端同樣先比兩份快取的來源時間，再缺欄保留 → 不會變成 null
+  await record('09:01:05', gappy('09:01:00', '42110'));
+  const next = kv.json(`intraday:${TODAY}`).market.futures;
+  assert.deepEqual([next.price, next.prevSettle, next.high, next.low], [42110, cached.prevSettle, cached.high, cached.low]);
+  assert.deepEqual([next.status, next.missing], ['partial', ['prevSettle', 'high', 'low']]);
+  const shown = await read('09:01:20');
+  assert.deepEqual([shown.price, shown.prevSettle, shown.high, shown.low, shown.status], [42110, cached.prevSettle, cached.high, cached.low, 'partial']);
+});
+
+test('futures: whichever cache landed first, the newer source time is the base (pickFutures on both the writer and the reader)', async () => {
+  const at = (t, row = {}) => mergeFutures(null, parseMisFutures(futuresAt(t, row), TODAY), { error: 'pre_open' }, tpe(`${TODAY}T${t}`));
+  const older = at('08:58:00', { z: '42050' });
+  const newer = at('09:00:30', { z: '42090', h: '-', l: '-' });
+  // 盤前較新：以盤前為基底；盤中較新：以盤中為基底，缺的高低用另一份補
+  const preNewer = pickFutures(older, { ...newer });
+  assert.deepEqual([preNewer.fromCached, preNewer.block.price], [true, 42090]);
+  assert.deepEqual([preNewer.block.high, preNewer.block.low, preNewer.block.missing], [older.high, older.low, ['high', 'low']]);
+  const intradayNewer = pickFutures(newer, older);
+  assert.deepEqual([intradayNewer.fromCached, intradayNewer.block.price, intradayNewer.block.high], [false, 42090, older.high]);
+  // 換月（合約不同）不互補
+  const otherContract = { ...older, contract: 'TX016', contractMonth: '2027-01' };
+  assert.equal(pickFutures(newer, otherContract).block.high, null);
+  // 一份沒有價格：用有價格的那一份
+  assert.equal(pickFutures({ error: 'http_502' }, older).block.price, 42050);
+  assert.deepEqual(pickFutures({ error: 'http_502' }, null).block, { error: 'http_502' });
+});
+
+test('sectors: the roster saved by the close fill is the one the reader uses — no duplicate t13/電子工業, no "will retry" after it is finalized', async () => {
+  // Codex 重現：今天 t13 有值但 MIS 沒給名稱；前一日存了 t13 → 電子工業類指數 的對照，官方報表完整
+  const block = mergeSectors(null, parseMisSectors(misMinute({ t01: 'ok', t13: 'okNoName', t24: 'ok' }, '13:30:05'), TODAY), tpe(`${TODAY}T13:30:05`));
+  const market = withSectorValues({ sectors: block }, (v) => ({ ...v, asOf: AT_CLOSE }));
+  const prevNames = ['水泥類指數', '電子工業類指數', '半導體類指數'];
+  const kv = fakeKV({
+    [`intraday:${TODAY}`]: { v: 1, day: TODAY, bars: {}, market },
+    [`market-daily:${TODAY}`]: dailyWithWeights(),
+    [`market-daily:${PREV_DAY}`]: prevDaily(prevNames, { t01: '水泥類指數', t13: '電子工業類指數', t24: '半導體類指數' }),
+  });
+  const report = officialOf(prevNames);
+  const calls = [];
+  const fetchImpl = async (url) => { calls.push(url); return url.includes('MI_INDEX') ? json(report) : url.includes('MI_5MINS') ? json(NO_DATA) : new Response('x', { status: 502 }); };
+  const r = await fillMarketClose({ health_kv: kv }, { now: () => tpe(`${TODAY}T14:00:00`), fetchImpl, sleep: async () => {} });
+  assert.ok(r.filled?.includes('sectors'), 'the fill finalizes sectors with the previous day\'s code map');
+  const doc = kv.json(`market-daily:${TODAY}`);
+  assert.deepEqual(doc.sectorRoster, [{ code: 't01', name: '水泥類指數' }, { code: 't13', name: '電子工業類指數' }, { code: 't24', name: '半導體類指數' }]);
+
+  // 補抓定案後的讀取：同一份名冊 → t13 就是電子工業，只列一次，用官方收盤
+  const out = (await readMarketSnapshot({ health_kv: kv }, { sections: ['sectors'] }, tpe(`${TODAY}T14:10:00`))).sectors;
+  assert.deepEqual(out.items.map((it) => [it.code, it.name, it.source]), [
+    ['t01', '水泥類指數', 'twse-mi-index'], ['t13', '電子工業類指數', 'twse-mi-index'], ['t24', '半導體類指數', 'twse-mi-index'],
+  ]);
+  assert.ok(!/還缺|排程會再補/.test(out.finalReason || ''), `reader must not claim missing rows: ${out.finalReason}`);
+  // 排程那邊也確實不再打 MI_INDEX
+  calls.length = 0;
+  await fillMarketClose({ health_kv: kv }, { now: () => tpe(`${TODAY}T15:00:00`), fetchImpl, sleep: async () => {} });
+  assert.ok(!calls.some((u) => u.includes('MI_INDEX')), 'sectors are not fetched again');
+});
+
+test('sectors / futures: after the 19:30 wrap-up an incomplete close report no longer says the schedule will retry', async () => {
+  const block = mergeSectors(null, parseMisSectors(misMinute({ t01: 'ok', t13: 'ok', t24: 'ok' }, '13:30:05'), TODAY), tpe(`${TODAY}T13:30:05`));
+  const market = withSectorValues({ sectors: block }, (v) => ({ ...v, asOf: AT_CLOSE }));
+  const kv = fakeKV({ [`intraday:${TODAY}`]: { v: 1, day: TODAY, bars: {}, market }, [`market-daily:${TODAY}`]: dailyWithWeights() });
+  const report = officialOf(['水泥類指數', '半導體類指數']);
+  const fetchImpl = async (url) => (url.includes('MI_INDEX') ? json(report) : url.includes('MI_5MINS') ? json(NO_DATA) : new Response('x', { status: 502 }));
+  await fillMarketClose({ health_kv: kv }, { now: () => tpe(`${TODAY}T19:30:00`), fetchImpl, sleep: async () => {} });
+  const read = async (hm) => (await readMarketSnapshot({ health_kv: kv }, { sections: ['sectors'] }, tpe(`${TODAY}T${hm}:00`))).sectors;
+  assert.match((await read('19:00')).finalReason, /還缺 電子工業類指數.*排程會再補/);
+  const late = await read('19:45');
+  assert.match(late.finalReason, /還缺 電子工業類指數.*收盤補抓已結束/);
+  assert.ok(!late.finalReason.includes('排程會再補'));
+});
+
+test('weights outside the session: a failed last fetch and per-stock errors are closed with error; a stock with no price makes it partial', async () => {
+  const market = await cachedMarket('13:29:20');
+  const items = market.weights.items.map((it) => (it.code === '2317' ? { ...it, error: 'no_trade_price' } : it.code === '2308' ? { ...it, price: null, changePct: null, points: null, error: 'mis_missing_row' } : it));
+  const weights = { ...market.weights, status: 'stale', error: 'http_502', items };
+  const kv = fakeKV({ [`intraday:${TODAY}`]: { v: 1, day: TODAY, bars: {}, market: { ...market, weights } }, [`market-daily:${TODAY}`]: dailyWithWeights() });
+  const read = async (hms) => (await readMarketSnapshot({ health_kv: kv }, { sections: ['weights'] }, tpe(`${TODAY}T${hms}`))).weights;
+  const after = await read('14:10:00');
+  const by = Object.fromEntries(after.items.map((it) => [it.code, it]));
+  assert.deepEqual([after.status, after.error, after.errorCodes, after.staleCodes], ['partial', 'http_502', ['2317', '2308'], undefined]);
+  assert.deepEqual([by['2317'].status, by['2317'].error], ['closed', 'no_trade_price']);
+  assert.deepEqual([by['2308'].status, by['2308'].error], ['partial', 'mis_missing_row']);
+  assert.ok(after.items.every((it) => it.status !== 'stale'));
+  // 同一份快取在盤中：整塊與逐檔 stale
+  const live = await read('13:29:40');
+  assert.deepEqual([live.status, live.error], ['stale', 'http_502']);
+  // 前一交易日的權值股：盤外 closed 帶 no_data_today，逐檔也不是 stale
+  const kvPast = fakeKV({ 'intraday:2026-11-30': { v: 1, day: '2026-11-30', bars: {}, market: { ...market, weights } }, [`market-daily:${TODAY}`]: dailyWithWeights() });
+  const past = (await readMarketSnapshot({ health_kv: kvPast }, { sections: ['weights'] }, tpe(`${TODAY}T14:10:00`))).weights;
+  assert.deepEqual([past.day, past.status, past.error], ['2026-11-30', 'partial', 'http_502']);
+  assert.ok(past.items.every((it) => it.status !== 'stale'));
+});
+
+test('status literals: the reader decides stale in exactly one place', () => {
+  const src = readFileSync(new URL('../functions/market-snapshot.js', import.meta.url), 'utf8');
+  const reader = src.slice(src.indexOf('// ── 讀取（MCP 工具；只讀 KV）'));
+  // 讀取端只有 statusFor 回 "stale"；另一處是 rollupItems 在每一檔（都由 statusFor 判定）全是 stale 時的彙總。
+  // 其餘出現的 "stale" 只是比對 statusFor 的結果。
+  const assigns = [...reader.matchAll(/(?:status:\s*|return\s+|\?\s*|:\s*)"stale"/g)].map((m) => m[0]);
+  assert.deepEqual(assigns, ['return "stale"', 'status: "stale"']);
+  assert.match(reader, /staleCodes\.length === marked\.length\) return \{ status: "stale"/);
+  assert.ok(!/isLiveSession\([^)]*\)\s*\?\s*"stale"/.test(src));
 });

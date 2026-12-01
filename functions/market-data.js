@@ -789,3 +789,24 @@ export function mergeFutures(prev, parsed, twse, fetchedAt, source = "twse-mis-f
 }
 
 const FUTURES_OPTIONAL_FIELDS = ["prevSettle", "high", "low"];
+
+/**
+ * 台指期有兩份快取：盤前寫在 market-daily 的 preOpen.futures（08:45–08:59，每 5 分鐘一格）與盤中 intraday。
+ * 兩份的落地順序不固定（08:59 那格可能晚於 09:00 的盤中寫入），所以盤中寫入端的舊值與讀取端顯示的值都走這裡：
+ *   1. 比來源時間（asOf），較新的為基底；一樣新時用 current（盤中）；
+ *   2. 同一個合約時，基底缺的昨結算／高低用另一份補（缺欄保留，列進 missing、標 partial）。
+ * 只有一份有價格就用那一份；都沒有價格時回 current（可能只帶 error）。fromCached 表示基底是盤前那份。
+ */
+export function pickFutures(current, cached) {
+  const has = (b) => b?.price > 0;
+  if (!has(cached)) return { block: current ?? cached ?? null, fromCached: false };
+  if (!has(current)) return { block: cached, fromCached: true };
+  const fromCached = (cached.asOf || "") > (current.asOf || "");
+  const [base, other] = fromCached ? [cached, current] : [current, cached];
+  if (base.contract !== other.contract) return { block: base, fromCached };
+  const fields = { ...base };
+  const filled = keepMissing(fields, other, FUTURES_OPTIONAL_FIELDS, "prevSettle").filter((k) => fields[k] != null);
+  if (!filled.length) return { block: base, fromCached };
+  const missing = [...new Set([...(base.missing || []), ...filled])];
+  return { block: { ...fields, status: base.status === "ok" ? "partial" : base.status, missing }, fromCached };
+}
