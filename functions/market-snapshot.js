@@ -408,7 +408,7 @@ async function fetchBreadthMinute(codeLists, today, mainError, { fetchImpl, now,
   const expected = {};
   for (const market of Object.keys(BREADTH_MARKETS)) {
     batchCount[market] = batches.filter((b) => b.market === market).length;
-    expected[market] = codeLists?.[market]?.codes?.length || 0;
+    expected[market] = codeLists?.[market]?.codes?.length || null;
   }
   let stop = mainError === "not_json" ? BREADTH_BLOCKED : null;
   const results = {};
@@ -866,14 +866,18 @@ function mergeMinuteRows(old, cur) {
   return [...byLabel.values()].sort((x, y) => labelToMinute(x[0]) - labelToMinute(y[0]));
 }
 
-/** 收盤漲跌家數：上市 MI_INDEX MS、上櫃 highlight。解析器只在欄位齊全時回值，所以沒有缺欄要補。 */
+/**
+ * 收盤漲跌家數：上市 MI_INDEX MS、上櫃 highlight。解析器缺列、缺欄、非數字一律回 error，不回半份；
+ * 七欄是同一張表的一組數字，不跨次逐欄拼。has 要七欄都是數字才算有收盤值，
+ * 欄位不齊的舊資料不會被當成定案，讀取端退回盤中值、收盤排程繼續重抓。
+ */
 function breadthFinal(market, source, prefix, url, parse, rwd) {
   return {
     source,
     prefix,
     path: ["breadth", market],
     rwd,
-    has: (f) => Number.isFinite(f?.up),
+    has: (f) => BREADTH_CLOSE_FIELDS.every((k) => Number.isFinite(f?.[k])),
     async fetch(day, fetchImpl) {
       try {
         const got = parse((await fetchJson(url(day), { fetchImpl })).json, day);

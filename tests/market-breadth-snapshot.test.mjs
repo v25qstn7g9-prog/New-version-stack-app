@@ -630,6 +630,8 @@ test('invariant A: one market without a code list this minute → only that mark
 
 const breadthIntraday = (day, breadth, extra = {}) => ({ v: 1, day, bars: {}, market: { twse: { source: 'twse-mis', asOf: `${day}T02:00:00.000Z` }, breadth, ...extra } });
 const summary = (up, asOf, extra = {}) => ({ source: 'twse-mis', status: 'ok', asOf, fetchedAt: asOf, windowStart: asOf, windowEnd: asOf, up, down: 1, flat: 1, noTrade: 1, limitUp: 0, limitDown: 0, covered: 103, expected: 103, ...extra });
+// 收盤定案要七欄齊全；只有 up 的舊資料不算定案。
+const closeCounts = (up) => ({ up, down: 235, flat: 59, noTrade: 5, limitUp: 84, limitDown: 1, covered: up + 299 });
 
 test('invariant A (read): TPEx failed all day today while TWSE is fine → TPEx falls back to its own last value (stale, with the reason), TWSE stays today', async () => {
   const yesterday = '2026-11-30';
@@ -639,8 +641,8 @@ test('invariant A (read): TPEx failed all day today while TWSE is fine → TPEx 
       twse: summary(520, '2026-12-01T02:04:01.000Z'),
       tpex: { source: 'twse-mis', status: 'unavailable', reason: 'http_502', fetchedAt: '2026-12-01T02:04:02.000Z', failedBatches: [{ batch: 'tpex:0', error: 'http_502' }] } }),
     [`market-daily:${yesterday}`]: { v: 1, day: yesterday, calendar: { closed: false }, final: { breadth: {
-      twse: { source: 'twse-mi-index-ms', asOf: '2026-11-30T05:30:00.000Z', status: 'ok', up: 788 },
-      tpex: { source: 'tpex-highlight', asOf: '2026-11-30T05:30:00.000Z', status: 'ok', up: 693 } } } },
+      twse: { source: 'twse-mi-index-ms', asOf: '2026-11-30T05:30:00.000Z', status: 'ok', ...closeCounts(788) },
+      tpex: { source: 'tpex-highlight', asOf: '2026-11-30T05:30:00.000Z', status: 'ok', ...closeCounts(693) } } } },
   });
   const read = async (hm) => (await readMarketSnapshot({ health_kv: kv }, { sections: ['breadth'] }, tpe(`${TODAY}T${hm}:00`))).breadth;
   const live = await read('10:06');
@@ -686,7 +688,7 @@ test('invariant C: calendar unknown — freshness still follows the session cloc
 
 test('invariant C: open session with a known calendar behaves the same; after the close with official counts it is closed', async () => {
   const kv = fakeKV({
-    [`market-daily:${TODAY}`]: { ...daily(), final: { breadth: { twse: { source: 'twse-mi-index-ms', asOf: '2026-12-01T05:30:00.000Z', status: 'ok', up: 600 } } } },
+    [`market-daily:${TODAY}`]: { ...daily(), final: { breadth: { twse: { source: 'twse-mi-index-ms', asOf: '2026-12-01T05:30:00.000Z', status: 'ok', ...closeCounts(600) } } } },
     [`intraday:${TODAY}`]: breadthIntraday(TODAY, { source: 'twse-mis', twse: summary(520, '2026-12-01T01:30:00.000Z'), tpex: summary(400, '2026-12-01T05:28:00.000Z') }),
   });
   const read = async (hm) => (await readMarketSnapshot({ health_kv: kv }, { sections: ['breadth'] }, tpe(`${TODAY}T${hm}:00`))).breadth;
@@ -694,4 +696,77 @@ test('invariant C: open session with a known calendar behaves the same; after th
   const after = await read('14:10');
   assert.deepEqual([after.twse.status, after.twse.finalized, after.twse.up], ['closed', true, 600]);
   assert.deepEqual([after.tpex.status, after.tpex.finalized, after.tpex.up], ['partial', false, 400]);
+});
+
+// ── 缺列、缺欄不補 0 ─────────────────────────────────────────────
+
+const msWith = (edit) => {
+  const t = MS.tables[0];
+  return { ...MS, tables: [{ ...t, ...edit(t) }] };
+};
+const withoutRow = (label) => msWith((t) => ({ data: t.data.filter((r) => !r[0].startsWith(label)) }));
+const withCell = (label, cell) => msWith((t) => ({ data: t.data.map((r) => (r[0].startsWith(label) ? [r[0], r[1], cell] : r)) }));
+
+test('close parse: MS missing a row, an empty or non-numeric cell, or a count without the limit in parentheses → error naming the field, never 0', () => {
+  assert.deepEqual(parseTwseBreadthClose(withoutRow('持平'), '2026-11-30'), { error: 'mi_index_ms_missing:flat' });
+  assert.deepEqual(parseTwseBreadthClose(withoutRow('未成交'), '2026-11-30'), { error: 'mi_index_ms_missing:noTrade' });
+  assert.deepEqual(parseTwseBreadthClose(withoutRow('上漲'), '2026-11-30'), { error: 'mi_index_ms_missing:up,limitUp' });
+  assert.deepEqual(parseTwseBreadthClose(withCell('持平', ''), '2026-11-30'), { error: 'mi_index_ms_missing:flat' });
+  assert.deepEqual(parseTwseBreadthClose(withCell('持平', '-'), '2026-11-30'), { error: 'mi_index_ms_missing:flat' });
+  assert.deepEqual(parseTwseBreadthClose(withCell('下跌', '235'), '2026-11-30'), { error: 'mi_index_ms_missing:down,limitDown' });
+  // 列被截成兩欄：不拿「整體市場」那一欄頂替
+  assert.deepEqual(parseTwseBreadthClose(msWith((t) => ({ data: t.data.map((r) => (r[0] === '持平' ? r.slice(0, 2) : r)) })), '2026-11-30'), { error: 'mi_index_ms_missing:flat' });
+  assert.deepEqual(parseTwseBreadthClose(msWith(() => ({ fields: ['類型', '整體市場'] })), '2026-11-30'), { error: 'mi_index_ms_no_stock_column' });
+  assert.deepEqual(parseTwseBreadthClose({ ...MS, tables: [] }, '2026-11-30'), { error: 'mi_index_ms_no_table' });
+});
+
+test('close parse: TPEx highlight with a missing column, "-" or an empty cell → error naming the fields', () => {
+  const t = TPEX_HIGHLIGHT.tables[0];
+  const edit = (name, v) => ({ ...TPEX_HIGHLIGHT, tables: [{ ...t, data: [t.data[0].map((x, i) => (t.fields[i] === name ? v : x))] }] });
+  assert.deepEqual(parseTpexBreadthClose(edit('平盤家數', '-'), '2026-11-30'), { error: 'tpex_missing_fields:flat' });
+  assert.deepEqual(parseTpexBreadthClose(edit('跌停家數', ''), '2026-11-30'), { error: 'tpex_missing_fields:limitDown' });
+  const noFlatColumn = { ...TPEX_HIGHLIGHT, tables: [{ ...t, fields: t.fields.map((f) => (f === '平盤家數' ? '平盤' : f)) }] };
+  assert.deepEqual(parseTpexBreadthClose(noFlatColumn, '2026-11-30'), { error: 'tpex_missing_fields:flat' });
+});
+
+test('close fill: MS without the 持平 row is not finalized — the earlier value is kept, the reason recorded, and a later run completes it', async () => {
+  // 舊版留下只有 up 的收盤值：欄位不齊，不算定案
+  const legacy = { source: 'twse-mi-index-ms', status: 'ok', asOf: '2026-11-30T05:30:00.000Z', up: 788 };
+  const lastRound = { source: 'twse-mis', status: 'ok', asOf: '2026-11-30T05:29:58.000Z', fetchedAt: '2026-11-30T05:31:02.000Z', up: 700, down: 300, flat: 60, noTrade: 4, limitUp: 70, limitDown: 1, covered: 1064, expected: 1092 };
+  const kv = fakeKV({
+    'market-daily:2026-11-30': { v: 1, day: '2026-11-30', calendar: { closed: false }, final: { breadth: { twse: legacy } } },
+    'intraday:2026-11-30': { v: 1, day: '2026-11-30', bars: {}, market: { twse: { source: 'twse-mis', price: 1 }, breadth: { source: 'twse-mis', twse: lastRound } } },
+  });
+  let ms = withoutRow('持平');
+  const base = closeServer();
+  const fetchImpl = async (url, init) => (url.includes('type=MS') ? json(ms) : base.fetchImpl(url, init));
+  const run = (hm) => fillMarketClose({ health_kv: kv }, { now: () => tpe(`2026-11-30T${hm}:00`), fetchImpl, sleep: async () => {} });
+
+  const r1400 = await run('14:00');
+  assert.deepEqual(r1400.errors, { breadthTwse: 'mi_index_ms_missing:flat' });
+  assert.ok(!r1400.filled.includes('breadthTwse'));
+  const kept = kv.json('market-daily:2026-11-30').final.breadth.twse;
+  assert.deepEqual([kept.up, kept.flat, kept.error], [788, undefined, 'mi_index_ms_missing:flat'], 'old value kept, no 0 filled in');
+  const snap = await readMarketSnapshot({ health_kv: kv }, { sections: ['breadth'] }, tpe('2026-11-30T16:00:00'));
+  // 讀取端不當定案：沿用盤中最後一輪，partial 並附收盤報表缺什麼
+  assert.deepEqual([snap.breadth.twse.status, snap.breadth.twse.finalized, snap.breadth.twse.up, snap.breadth.twse.finalError], ['partial', false, 700, 'mi_index_ms_missing:flat']);
+
+  ms = MS;
+  const r1500 = await run('15:00');
+  assert.deepEqual(r1500.filled, ['breadthTwse']);
+  const done = kv.json('market-daily:2026-11-30').final.breadth.twse;
+  assert.deepEqual([done.up, done.flat, done.noTrade, done.error], [788, 59, 5, undefined]);
+  assert.equal((await run('15:30')).skipped, 'already_filled');
+});
+
+test('countBreadth: a traded row without u/w is not a valid row — never counted as "not at the limit"', () => {
+  const row = (extra) => ({ c: '2330', d: '20261201', y: '100.0000', u: '110.0000', w: '90.0000', tlong: '1796095317000', ...extra });
+  const out = countBreadth({ msgArray: [row({ z: '110.0000', u: '-' }), row({ z: '95.0000', w: '' }), row({ z: '101.0000' }), row({ z: '-', u: '-' })] }, TODAY);
+  assert.deepEqual(out, { up: 1, down: 0, flat: 0, noTrade: 1, limitUp: 0, limitDown: 0, covered: 2, sourceAt: '2026-12-01T03:21:57.000Z' });
+});
+
+test('mergeBreadth: a stored batch missing a count leaves that total null and the market partial, not summed as 0', () => {
+  const { limitUp, ...noLimit } = counts(100, 100, at('09:00:30'));
+  const s = mergeBreadth(null, oneBatch('09:00', { 'twse:0': noLimit }), tpe(`${TODAY}T09:00:40`));
+  assert.deepEqual([s.twse.up, s.twse.limitUp, s.twse.status, s.twse.missing, s.twse.error], [100, null, 'partial', ['limitUp'], 'batch_missing_fields:limitUp']);
 });

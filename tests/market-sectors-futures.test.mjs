@@ -421,7 +421,10 @@ test('close fill: sources succeed at different runs — each success is written 
 
 test('close fill: sources taking turns to 502 — every earlier success survives to 19:30; failures are recorded once, not cleared', async () => {
   // 漲跌家數已定案，這裡只看三個指數／類股／期貨來源。
-  const breadthDone = { twse: { source: 'twse-mi-index-ms', up: 788 }, tpex: { source: 'tpex-highlight', up: 693 } };
+  const breadthDone = {
+    twse: { source: 'twse-mi-index-ms', status: 'ok', asOf: '2026-11-30T05:30:00.000Z', up: 788, down: 235, flat: 59, noTrade: 5, limitUp: 84, limitDown: 1, covered: 1087 },
+    tpex: { source: 'tpex-highlight', status: 'ok', asOf: '2026-11-30T05:30:00.000Z', up: 693, down: 138, flat: 45, noTrade: 23, limitUp: 85, limitDown: 0, covered: 899 },
+  };
   const kv = fakeKV({ 'market-daily:2026-11-30': { v: 1, day: '2026-11-30', calendar: { closed: false }, final: { breadth: breadthDone } } });
   const up = { mi5: false, miIndex: false, taifex: false };
   const bad = () => new Response('Bad Gateway', { status: 502 });

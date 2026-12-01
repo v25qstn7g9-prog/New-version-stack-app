@@ -278,7 +278,10 @@ function mi5Server({ perDay = {}, openapi = null, lastModified = null } = {}) {
   return { calls, fetchImpl };
 }
 // 收盤漲跌家數已定案：只測其他收盤來源的測試先放這個，免得還要模擬證交所 MS 與櫃買 highlight。
-const BREADTH_DONE = { twse: { source: 'twse-mi-index-ms', up: 788 }, tpex: { source: 'tpex-highlight', up: 693 } };
+const BREADTH_DONE = {
+  twse: { source: 'twse-mi-index-ms', status: 'ok', asOf: '2026-11-30T05:30:00.000Z', up: 788, down: 235, flat: 59, noTrade: 5, limitUp: 84, limitDown: 1, covered: 1087 },
+  tpex: { source: 'tpex-highlight', status: 'ok', asOf: '2026-11-30T05:30:00.000Z', up: 693, down: 138, flat: 45, noTrade: 23, limitUp: 85, limitDown: 0, covered: 899 },
+};
 const SHARES_URL = 'https://openapi.twse.com.tw/v1/opendata/t187ap03_L';
 const DAY_ALL_URL = 'https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL';
 const TPEX_CODES_URL = 'https://www.tpex.org.tw/openapi/v1/tpex_daily_market_value';

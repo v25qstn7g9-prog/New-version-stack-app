@@ -11,7 +11,6 @@
  */
 
 import { parseTwseItem } from "./quote.js";
-import { parseRows as parseMsRows } from "./market-breadth.js";
 
 // 盤中排程每分鐘跑一次；連續漏兩次才算 stale。
 export const STALE_AFTER_MS = 3 * 60 * 1000;
@@ -876,16 +875,18 @@ export function countBreadth(json, today, codes = null) {
     if (day !== today) { notToday = day; continue; }
     const q = parseTwseItem(row);
     if (!q) continue;
-    c.covered++;
     const tlong = Number(row.tlong);
     if (Number.isFinite(tlong) && tlong > sourceMs) sourceMs = tlong;
-    if (q.price == null) { c.noTrade++; continue; }
+    if (q.price == null) { c.covered++; c.noTrade++; continue; }
+    // 有成交卻沒有漲跌停價：分不出是不是漲跌停，這一列不算有效列，不當成「沒漲停」。
+    const u = num(row.u), w = num(row.w);
+    if (!(u > 0) || !(w > 0)) continue;
+    c.covered++;
     if (q.price > q.prevClose) c.up++;
     else if (q.price < q.prevClose) c.down++;
     else c.flat++;
-    const u = num(row.u), w = num(row.w);
-    if (u > 0 && q.price >= u) c.limitUp++;
-    if (w > 0 && q.price <= w) c.limitDown++;
+    if (q.price >= u) c.limitUp++;
+    if (q.price <= w) c.limitDown++;
   }
   if (!c.covered) return notToday ? { error: "mis_not_today", sourceDay: notToday } : { error: "mis_missing_fields" };
   if (!sourceMs) return { error: "mis_missing_time" };
@@ -920,19 +921,24 @@ function breadthSummary(state, market, start, now) {
     .filter((k) => state.batches[k]?.round !== start || state.batches[k].incomplete)
     .map((k) => ({ batch: k, error: state.round?.failed?.[k] || (state.batches[k]?.incomplete ? `batch_incomplete:${state.batches[k].covered}/${state.batches[k].size}` : "not_attempted") }));
   if (!used.length) return { ...base, status: "unavailable", reason: failedBatches[0].error, failedBatches };
-  const totals = Object.fromEntries(BREADTH_COUNTS.map((k) => [k, used.reduce((s, b) => s + (b[k] || 0), 0)]));
+  // 任何一批缺某一欄就不加總那一欄（留 null、標 partial），不把缺的當 0。
+  const missing = BREADTH_COUNTS.filter((k) => used.some((b) => !Number.isFinite(b[k])));
+  const totals = Object.fromEntries(BREADTH_COUNTS.map((k) => [k, missing.includes(k) ? null : used.reduce((s, b) => s + b[k], 0)]));
   const at = used.map((b) => b.sourceAt).sort();
   const fetched = used.map((b) => b.fetchedAt).sort();
   const fresh = used.some((b) => b.round === start);
+  const error = failedBatches[0]?.error || (missing.length ? `batch_missing_fields:${missing.join(",")}` : null);
   return {
     ...base,
     asOf: at[at.length - 1],
     fetchedAt: fetched[fetched.length - 1],
-    status: !failedBatches.length ? "ok" : fresh ? "partial" : "stale",
+    status: !error ? "ok" : fresh ? "partial" : "stale",
     ...totals,
     windowStart: at[0],
     windowEnd: at[at.length - 1],
-    ...(failedBatches.length ? { error: failedBatches[0].error, failedBatches } : {}),
+    ...(error ? { error } : {}),
+    ...(failedBatches.length ? { failedBatches } : {}),
+    ...(missing.length ? { missing } : {}),
   };
 }
 
@@ -988,17 +994,45 @@ export function mergeBreadth(prev, parsed, now, source = "twse-mis") {
   return state;
 }
 
-const BREADTH_CLOSE_KEYS = ["up", "down", "flat", "noTrade", "limitUp", "limitDown"];
+// MS「漲跌證券數合計」的列：上漲、下跌的格子是「家數(漲停／跌停家數)」。
+const MS_ROWS = [["up", "上漲", "limitUp"], ["down", "下跌", "limitDown"], ["flat", "持平"], ["noTrade", "未成交"]];
+const MS_COUNT_WITH_LIMIT = /^([\d,]+)\(([\d,]+)\)$/;
 
-/** 證交所 MI_INDEX（type=MS）「漲跌證券數合計」的「股票」欄 → 家數；不是當天的不收。 */
+/**
+ * 證交所 MI_INDEX（type=MS）「漲跌證券數合計」的「股票」欄 → 家數；不是當天的不收。
+ * 欄位依表頭的「股票」找，不靠位置；四列任何一列不在、格子不是數字（上漲／下跌少了括號裡的漲跌停）
+ * 就回 error 列出缺什麼，不補 0：收盤端保留已存的值、之後的排程再抓。
+ */
 export function parseTwseBreadthClose(json, day) {
   if (!json || typeof json !== "object") return { error: "mi_index_not_json" };
   if (json.stat !== "OK") return /沒有符合條件/.test(String(json.stat || "")) ? { noData: true } : { error: `mi_index_stat:${String(json.stat || "").slice(0, 40)}` };
   if (json.date && json.date !== day.replace(/-/g, "")) return { error: `mi_index_date:${json.date}` };
-  const rows = parseMsRows(json);
-  if (!rows || BREADTH_CLOSE_KEYS.some((k) => rows[k] == null)) return { noData: true };
-  const out = Object.fromEntries(BREADTH_CLOSE_KEYS.map((k) => [k, rows[k]]));
-  return { ...out, covered: out.up + out.down + out.flat + out.noTrade };
+  const label = (r) => String(Array.isArray(r) ? r[0] ?? "" : "").trim();
+  const isMsRow = (r) => MS_ROWS.some(([, name]) => label(r).startsWith(name));
+  const table = (Array.isArray(json.tables) ? json.tables : []).find((t) => Array.isArray(t?.data) && t.data.some(isMsRow));
+  if (!table) return { error: "mi_index_ms_no_table" };
+  const col = Array.isArray(table.fields) ? table.fields.indexOf("股票") : -1;
+  if (col < 1) return { error: "mi_index_ms_no_stock_column" };
+  const out = {};
+  const missing = [];
+  for (const [key, name, limitKey] of MS_ROWS) {
+    const cell = String(table.data.find((r) => label(r).startsWith(name))?.[col] ?? "").replace(/\s/g, "");
+    if (limitKey) {
+      const m = MS_COUNT_WITH_LIMIT.exec(cell);
+      out[key] = m ? num(m[1]) : null;
+      out[limitKey] = m ? num(m[2]) : null;
+      if (out[key] == null) missing.push(key);
+      if (out[limitKey] == null) missing.push(limitKey);
+    } else {
+      out[key] = /^[\d,]+$/.test(cell) ? num(cell) : null;
+      if (out[key] == null) missing.push(key);
+    }
+  }
+  if (missing.length) return { error: `mi_index_ms_missing:${missing.join(",")}` };
+  return {
+    up: out.up, down: out.down, flat: out.flat, noTrade: out.noTrade, limitUp: out.limitUp, limitDown: out.limitDown,
+    covered: out.up + out.down + out.flat + out.noTrade,
+  };
 }
 
 const TPEX_CLOSE_FIELDS = {
@@ -1014,9 +1048,12 @@ export function parseTpexBreadthClose(json, day) {
   const row = table?.data?.[0];
   if (!row) return { noData: true };
   const out = {};
+  const missing = [];
   for (const [k, name] of Object.entries(TPEX_CLOSE_FIELDS)) {
-    out[k] = num(row[table.fields.indexOf(name)]);
-    if (out[k] == null) return { error: "tpex_missing_fields" };
+    const i = table.fields.indexOf(name);
+    out[k] = i >= 0 ? num(row[i]) : null;
+    if (!Number.isInteger(out[k]) || out[k] < 0) missing.push(k);
   }
+  if (missing.length) return { error: `tpex_missing_fields:${missing.join(",")}` };
   return { ...out, covered: out.up + out.down + out.flat + out.noTrade };
 }
