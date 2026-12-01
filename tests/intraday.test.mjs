@@ -152,7 +152,7 @@ test('recordIntradayMinute: skips outside hours, writes no bars on stale data (o
     { ok: true, skipped: 'outside_market_hours' },
   );
   assert.deepEqual(
-    await recordIntradayMinute({ health_kv: kv }, { now: at('2026-10-01T04:13:05Z'), sleep: async () => {}, fetchQuotes }),
+    await recordIntradayMinute({ health_kv: kv }, { now: at('2026-10-01T04:13:05Z'), sleep: async () => {}, fetchQuotes, fetchMarket: async () => ({}) }),
     { ok: true, skipped: 'no_fresh_quotes' },
   );
   // 盤中沒有可用報價：不寫分 K，只記「報價品質」連續失敗次數（給盤中報價警示用）
@@ -167,7 +167,7 @@ test('recordIntradayMinute: a failing quote fetch writes no bars and does not th
   const kv = fakeKV();
   const res = await recordIntradayMinute({ health_kv: kv, INTRADAY_SYMBOLS: '0056' }, {
     now: at('2026-10-01T04:13:05Z'), sleep: async () => {},
-    fetchQuotes: async () => { throw new Error('boom'); },
+    fetchQuotes: async () => { throw new Error('boom'); }, fetchMarket: async () => ({}),
   });
   assert.deepEqual(res, { ok: true, skipped: 'no_fresh_quotes' });
   // 不寫分 K；只留品質計數（連續失敗才能觸發警示）
@@ -181,10 +181,11 @@ test('recordIntradayMinute: a weekday market holiday (e.g. 2026-10-09 國慶補�
     marketClosed: async (day) => { asked.push(day); return true; },
     fetchQuotes: async () => { fetched++; return {}; },
   });
-  assert.deepEqual(res, { ok: true, skipped: 'holiday' });
+  assert.deepEqual(res, { ok: true, skipped: 'holiday', calendarRecorded: true });
   assert.deepEqual(asked, ['2026-10-09']);
   assert.equal(fetched, 0);
-  assert.equal(kv.puts.length, 0);
+  // 只補記當天 market-daily 的休市；分 K 不寫
+  assert.deepEqual(kv.puts.map((p) => p.k), ['market-daily:2026-10-09']);
 });
 
 test('recordIntradayMinute: when the holiday calendar cannot be read it still records (quote dates guard stale prices)', async () => {
