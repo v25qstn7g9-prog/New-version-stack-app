@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import {
   countBreadth, breadthSlot, breadthBatches, breadthCodesFrom, mergeBreadth, parseTwseBreadthClose, parseTpexBreadthClose,
 } from '../functions/market-data.js';
-import { fetchMarketMinute, prepareMarketDaily, fillMarketClose, readMarketSnapshot } from '../functions/market-snapshot.js';
+import { fetchMarketMinute, prepareMarketDaily, runPreOpen, fillMarketClose, readMarketSnapshot } from '../functions/market-snapshot.js';
 import { recordIntradayMinute } from '../functions/intraday.js';
 import { parseRows, onRequestGet as marketBreadthGet } from '../functions/market-breadth.js';
 import { handlePreparedAssetMcp } from '../functions/ai-connector-prepared.js';
@@ -272,7 +272,8 @@ test('intraday: no code list for today → no breadth requests, snapshot says un
 
 test('daily prep: code lists reuse the weights STOCK_DAY_ALL response, TPEx list from the small openapi, one write', async () => {
   const minutes = [['13:30', 12000000, 2, 900000]];
-  const kv = fakeKV({ [`market-daily:${TODAY}`]: { v: 1, day: TODAY, calendar: { closed: false }, prev5: { twse: { comparisonDays: 5, days: [{ day: '2026-11-30', minutes }] } } } });
+  // 前 5 日已在（例如前一天就補齊），08:00 這次只記行事曆、權重與代號清單，仍是一次寫入。
+  const kv = fakeKV({ [`market-daily:${TODAY}`]: { v: 1, day: TODAY, prev5: { twse: { comparisonDays: 5, days: [{ day: '2026-11-30', minutes }] } } } });
   const calls = [];
   const fetchImpl = async (url) => {
     calls.push(url);
@@ -291,12 +292,14 @@ test('daily prep: code lists reuse the weights STOCK_DAY_ALL response, TPEx list
   assert.equal(doc.breadthCodes.twse.source, 'twse-openapi-stock-day-all');
   assert.equal(doc.weights.basisDay, '2026-11-30');
 
-  // 權重已有、只缺上櫃清單：只抓上櫃，不再抓 STOCK_DAY_ALL
+  // 權重已有、只缺上櫃清單：08:40 盤前只抓上櫃、不再抓 STOCK_DAY_ALL，搭盤前試撮那一次寫入。
   const kv2 = fakeKV({ [`market-daily:${TODAY}`]: { ...doc, breadthCodes: { twse: doc.breadthCodes.twse } } });
   calls.length = 0;
-  await prepareMarketDaily({ health_kv: kv2 }, { now: () => tpe(`${TODAY}T08:40:00`), fetchImpl, marketClosedStatus: async () => OPEN });
+  const trial = async () => ({ twse: { asOf: '2026-12-01T00:40:00.000Z', status: 'ok', price: 41200, prevClose: 41119.55 }, tpex: { asOf: '2026-12-01T00:40:00.000Z', status: 'ok', price: 304, prevClose: 303.09 } });
+  await runPreOpen({ health_kv: kv2 }, { now: () => tpe(`${TODAY}T08:40:00`), fetchImpl, fetchPreOpen: trial, marketClosedStatus: async () => OPEN });
   assert.deepEqual(calls, ['https://www.tpex.org.tw/openapi/v1/tpex_daily_market_value']);
   assert.equal(kv2.puts.length, 1);
+  assert.deepEqual(kv2.json(`market-daily:${TODAY}`).breadthCodes.tpex.codes, ['5274', '6223', '6488', '8299']);
 });
 
 // ── 收盤：證交所 MS、櫃買 highlight，併進 MI_5MINS 那一次寫入 ─────────────
@@ -375,7 +378,7 @@ test('close fill: TPEx not published → only TWSE stored; snapshot keeps the la
   } });
   const { fetchImpl } = closeServer({ highlight: () => json({ date: '20261130', stat: '查無資料，請重新輸入日期查詢。' }) });
   const res = await fillMarketClose({ health_kv: kv }, { now: () => tpe('2026-11-30T15:00:00'), fetchImpl, sleep: async () => {} });
-  assert.deepEqual(res.breadthErrors, { tpex: 'not_published_yet' });
+  assert.deepEqual(res.errors.breadth, { tpex: 'not_published_yet' });
   const final = kv.json('market-daily:2026-11-30').final.breadth;
   assert.ok(final.twse && !final.tpex);
   const snap = await readMarketSnapshot({ health_kv: kv }, { sections: ['breadth'] }, tpe('2026-11-30T16:00:00'));

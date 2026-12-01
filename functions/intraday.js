@@ -325,14 +325,20 @@ export async function recordIntradayMinute(env, deps = {}) {
     return !d || d.day !== start.day || typeof d.bars !== "object" ? { v: 1, day: start.day, bars: {} } : d;
   };
   if (!Object.keys(bars).length) {
-    // 這一分鐘完全沒有可用報價：盤中仍要記品質（連續失敗也要警示）。
-    if (checkQuality) {
-      const doc = await readDoc();
+    // 這一分鐘完全沒有可用報價：盤中仍要記品質（連續失敗也要警示）；
+    // 開盤前幾分鐘與收盤集合競價時個股常沒有成交價，但大盤 MIS 有新值要存，
+    // 已有大盤快取時失敗也要存，讀取端才看得到 stale 與原因。仍是這一分鐘唯一一次寫入。
+    const market = await marketTask;
+    // 寫入條件維持 PR-1（大盤有新值、或已有大盤快取）；類股、權值股、期貨只搭這次寫入，不單獨觸發。
+    const marketFresh = ["twse", "tpex"].some((k) => market?.[k] && !market[k].error);
+    const marketError = market?.twse?.error || market?.tpex?.error || null;
+    const doc = await readDoc();
+    if (checkQuality || marketFresh || doc.market) {
       await applyQuality(doc);
-      doc.market = mergeMarket(doc.market, await marketTask, now);
+      doc.market = mergeMarket(doc.market, market, now);
       await env.health_kv.put(key, JSON.stringify(doc), { expirationTtl: TTL_SECONDS });
     }
-    return { ok: true, skipped: "no_fresh_quotes" };
+    return { ok: true, skipped: "no_fresh_quotes", ...(marketError ? { marketError } : {}) };
   }
 
   const doc = await readDoc();
