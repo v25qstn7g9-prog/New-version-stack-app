@@ -29,7 +29,7 @@ test('runs inside the minute cron: 5 bad minutes call the card once, a good minu
   const kv = { get: async (k) => data.get(k) ?? null, put: async (k, v) => { data.set(k, v); } };
   const calls = [];
   const run = (min, src) => recordIntradayMinute({ health_kv: kv, INTRADAY_SYMBOLS: '0050' }, {
-    now: () => new Date(`2026-10-27T10:${String(min).padStart(2, '0')}:05+08:00`), marketClosed: async () => false, scanSymbols: async () => [], fetchMarket: async () => ({}),
+    now: () => new Date(`2026-10-27T10:${String(min).padStart(2, '0')}:05+08:00`), marketClosed: async () => false, scanSymbols: async () => [], fetchMarket: async () => ({}), prepareMarket: async () => null,
     fetchQuotes: async () => ({ quotes: { '0050': { price: 107.1, isStale: false, asOfDate: `2026-10-27T02:${String(min).padStart(2, '0')}:00.000Z`, priceSource: src } } }),
     priceCard: async (open, detail) => { calls.push([open, detail]); },
   });

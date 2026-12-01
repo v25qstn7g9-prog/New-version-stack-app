@@ -187,7 +187,7 @@ test('intraday cron: market block rides on the single per-minute put; MIS called
   let misCalls = 0;
   const run = (hms, parsed) => recordIntradayMinute({ health_kv: kv, INTRADAY_SYMBOLS: '0050' }, {
     now: () => tpe(`2026-12-01T${hms}`), marketClosed: async () => false, scanSymbols: async () => [],
-    fetchQuotes: quoteAt(tpe(`2026-12-01T${hms}`).toISOString()),
+    fetchQuotes: quoteAt(tpe(`2026-12-01T${hms}`).toISOString()), prepareMarket: async () => null,
     fetchMarket: async (day) => { misCalls++; assert.equal(day, '2026-12-01'); return parsed; },
   });
   const parsed = parseMisIndices(MIS, '2026-12-01');
@@ -207,28 +207,29 @@ test('intraday cron: market block rides on the single per-minute put; MIS called
   assert.equal(doc.market.tpex.price, 319.21);
 });
 
-test('intraday cron: before 09:05 / after 13:25 a minute without stock quotes still stores MIS, and its failure once a cache exists', async () => {
+test('intraday cron: before 09:05 / after 13:25 a minute without stock quotes still stores MIS or its failure', async () => {
   const kv = fakeKV();
   const run = (hms, parsed) => recordIntradayMinute({ health_kv: kv, INTRADAY_SYMBOLS: '0050' }, {
     now: () => tpe(`2026-12-01T${hms}`), marketClosed: async () => false, scanSymbols: async () => [],
-    fetchQuotes: async () => ({ quotes: {} }), fetchMarket: async () => parsed,
+    fetchQuotes: async () => ({ quotes: {} }), fetchMarket: async () => parsed, prepareMarket: async () => null,
   });
   const writes = () => kv.puts.filter((p) => p.k === 'intraday:2026-12-01').length;
   const down = { twse: { error: 'http_502' }, tpex: { error: 'http_502' } };
   assert.deepEqual(await run('09:00:05', down), { ok: true, skipped: 'no_fresh_quotes', marketError: 'http_502' });
-  assert.equal(writes(), 0, 'nothing cached yet → nothing to mark stale, no write');
+  assert.equal(writes(), 1, 'nothing cached yet, the failure is still recorded');
+  assert.equal(kv.json('intraday:2026-12-01').market.twse.error, 'http_502');
 
   await run('09:01:05', parseMisIndices(MIS, '2026-12-01'));
-  assert.equal(writes(), 1);
+  assert.equal(writes(), 2);
   assert.equal(kv.json('intraday:2026-12-01').market.twse.price, 41965.84);
 
   assert.deepEqual(await run('09:02:05', down), { ok: true, skipped: 'no_fresh_quotes', marketError: 'http_502' });
-  assert.equal(writes(), 2, 'one write for this minute');
+  assert.equal(writes(), 3, 'one write for this minute');
   const kept = kv.json('intraday:2026-12-01').market.twse;
   assert.deepEqual([kept.status, kept.error, kept.price, kept.fetchedAt], ['stale', 'http_502', 41965.84, tpe('2026-12-01T09:02:05').toISOString()]);
 
   await run('13:27:05', { twse: { error: 'timeout' }, tpex: { error: 'timeout' } });
-  assert.equal(writes(), 3);
+  assert.equal(writes(), 4);
   assert.equal(kv.json('intraday:2026-12-01').market.tpex.error, 'timeout');
 });
 
@@ -370,37 +371,105 @@ test('daily prep: a failed calendar lookup does not overwrite a known calendar (
   assert.equal(kv.json('market-daily:2026-12-01').calendar.closed, false);
 });
 
-test('ensureMarketDaily: prepares a missing day, retries every 10 minutes until prev5 is complete; afterwards a single read', async () => {
-  const kv = fakeKV();
+const label = (m) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+// main 既有的持股代號清單一天第一分鐘刷新一次（6 小時有效），不是 PR-1 的寫入；先放好，其餘所有 key 都計入。
+const trackedToday = (iso) => ({ v: 1, day: iso.slice(0, 10), at: tpe(iso).toISOString(), symbols: [] });
+
+test('invariant A: cold start 09:00–13:30 — every minute writes exactly once across all KV keys; prep rides in intraday and lands after the close', async () => {
+  const kv = fakeKV({ 'intraday-symbols': trackedToday('2026-12-01T08:59:00') });
+  const env = { health_kv: kv, INTRADAY_SYMBOLS: '0050' };
   const { calls, fetchImpl } = mi5Server({ perDay: { 20261130: syntheticRwd(100), 20261127: syntheticRwd(100), 20261126: syntheticRwd(100), 20261125: syntheticRwd(100), 20261124: syntheticRwd(100) } });
-  const at = (hm) => ensureMarketDaily({ health_kv: kv }, { now: () => tpe(`2026-12-01T${hm}:00`), fetchImpl, sleep: async () => {}, marketClosedStatus: calendar() });
-  assert.equal((await at('09:01')).comparisonDays, 2);
-  assert.equal((await at('09:02')).skipped, 'retry_later');
-  assert.equal(calls.length, 2);
-  assert.equal((await at('09:10')).comparisonDays, 4);
-  assert.equal((await at('09:20')).comparisonDays, 5);
-  assert.equal((await at('09:30')).skipped, 'already_prepared');
-  assert.equal(kv.puts.length, 3);
-  assert.equal(calls.length, 5);
+  const prepDeps = { fetchImpl, sleep: async () => {}, marketClosedStatus: calendar() };
+  const perMinute = [];
+  for (let m = 9 * 60; m <= 13 * 60 + 30; m++) {
+    const now = tpe(`2026-12-01T${label(m)}:05`);
+    const before = kv.puts.length;
+    await recordIntradayMinute(env, {
+      now: () => now, marketClosed: async () => false, scanSymbols: async () => [], priceCard: async () => {},
+      fetchQuotes: m < 9 * 60 + 5 ? async () => ({ quotes: {} }) : quoteAt(now.toISOString()),
+      fetchMarket: async (day) => (m % 7 ? parseMisIndices(MIS, day) : { twse: { error: 'timeout' }, tpex: { error: 'timeout' } }),
+      prepareMarket: () => ensureMarketDaily(env, { ...prepDeps, now: () => now }),
+    });
+    perMinute.push(kv.puts.length - before);
+  }
+  assert.equal(perMinute.length, 271);
+  assert.ok(perMinute.every((n) => n === 1), `writes per minute: ${perMinute.join('')}`);
+  assert.deepEqual([...new Set(kv.puts.map((p) => p.k))], ['intraday:2026-12-01']);
+  assert.equal(calls.length, 5, 'MI_5MINS spread over 09:00 / 09:10 / 09:20, then done');
+  const prep = kv.json('intraday:2026-12-01').market.prep;
+  assert.deepEqual([prep.calendar.closed, prep.prev5.twse.comparisonDays], [false, 5]);
+
+  const snap = await readMarketSnapshot(env, {}, tpe('2026-12-01T10:31:00'));
+  assert.equal(snap.state.session, 'open');
+  assert.equal(snap.index.twse.turnover.comparisonDays, 5);
+
+  const close = await fillMarketClose(env, { now: () => tpe('2026-12-01T14:00:00'), fetchImpl, marketClosedStatus: calendar() });
+  assert.deepEqual([close.skipped, close.wrote], ['not_published_yet', true]);
+  assert.equal(kv.json('market-daily:2026-12-01').prev5.twse.comparisonDays, 5);
+  assert.equal((await fillMarketClose(env, { now: () => tpe('2026-12-01T15:00:00'), fetchImpl, marketClosedStatus: calendar() })).wrote, false);
 });
 
-test('ensureMarketDaily: an unknown calendar from the morning is retried during the session and only a definite answer is stored', async () => {
+test('ensureMarketDaily: never writes KV; an unknown calendar is retried every 10 minutes and only a definite answer is returned', async () => {
   const prevDays = ['2026-11-30', '2026-11-27', '2026-11-26', '2026-11-25', '2026-11-24'].map((day) => ({ day, minutes: [['13:30', 1, 1, 1]] }));
   const kv = fakeKV({ 'market-daily:2026-12-01': { v: 1, day: '2026-12-01', calendar: { closed: null, reason: null, source: null }, prev5: { twse: { comparisonDays: 5, days: prevDays } } } });
   let lookups = 0;
   let answer = { closed: null, reason: null, source: null };
   const deps = (hm) => ({ now: () => tpe(`2026-12-01T${hm}:00`), marketClosedStatus: async () => { lookups++; return answer; } });
-  assert.equal((await readMarketSnapshot({ health_kv: kv }, {}, tpe('2026-12-01T09:05:00'))).state.session, 'unknown');
   assert.equal((await ensureMarketDaily({ health_kv: kv }, deps('09:05'))).skipped, 'retry_later');
   assert.equal(lookups, 0);
-  assert.equal((await ensureMarketDaily({ health_kv: kv }, deps('09:10'))).wrote, false, 'still unknown → nothing written');
-  assert.equal(lookups, 1);
+  assert.equal((await ensureMarketDaily({ health_kv: kv }, deps('09:10'))).prep, null, 'still unknown → nothing to carry');
   answer = OPEN;
-  assert.equal((await ensureMarketDaily({ health_kv: kv }, deps('09:20'))).wrote, true);
-  assert.equal(kv.json('market-daily:2026-12-01').calendar.closed, false);
+  const res = await ensureMarketDaily({ health_kv: kv }, deps('09:20'));
+  assert.equal(res.prep.calendar.closed, false);
+  kv.data.set('intraday:2026-12-01', JSON.stringify({ v: 1, day: '2026-12-01', bars: {}, market: { v: 1, prep: res.prep } }));
   assert.equal((await readMarketSnapshot({ health_kv: kv }, {}, tpe('2026-12-01T09:21:00'))).state.session, 'open');
   assert.equal((await ensureMarketDaily({ health_kv: kv }, deps('09:30'))).skipped, 'already_prepared');
-  assert.equal(kv.puts.length, 1);
+  assert.equal(kv.puts.length, 0);
+});
+
+test('invariant B: prev5 retry that fails differently keeps the days it has and carries the new error', async () => {
+  const kv = fakeKV();
+  const { fetchImpl } = mi5Server({ perDay: { 20261130: syntheticRwd(100), 20261127: new Response('slow down', { status: 429 }) } });
+  await prepareMarketDaily({ health_kv: kv }, { now: () => tpe('2026-12-01T08:00:00'), fetchImpl, sleep: async () => {}, marketClosedStatus: calendar() });
+  const down = async () => new Response('bad gateway', { status: 502 });
+  const res = await ensureMarketDaily({ health_kv: kv }, { now: () => tpe('2026-12-01T09:10:00'), fetchImpl: down, sleep: async () => {}, marketClosedStatus: calendar() });
+  assert.deepEqual([res.prep.prev5.twse.comparisonDays, res.prep.prev5.twse.days[0].day], [1, '2026-11-30']);
+  assert.match(res.prep.prev5.twse.error, /2026-11-27 http_502/);
+  assert.equal(kv.puts.length, 1, 'only the 08:00 write');
+});
+
+test('invariant B: 09:01 with nothing cached today — stocks and MIS both fail; the http_502 goes into that minute\'s one write and the tools show yesterday with it', async () => {
+  const kv = cachedEnv({ day: '2026-11-30', daily: { v: 1, day: '2026-11-30' } });
+  kv.data.set('market-daily:2026-12-01', JSON.stringify({ v: 1, day: '2026-12-01', calendar: { closed: false, source: 'twse' } }));
+  kv.data.set('intraday-symbols', JSON.stringify(trackedToday('2026-12-01T09:00:05')));
+  const env = { health_kv: kv, INTRADAY_SYMBOLS: '0050' };
+  const res = await recordIntradayMinute(env, {
+    now: () => tpe('2026-12-01T09:01:05'), marketClosed: async () => false, scanSymbols: async () => [], prepareMarket: async () => null,
+    fetchQuotes: async () => { throw new Error('http_502'); },
+    fetchMarket: async () => ({ twse: { error: 'http_502' }, tpex: { error: 'http_502' } }),
+  });
+  assert.deepEqual(res, { ok: true, skipped: 'no_fresh_quotes', marketError: 'http_502' });
+  assert.deepEqual(kv.puts.map((p) => p.k), ['intraday:2026-12-01']);
+  const { twse, tpex } = (await readMarketSnapshot(env, {}, tpe('2026-12-01T09:01:30'))).index;
+  assert.deepEqual([twse.day, twse.price, twse.status, twse.error], ['2026-11-30', 41965.84, 'stale', 'http_502']);
+  assert.deepEqual([twse.turnover.status, twse.turnover.error], ['stale', 'http_502']);
+  assert.deepEqual([tpex.day, tpex.status, tpex.error], ['2026-11-30', 'stale', 'http_502']);
+  const taiex = await readTaiexTurnover(env, tpe('2026-12-01T09:01:30'));
+  assert.equal(taiex.turnover.error, 'http_502');
+  const series = await readIndexTurnover(env, {}, tpe('2026-12-01T09:01:30'));
+  assert.deepEqual([series.found, series.error], [false, 'http_502']);
+});
+
+test('invariant B: a MIS minute missing prevClose / open / high / low keeps the last values, partial with the missing list', () => {
+  const good = parseMisIndices(MIS, '2026-12-01').twse;
+  const first = mergeMarketMinute(null, good, tpe('2026-12-01T10:30:20'));
+  const later = { ...good, asOf: tpe('2026-12-01T10:31:00').toISOString(), time: '10:31', lots: good.lots + 1000, prevClose: null, open: null, high: null, low: null };
+  const next = mergeMarketMinute(first, later, tpe('2026-12-01T10:31:05'));
+  assert.equal(next.status, 'partial');
+  assert.deepEqual(next.missing, ['prevClose', 'open', 'high', 'low']);
+  assert.deepEqual([next.prevClose, next.open, next.high, next.low, next.change], [first.prevClose, first.open, first.high, first.low, first.change]);
+  assert.equal(next.turnover.at(-1)[0], '10:31');
+  assert.equal(freshness(next, marketState(tpe('2026-12-01T10:31:30'), OPEN), tpe('2026-12-01T10:31:30')), 'partial');
 });
 
 // ── 盤前試撮 ─────────────────────────────────────────────
@@ -460,6 +529,17 @@ test('pre-open cron: a response older than the kept trial (e.g. yesterday\'s) ne
   await run('08:55', misPre({ t: '08:55:05', z: '41250.00' }));
   const back = kv.json('market-daily:2026-12-01').preOpen.twse;
   assert.deepEqual([back.status, back.price, back.error], ['ok', 41250, undefined]);
+});
+
+test('pre-open cron: a newer response without z keeps the last trial price and its asOf, stale with the reason', async () => {
+  const kv = fakeKV({ 'market-daily:2026-12-01': { v: 1, day: '2026-12-01', calendar: { closed: false, source: 'twse' }, prev5: { twse: { comparisonDays: 5, days: [] } } } });
+  const run = (hm, mis) => runPreOpen({ health_kv: kv }, { now: () => tpe(`2026-12-01T${hm}:10`), marketClosedStatus: calendar(), fetchPreOpen: async (day) => parsePreOpenMis(mis, day) });
+  await run('08:45', misPre({ t: '08:45:05', z: '41200.00' }));
+  assert.equal((await run('08:50', misPre({ t: '08:50:05' }))).wrote, true);
+  const twse = kv.json('market-daily:2026-12-01').preOpen.twse;
+  assert.deepEqual([twse.status, twse.error, twse.price, twse.change, twse.asOf], ['stale', 'no_trial_price', 41200, 80.45, tpe('2026-12-01T08:45:05').toISOString()]);
+  const pre = (await readMarketSnapshot({ health_kv: kv }, {}, tpe('2026-12-01T08:51:00'))).index.twse.preOpen;
+  assert.deepEqual([pre.status, pre.price, pre.error], ['stale', 41200, 'no_trial_price']);
 });
 
 test('pre-open cron: without the 08:00 prep, calendar + prev5 + trial go out in the same write; holiday writes once and skips MIS', async () => {
@@ -541,8 +621,40 @@ test('close fill: retries until today\'s MI_5MINS is published, then writes once
   assert.deepEqual([final.cumLots, final.cumTrades, final.cumValueMillion, final.asOf], [12121392, 2574853, 995597, '2026-11-30T05:30:00.000Z']);
   assert.equal((await fillMarketClose(env, { now: () => tpe('2026-11-30T15:30:00'), fetchImpl })).skipped, 'already_filled');
   assert.equal(kv.puts.length, 1);
-  const broken = await fillMarketClose({ health_kv: fakeKV() }, { now: () => tpe('2026-11-30T15:00:00'), fetchImpl: async () => new Response('x', { status: 502 }) });
-  assert.deepEqual(broken, { ok: false, error: 'http_502' });
+  const brokenKv = fakeKV({ 'market-daily:2026-11-30': { v: 1, day: '2026-11-30', calendar: { closed: false } } });
+  const down = { now: () => tpe('2026-11-30T15:00:00'), fetchImpl: async () => new Response('x', { status: 502 }) };
+  assert.deepEqual(await fillMarketClose({ health_kv: brokenKv }, down), { ok: false, error: 'http_502', wrote: true });
+  assert.equal(brokenKv.json('market-daily:2026-11-30').final.twse.error, 'http_502');
+  assert.equal((await fillMarketClose({ health_kv: brokenKv }, down)).wrote, false, 'same failure → no extra write');
+});
+
+test('invariant C: a close report without the trade value is kept as partial, not finished; a later run completes it', async () => {
+  const kv = fakeKV({ 'market-daily:2026-12-01': { v: 1, day: '2026-12-01', calendar: { closed: false, source: 'twse' } } });
+  const env = { health_kv: kv };
+  const full = syntheticRwd(100);
+  const noValue = { ...full, data: full.data.map((r) => [...r.slice(0, 7), '']) };
+  let body = noValue;
+  let fetched = 0;
+  const fetchImpl = async () => { fetched++; return json(body); };
+  const at = (hm) => fillMarketClose(env, { now: () => tpe(`2026-12-01T${hm}:00`), fetchImpl });
+  assert.deepEqual(await at('15:00'), { ok: true, partial: '2026-12-01', missing: ['cumValueMillion'], wrote: true });
+  const kept = kv.json('market-daily:2026-12-01').final.twse;
+  assert.deepEqual([kept.status, kept.cumLots, kept.cumValueMillion, kept.error], ['partial', 27000, null, 'mi5_incomplete:cumValueMillion']);
+  const t = (await readMarketSnapshot(env, {}, tpe('2026-12-01T15:01:00'))).index.twse.turnover;
+  assert.deepEqual([t.status, t.error, t.cumLots, t.cumValueMillion], ['partial', 'mi5_incomplete:cumValueMillion', 27000, null]);
+  const series = await readIndexTurnover(env, {}, tpe('2026-12-01T15:01:00'));
+  assert.deepEqual([series.status, series.error], ['partial', 'mi5_incomplete:cumValueMillion']);
+
+  assert.equal((await at('15:30')).wrote, false, 'same incomplete report → no extra write');
+  body = full;
+  assert.deepEqual(await at('16:00'), { ok: true, filled: '2026-12-01', cumValueMillion: 2700, wrote: true });
+  const done = kv.json('market-daily:2026-12-01').final.twse;
+  assert.deepEqual([done.status, done.cumValueMillion, done.error], ['ok', 2700, undefined]);
+  assert.equal((await at('16:30')).skipped, 'already_filled');
+  assert.equal(fetched, 3);
+  assert.equal(kv.puts.length, 2);
+  const closed = (await readMarketSnapshot(env, {}, tpe('2026-12-01T16:31:00'))).index.twse.turnover;
+  assert.deepEqual([closed.status, closed.cumValueMillion, 'error' in closed], ['closed', 2700, false]);
 });
 
 // ── 讀取（工具只讀 KV）────────────────────────────────────
@@ -841,7 +953,7 @@ test('cron strings: defined once, present in both wrangler trigger lists, dispat
     assert.ok(at > 0 && at < daily, name);
   }
   const intradayBranch = scheduled.slice(scheduled.indexOf('event.cron === INTRADAY_CRON'), scheduled.indexOf('event.cron === AUTO_DAILY_CRON'));
-  assert.match(intradayBranch, /ensureMarketDaily\(env\)/);
+  assert.doesNotMatch(intradayBranch, /MarketDaily|fillMarketClose|runPreOpen/, 'the minute cron writes market data only through recordIntradayMinute');
 });
 
 for (const cron of [PRE_OPEN_CRON, EVENING_CRON]) {
