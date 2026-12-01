@@ -419,11 +419,13 @@ test('invariant A: cold start 09:00–13:30 — every minute writes exactly once
   assert.equal(snap.state.session, 'open');
   assert.equal(snap.index.twse.turnover.comparisonDays, 5);
 
-  const close = await fillMarketClose(env, { now: () => tpe('2026-12-01T14:00:00'), fetchImpl, marketClosedStatus: calendar() });
-  assert.deepEqual([close.pending, close.wrote], [['twse', 'sectors', 'futures'], true]);
+  // 收盤來源都還沒發布：補建資料不單獨用掉一次寫入，19:30 收尾時落地。
+  const close = await fillMarketClose(env, { now: () => tpe('2026-12-01T14:00:00'), fetchImpl, sleep: async () => {}, marketClosedStatus: calendar() });
+  assert.deepEqual([close.pending, close.wrote, close.deferred], [['twse', 'sectors', 'futures'], false, true]);
+  assert.ok(!kv.puts.some((p) => p.k === 'market-daily:2026-12-01'));
+  assert.equal((await fillMarketClose(env, { now: () => tpe('2026-12-01T19:30:00'), fetchImpl, sleep: async () => {}, marketClosedStatus: calendar() })).wrote, true);
   const landed = kv.json('market-daily:2026-12-01');
-  assert.deepEqual([landed.prev5.twse.comparisonDays, landed.weights.basisDay], [5, prep.weights.basisDay], 'intraday prep (weights included) lands after the close');
-  assert.equal((await fillMarketClose(env, { now: () => tpe('2026-12-01T15:00:00'), fetchImpl, marketClosedStatus: calendar() })).wrote, false);
+  assert.deepEqual([landed.prev5.twse.comparisonDays, landed.weights.basisDay, landed.closeWrites], [5, prep.weights.basisDay, 1], 'intraday prep (weights included) lands after the close');
 });
 
 test('ensureMarketDaily: never writes KV; an unknown calendar is retried every 10 minutes and only a definite answer is returned', async () => {
@@ -650,11 +652,14 @@ test('close fill: retries until today\'s MI_5MINS is published; sources already 
   assert.equal(kv.puts.length, 2);
   const brokenKv = fakeKV({ 'market-daily:2026-11-30': { v: 1, day: '2026-11-30', calendar: { closed: false } } });
   const down = { now: () => tpe('2026-11-30T15:00:00'), sleep, fetchImpl: async () => new Response('x', { status: 502 }) };
+  // 只有失敗原因：不單獨寫，19:30 收尾時記下。
   const broken = await fillMarketClose({ health_kv: brokenKv }, down);
-  assert.deepEqual([broken.ok, broken.wrote, broken.errors], [false, true, { twse: 'http_502', sectors: 'http_502', futures: 'TAIFEX HTTP 502' }]);
+  assert.deepEqual([broken.ok, broken.wrote, broken.deferred, broken.errors], [false, false, true, { twse: 'http_502', sectors: 'http_502', futures: 'TAIFEX HTTP 502' }]);
+  assert.equal(brokenKv.puts.length, 0);
+  assert.equal((await fillMarketClose({ health_kv: brokenKv }, { ...down, now: () => tpe('2026-11-30T19:30:00') })).wrote, true);
   const failed = brokenKv.json('market-daily:2026-11-30').final;
   assert.deepEqual([failed.twse.error, failed.sectors.error, failed.futures.error], ['http_502', 'http_502', 'TAIFEX HTTP 502']);
-  assert.equal((await fillMarketClose({ health_kv: brokenKv }, down)).wrote, false, 'same failure → no extra write');
+  assert.equal((await fillMarketClose({ health_kv: brokenKv }, { ...down, now: () => tpe('2026-11-30T19:30:00') })).wrote, false, 'same failure → no extra write');
 });
 
 test('invariant C: a close report without the trade value is kept as partial, not finished; a later run completes it', async () => {

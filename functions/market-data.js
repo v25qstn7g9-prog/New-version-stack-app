@@ -20,9 +20,10 @@ const OPEN = 9 * 60;
 const CLOSE = 13 * 60 + 30;
 const FIXED_FROM = 14 * 60;
 const FIXED_TO = 14 * 60 + 30;
-// 台指期一般交易時段 08:45–13:45，跟股票的 09:00–13:30 不同。
+// 台指期一般交易時段 08:45–13:45，跟股票的 09:00–13:30 不同；到期合約最後交易日 13:30 收盤。
 const FUTURES_OPEN = 8 * 60 + 45;
 const FUTURES_CLOSE = 13 * 60 + 45;
+const FUTURES_LAST_DAY_CLOSE = 13 * 60 + 30;
 
 const pad = (n) => String(n).padStart(2, "0");
 
@@ -54,6 +55,20 @@ export function settlementDateOf(year, month) {
   const firstWed = 1 + ((3 - firstWeekday + 7) % 7);
   return `${year}-${pad(month)}-${pad(firstWed + 14)}`;
 }
+
+/**
+ * 台指期日盤的時段名稱：合約最後交易日是 "futures_last_day"（13:30 收），其他日子 "futures"（13:45 收）。
+ * 名目結算日遇休市會順延，合約在名目結算日之後還有行情就是順延後的最後交易日。
+ * 不知道合約時用當天的近月：當天就是本月名目結算日才算最後交易日。
+ */
+export function futuresSession(day, contractMonth = null) {
+  const [y, m] = (contractMonth || day.slice(0, 7)).split("-").map(Number);
+  const settlement = settlementDateOf(y, m);
+  return (contractMonth ? day >= settlement : day === settlement) ? "futures_last_day" : "futures";
+}
+
+/** 台指期這一天的日盤收盤時間 HH:MM。 */
+export const futuresCloseLabel = (session) => minuteToLabel(session === "futures_last_day" ? FUTURES_LAST_DAY_CLOSE : FUTURES_CLOSE);
 
 /**
  * 市場狀態（純函式）。holiday = { closed: true|false|null, reason }，來自休市行事曆；
@@ -88,13 +103,14 @@ export function marketState(now, holiday = { closed: null, reason: null }) {
 /**
  * 這個時段是不是「該有資料在跑」。行事曆不明（unknown）時看時鐘：落在時段內就當可能在跑，
  * 讓 freshness 用時間判 ok／stale，不擅自宣告收盤。
- * session = "futures" 是台指期日盤 08:45–13:45：開市日（或行事曆不明）只看時鐘，不看股票的 session。
+ * session = "futures"／"futures_last_day" 是台指期日盤 08:45–13:45（最後交易日到 13:30）：
+ * 開市日（或行事曆不明）只看時鐘，不看股票的 session。
  */
 export function isLiveSession(state, now, session = "open") {
-  if (session === "futures") {
+  if (session === "futures" || session === "futures_last_day") {
     if (state?.marketDay === false || (state?.session !== "unknown" && state?.marketDay !== true)) return false;
     const m = taipeiParts(now).minuteOfDay;
-    return m >= FUTURES_OPEN && m < FUTURES_CLOSE;
+    return m >= FUTURES_OPEN && m < (session === "futures_last_day" ? FUTURES_LAST_DAY_CLOSE : FUTURES_CLOSE);
   }
   if (state?.session === session) return true;
   if (state?.session !== "unknown") return false;
