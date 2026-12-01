@@ -441,6 +441,7 @@ export function parseMisSectors(json, today) {
  * 類股按代碼合併。這一分鐘沒回、解析失敗或來源時間倒退的類股保留上一筆並附 error；
  * 昨收／開高低缺值的沿用上一筆、該檔標 partial 並列出 missing。
  * 解析失敗又沒有上一筆可保留的類股（例如當天第一次抓），錯誤放 itemErrors、整塊標 partial，不讓它無聲消失。
+ * itemErrors 只在該代碼這一輪解析成功時清除；之後漏列或又解析失敗都留著，原因改成這一輪的。
  * 逐檔 asOf 留著，讀取時逐檔判斷 freshness 再彙總。
  */
 export function mergeSectors(prev, parsed, fetchedAt, source = "twse-mis") {
@@ -448,10 +449,13 @@ export function mergeSectors(prev, parsed, fetchedAt, source = "twse-mis") {
   const keep = prev && typeof prev === "object" ? prev : { items: [] };
   if (!parsed || parsed.error) return { ...keep, source, fetchedAt: fetchedIso, status: "stale", error: parsed?.error || "fetch_failed" };
   const byCode = new Map((keep.items || []).map((it) => [it.code, { ...it, error: parsed.errors?.[it.code] || "mis_missing_row" }]));
-  const itemErrors = Object.fromEntries(Object.entries(parsed.errors || {}).filter(([code]) => !byCode.has(code)));
+  const itemErrors = {};
+  for (const code of Object.keys(keep.itemErrors || {})) itemErrors[code] = parsed.errors?.[code] || "mis_missing_row";
+  for (const [code, error] of Object.entries(parsed.errors || {})) if (!byCode.has(code)) itemErrors[code] = error;
   for (const it of parsed.items) {
     const old = byCode.get(it.code);
     if (old?.asOf && it.asOf < old.asOf) { byCode.set(it.code, { ...old, error: "source_time_regressed" }); continue; }
+    delete itemErrors[it.code];
     const next = { ...it };
     const missing = keepMissing(next, old, OPTIONAL_INDEX_FIELDS, "prevClose");
     byCode.set(it.code, missing.length ? { ...next, status: "partial", missing } : next);

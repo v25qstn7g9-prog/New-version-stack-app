@@ -1110,7 +1110,9 @@ function sectorsBlock(block, day, daily, state, now) {
   if (!final) {
     return {
       ...blockMeta(block, "partial"), ...(pendingError ? { error: pendingError } : {}),
-      day, finalized: false, finalReason: pendingReason, items: items.map(unofficial),
+      day, finalized: false, finalReason: pendingReason,
+      ...(block.itemErrors && Object.keys(block.itemErrors).length ? { itemErrors: block.itemErrors } : {}),
+      items: items.map(unofficial),
     };
   }
   const seen = new Set(items.map((it) => it.name));

@@ -595,9 +595,10 @@ test('sectors merge: by code — a failed minute keeps everything stale; a missi
   assert.deepEqual(next.items.map((it) => [it.code, it.price, it.error]), [
     ['t01', 120.58, undefined], ['t13', 2631.1, 'mis_missing_row'], ['t24', 1451.34, 'source_time_regressed'],
   ]);
+  // t13、t24 回來了；t02 這一輪沒有列，還沒恢復，錯誤留著
   const back = mergeSectors(next, parseMisSectors(MIS, TODAY), tpe('2026-12-01T10:53:20'));
   assert.ok(back.items.every((it) => !it.error));
-  assert.deepEqual([back.status, 'itemErrors' in back], ['ok', false]);
+  assert.deepEqual([back.status, back.itemErrors], ['partial', { t02: 'mis_missing_row' }]);
 });
 
 // ── 第 2 輪審查 ─────────────────────────────────────────────
@@ -1250,6 +1251,33 @@ test('sectors: on the very first fetch a valid sector without a price is kept as
   // 下一分鐘 t13 有價了：錯誤清掉、整塊回 ok
   const next = mergeSectors(first, parseMisSectors(MIS, TODAY), tpe('2026-12-01T10:52:20'));
   assert.deepEqual([next.status, 'itemErrors' in next, next.items.length], ['ok', false, 3]);
+});
+
+test('sectors: an item error survives a missing row and a whole-batch failure, and clears only when that code parses again', async () => {
+  const noPrice = MIS.msgArray.map((r) => (r?.c === 't13' ? { ...r, z: '-' } : r));
+  const first = mergeSectors(null, parseMisSectors({ ...MIS, msgArray: noPrice }, TODAY), tpe('2026-12-01T10:51:20'));
+  assert.deepEqual(first.itemErrors, { t13: 'mis_missing_fields:price' });
+
+  // 下一分鐘 t13 整列沒回：還是沒有值，錯誤不能清、整塊不能回 ok
+  const dropped = mergeSectors(first, parseMisSectors({ ...MIS, msgArray: MIS.msgArray.filter((r) => r?.c !== 't13') }, TODAY), tpe('2026-12-01T10:52:20'));
+  assert.deepEqual([dropped.status, dropped.itemErrors, dropped.items.map((it) => it.code)], ['partial', { t13: 'mis_missing_row' }, ['t01', 't24']]);
+  const kv = fakeKV({ [`intraday:${TODAY}`]: { v: 1, day: TODAY, bars: {}, market: { sectors: dropped } }, [`market-daily:${TODAY}`]: dailyWithWeights() });
+  const out = (await readMarketSnapshot({ health_kv: kv }, { sections: ['sectors'] }, tpe('2026-12-01T10:53:00'))).sectors;
+  assert.deepEqual([out.status, out.itemErrors], ['partial', { t13: 'mis_missing_row' }]);
+  // 收盤後還沒有官方報表：一樣揭露
+  const after = (await readMarketSnapshot({ health_kv: kv }, { sections: ['sectors'] }, tpe('2026-12-01T14:10:00'))).sectors;
+  assert.deepEqual([after.status, after.finalized, after.itemErrors], ['partial', false, { t13: 'mis_missing_row' }]);
+
+  // 整批失敗：照舊保留
+  const failed = mergeSectors(dropped, { error: 'http_503' }, tpe('2026-12-01T10:53:20'));
+  assert.deepEqual([failed.status, failed.itemErrors], ['stale', { t13: 'mis_missing_row' }]);
+  // 又缺價：原因跟著這一輪
+  const again = mergeSectors(failed, parseMisSectors({ ...MIS, msgArray: noPrice }, TODAY), tpe('2026-12-01T10:54:20'));
+  assert.deepEqual([again.status, again.itemErrors], ['partial', { t13: 'mis_missing_fields:price' }]);
+
+  // t13 這一輪解析成功才清掉
+  const back = mergeSectors(again, parseMisSectors(MIS, TODAY), tpe('2026-12-01T10:55:20'));
+  assert.deepEqual([back.status, 'itemErrors' in back, back.items.map((it) => it.code)], ['ok', false, ['t01', 't13', 't24']]);
 });
 
 test('after the close: an item that kept an old value with an error is stale, not closed — sectors without an official close and weights alike', async () => {
