@@ -5,16 +5,17 @@
  *   intraday:<day>.market   盤中每分鐘那一次寫入裡順便帶（不增加寫入次數）：
  *                           { v, twse, tpex, prep? }，各含指數欄位與 turnover [[HH:MM, 張, 筆], ...]；
  *                           prep = 盤中補建的 { calendar, prev5 }，讀取時與 market-daily 合併
- *   market-daily:<day>      { v, day, calendar, prev5:{ twse, tpex }, preOpen:{ twse, tpex, slot }, final:{ twse } }
- *                           寫入次數（一天）：
- *                           - 08:00 準備（行事曆＋前 5 日）1 次
- *                           - 08:30–08:59 盤前：MIS 每分鐘打，但每 5 分鐘一格最多寫 1 次（≤6 次），
- *                             前 5 日不齊時的補抓也併在這幾次裡
- *                           - 盤中 0 次：補建只寫進 intraday 那一次 put；唯一例外是盤前行事曆失敗、
- *                             盤中才查到休市，補記休市 1 次（recordMarketClosed）
- *                           - 收盤後（14:00、15:00–19:30 每 30 分）：盤中補建落地、當日 MI_5MINS 或它的
- *                             失敗原因有變化才寫，最多 11 次
- *                           正常一天 8 次（1＋6＋1）；休市平日 1 次（盤前沒查到時改由盤中或收盤後補記，仍是 1 次）。
+ *   market-daily:<day>      { v, day, calendar, prev5:{ twse, tpex }, preOpen:{ twse, tpex }, final:{ twse } }
+ *
+ * 寫入上限只由排程時間（event.scheduledTime 的分鐘）決定，不靠讀回 KV 剛寫的值：KV 要 60 秒以上
+ * 才全域可見，讀回的舊值只拿來合併，以及「內容沒變就不寫」（只會更少，不會更多）。
+ * market-daily 一天的上限：
+ *   - 08:00 準備（行事曆＋前 5 日）：排程一天一次 → ≤1
+ *   - 盤前 08:30–08:59：只有 :30／:35／…／:55 這 6 個分鐘會做事並寫入 → ≤6；前 5 日補抓併在裡面
+ *   - 盤中：補建只寫進 intraday 每分鐘那一次 put，不寫 market-daily；唯一例外是盤前行事曆失敗、
+ *     盤中才查到休市，只在 :00／:30 補記（09:00–13:30）→ ≤10，已記過就不寫，實際 1 次
+ *   - 收盤後：14:00 與 15:00–19:30 每 30 分，排程一天 11 次、每次最多寫 1 次 → ≤11
+ * 開市日上限 1＋6＋11 = 18，正常 8 次（1＋6＋1）；休市平日上限 1＋6＋10＋11，實際 1 次。
  *
  * 所有寫入都是「讀 KV → 合併 → 寫回」：讀取丟例外或內容壞掉時這次整個不寫（見 KvReadError），
  * 讀取端則回 unavailable＋error，不當成沒有資料。
@@ -61,7 +62,8 @@ const OPEN_MINUTE = 9 * 60;
 const CLOSE_MINUTE = 13 * 60 + 30;
 const PREP_RETRY_EVERY = 10;
 const PRE_OPEN_WRITE_EVERY = 5;
-// 盤前每 5 分鐘才寫一次，讀取端要放寬到兩格多才算 stale。
+const CLOSED_RECORD_EVERY = 30;
+// 盤前每 5 分鐘才寫一次，讀取端要放寬到兩次多才算 stale。
 const PRE_OPEN_STALE_MS = 7 * 60 * 1000;
 
 const BROWSER_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36";
@@ -83,6 +85,12 @@ const VALUE_REASON = {
 };
 
 const errText = (e) => String(e?.message || e).slice(0, 120);
+
+/**
+ * 排程這一次「該在哪一分鐘」：寫入節流一律看 event.scheduledTime，不看實際開始時間（排程可能晚幾十秒才跑），
+ * 也不看 KV 讀回的內容。測試沒給 scheduledTime 時用 now。
+ */
+const scheduledMinute = (deps, now) => taipeiParts(deps.scheduledTime != null ? new Date(deps.scheduledTime) : now).minuteOfDay;
 
 const CALENDAR_UNKNOWN = { closed: null, reason: null, source: null };
 
@@ -236,7 +244,7 @@ function isWeekend(day) {
   return w === 0 || w === 6;
 }
 
-// ── MIS：盤中每分鐘一次批次（t00 + o00）────────────────────────
+// ── MIS：t00 + o00 ───────────────────────────────────────────
 
 async function fetchMis(today, parse, fetchImpl) {
   try {
@@ -249,6 +257,20 @@ async function fetchMis(today, parse, fetchImpl) {
 }
 
 export const fetchMisIndices = (today, { fetchImpl = fetch } = {}) => fetchMis(today, parseMisIndices, fetchImpl);
+
+/**
+ * 盤中每分鐘只打一次 MIS：大盤 t00／o00 併進取價的同一批 ex_ch（quote.js 的 misTap），這裡解析共用的原始回應。
+ * 取價那次 MIS 失敗就沿用它的原因，不另打；取價沒打 MIS（/quote 15 秒快取命中）才自己打一次大盤批次。
+ */
+export const MIS_INDEX_CHANNELS = [MIS_CHANNELS.twse, MIS_CHANNELS.tpex];
+export async function misIndicesFromTap(tap, today, fetchFallback = fetchMisIndices) {
+  if (tap?.json) return parseMisIndices(tap.json, today);
+  if (tap?.error) {
+    const error = errText(tap.error);
+    return { twse: { error }, tpex: { error } };
+  }
+  return fetchFallback(today);
+}
 export const fetchPreOpenMis = (today, { fetchImpl = fetch } = {}) => fetchMis(today, parsePreOpenMis, fetchImpl);
 
 export function mergeMarket(prev, parsed, now, prep = null) {
@@ -485,7 +507,7 @@ export async function ensureMarketDaily(env, deps = {}) {
   }
   const doc = withPrep(daily, prep, p.day);
   if (done(doc)) return { ok: true, skipped: "already_prepared" };
-  if (doc.calendar && p.minuteOfDay % PREP_RETRY_EVERY !== 0) return { ok: true, skipped: "retry_later" };
+  if (doc.calendar && scheduledMinute(deps, now) % PREP_RETRY_EVERY !== 0) return { ok: true, skipped: "retry_later" };
   const { changed, ...info } = await prepareDoc(env, doc, p, now, deps);
   return { ok: true, ...info, prep: changed ? { calendar: doc.calendar || null, prev5: doc.prev5 || null } : null };
 }
@@ -493,13 +515,14 @@ export async function ensureMarketDaily(env, deps = {}) {
 /**
  * 盤中排程查到今天休市時呼叫（它在那之後就直接返回，不會走到 ensureMarketDaily）：
  * 盤前行事曆失敗時 market-daily 還是 unknown，這裡把確認的休市補進去，讀取端才不會整個盤中都回 unknown。
- * 已記成休市就只多一次 KV 讀取；讀取失敗時不寫，免得每分鐘重寫。一天最多寫一次。
+ * 只在排程分鐘 :00／:30 動作（09:00–13:30 最多 10 次）；已記成休市或讀取失敗就不寫，實際一天 1 次。
  * status 是呼叫端已查到的 marketClosedStatus 結果，不再重查。
  */
 export async function recordMarketClosed(env, status, deps = {}) {
   const now = deps.now ? deps.now() : new Date();
   if (!env?.health_kv) return { ok: false, reason: "no_kv" };
   if (status?.closed !== true) return { ok: true, skipped: "not_closed" };
+  if (scheduledMinute(deps, now) % CLOSED_RECORD_EVERY !== 0) return { ok: true, skipped: "not_write_minute", wrote: false };
   const day = taipeiParts(now).day;
   let doc;
   try { doc = await readDaily(env, day); } catch (e) { return abortOnKvRead(e); }
@@ -531,8 +554,9 @@ function mergePreOpenMarket(prev, parsed, fetchedAt) {
 const preOpenKey = (b) => JSON.stringify([b?.status, b?.asOf, b?.price, b?.prevClose, b?.reason, b?.error, b?.missing]);
 
 /**
- * 盤前 08:30–08:59 每分鐘：MIS 試撮每分鐘打，寫入以 5 分鐘一格、一格最多一次（≤6 次），
- * 值沒變就不寫。08:00 沒準備好、或前 5 日不齊（每 10 分鐘）時順便補，併在同一次寫入。
+ * 盤前排程每分鐘都會叫，但只有排程分鐘 :30／:35／…／:55 做事：打一次 MIS 試撮、值有變才寫（≤6 次）。
+ * 其他分鐘的結果反正不能寫，就連 MIS 也不打。08:00 沒準備好時每次都補行事曆／前 5 日，
+ * 前 5 日不齊時在 :30／:40／:50 補，併在同一次寫入。
  */
 export async function runPreOpen(env, deps = {}) {
   deps = withRunCalendar(deps);
@@ -540,13 +564,13 @@ export async function runPreOpen(env, deps = {}) {
   if (!env?.health_kv) return { ok: false, reason: "no_kv" };
   const p = taipeiParts(now);
   if (p.weekday === 0 || p.weekday === 6) return { ok: true, skipped: "weekend" };
+  const minute = scheduledMinute(deps, now);
+  if (minute % PRE_OPEN_WRITE_EVERY !== 0) return { ok: true, skipped: "not_write_minute", wrote: false };
   let doc;
   try { doc = await readDaily(env, p.day); } catch (e) { return abortOnKvRead(e); }
-  const slot = minuteToLabel(p.minuteOfDay - (p.minuteOfDay % PRE_OPEN_WRITE_EVERY));
-  const canWrite = doc.preOpen?.slot !== slot;
 
   let prep = { changed: false };
-  if (!doc.calendar || p.minuteOfDay % PREP_RETRY_EVERY === 0) prep = await prepareDoc(env, doc, p, now, deps);
+  if (!doc.calendar || minute % PREP_RETRY_EVERY === 0) prep = await prepareDoc(env, doc, p, now, deps);
   if (doc.calendar?.closed === true) {
     if (prep.changed) await writeDaily(env, doc);
     return { ok: true, skipped: "holiday", wrote: prep.changed };
@@ -559,9 +583,9 @@ export async function runPreOpen(env, deps = {}) {
     tpex: mergePreOpenMarket(doc.preOpen?.tpex, parsed?.tpex, fetchedAt),
   };
   const preOpenChanged = ["twse", "tpex"].some((m) => preOpenKey(preOpen[m]) !== preOpenKey(doc.preOpen?.[m]));
-  const result = { ok: true, slot, trial: { twse: preOpen.twse.status, tpex: preOpen.tpex.status }, ...(prep.comparisonDays != null ? { comparisonDays: prep.comparisonDays } : {}) };
-  if (!(prep.changed || preOpenChanged) || !canWrite) return { ...result, wrote: false };
-  doc.preOpen = { ...preOpen, slot };
+  const result = { ok: true, trial: { twse: preOpen.twse.status, tpex: preOpen.tpex.status }, ...(prep.comparisonDays != null ? { comparisonDays: prep.comparisonDays } : {}) };
+  if (!(prep.changed || preOpenChanged)) return { ...result, wrote: false };
+  doc.preOpen = preOpen;
   await writeDaily(env, doc);
   return { ...result, wrote: true };
 }
@@ -910,8 +934,7 @@ function stateBlock(state, daily) {
 
 function preOpenBlock(block, state, now) {
   if (!block) return null;
-  const { slot, ...rest } = block;
-  return { ...rest, status: blockStatus(block, state, now, { session: "pre_open", staleAfterMs: PRE_OPEN_STALE_MS }) };
+  return { ...block, status: blockStatus(block, state, now, { session: "pre_open", staleAfterMs: PRE_OPEN_STALE_MS }) };
 }
 
 // 讀取端遇到 KV 讀取失敗：快取可能還在，只是這次讀不到，不能回成「沒有資料」。
