@@ -181,10 +181,11 @@ test('recordIntradayMinute: a weekday market holiday (e.g. 2026-10-09 國慶補�
     marketClosed: async (day) => { asked.push(day); return true; },
     fetchQuotes: async () => { fetched++; return {}; },
   });
-  assert.deepEqual(res, { ok: true, skipped: 'holiday' });
+  assert.deepEqual(res, { ok: true, skipped: 'holiday', calendarRecorded: true });
   assert.deepEqual(asked, ['2026-10-09']);
   assert.equal(fetched, 0);
-  assert.equal(kv.puts.length, 0);
+  // 只補記當天 market-daily 的休市；分 K 不寫
+  assert.deepEqual(kv.puts.map((p) => p.k), ['market-daily:2026-10-09']);
 });
 
 test('recordIntradayMinute: when the holiday calendar cannot be read it still records (quote dates guard stale prices)', async () => {

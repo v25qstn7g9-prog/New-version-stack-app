@@ -1332,3 +1332,75 @@ test('status by data day: a past day\'s incomplete close report stays partial wi
   assert.equal((await readIndexTurnover({ health_kv: today }, {}, tpe('2026-12-01T11:00:00'))).error, undefined);
   assert.equal((await readIndexTurnover({ health_kv: today }, {}, tpe('2026-12-01T14:00:00'))).error, 'mi5_incomplete:close_row');
 });
+
+// ── 第 9 輪：跳過的日子跨排程保存、盤中確認休市要讓工具讀得到 ──────────
+
+const UNKNOWN_CAL = async () => ({ closed: null, reason: null, source: null });
+
+test('prev5: with the calendar unknown, no-data days are saved and skipped next run, so four runs reach five days', async () => {
+  const kv = fakeKV();
+  const { calls, fetchImpl } = mi5Server({ perDay: {
+    20261126: syntheticRwd(100), 20261125: syntheticRwd(100), 20261124: syntheticRwd(100), 20261123: syntheticRwd(100), 20261120: syntheticRwd(100),
+  } });
+  const deps = (hm) => ({ now: () => tpe(`2026-12-01T${hm}:00`), fetchImpl, sleep: async () => {}, marketClosedStatus: UNKNOWN_CAL });
+
+  const first = await prepareMarketDaily({ health_kv: kv }, deps('08:00'));
+  assert.deepEqual([first.comparisonDays, first.wrote], [0, true], 'nothing comparable yet, but the two no-data days are a result worth saving');
+  assert.deepEqual(kv.json('market-daily:2026-12-01').prev5.twse.noDataDays, ['2026-11-30', '2026-11-27']);
+
+  const counts = [];
+  for (const hm of ['09:00', '09:10', '09:20']) {
+    const r = await ensureMarketDaily({ health_kv: kv }, deps(hm));
+    // 盤中補建由 recordIntradayMinute 併進 intraday 那一次寫入；這裡照它的方式存回去。
+    if (r.prep) kv.data.set('intraday:2026-12-01', JSON.stringify({ v: 1, day: '2026-12-01', bars: {}, market: { v: 1, prep: r.prep } }));
+    counts.push(r.comparisonDays);
+  }
+  assert.deepEqual(counts, [2, 4, 5]);
+  const dates = calls.map((u) => /date=(\d{8})/.exec(u)?.[1]);
+  for (const ymd of new Set(dates)) assert.equal(dates.filter((d) => d === ymd).length, 1, `${ymd} fetched once`);
+  assert.equal(kv.puts.length, 1, 'intraday prep adds no market-daily writes');
+});
+
+test('prev5: a saved no-data day becomes a gap, not a refetch, once the calendar confirms it was open', async () => {
+  const full = parseMi5Rwd(syntheticRwd(100)).minutes;
+  const kv = fakeKV({ 'market-daily:2026-12-01': { v: 1, day: '2026-12-01', calendar: { closed: false, source: 'twse' }, prev5: { twse: {
+    fetchedAt: tpe('2026-12-01T08:00:00').toISOString(), comparisonDays: 1, noDataDays: ['2026-11-30'], days: [{ day: '2026-11-27', minutes: full }],
+  } } } });
+  const { calls, fetchImpl } = mi5Server({ perDay: { 20261126: syntheticRwd(100), 20261125: syntheticRwd(100) } });
+  await prepareMarketDaily({ health_kv: kv }, { now: () => tpe('2026-12-01T08:30:00'), fetchImpl, sleep: async () => {}, marketClosedStatus: calendar() });
+  const prev = kv.json('market-daily:2026-12-01').prev5.twse;
+  assert.deepEqual(prev.missingDays, ['2026-11-30']);
+  assert.equal(prev.noDataDays, undefined);
+  assert.ok(!calls.some((u) => u.includes('20261130')));
+});
+
+test('holiday found intraday: market-daily calendar is recorded once and the tools stop answering unknown', async () => {
+  const kv = fakeKV({ 'market-daily:2026-12-01': { v: 1, day: '2026-12-01', calendar: { closed: null, reason: null, source: null } } });
+  const before = await readMarketSnapshot({ health_kv: kv }, { sections: ['state'] }, tpe('2026-12-01T10:00:00'));
+  assert.equal(before.state.session, 'unknown');
+
+  let quotes = 0;
+  const run = (hm) => recordIntradayMinute({ health_kv: kv, INTRADAY_SYMBOLS: '0056' }, {
+    now: () => tpe(`2026-12-01T${hm}:00`), sleep: async () => {},
+    marketClosedStatus: async () => ({ closed: true, reason: '測試休市', source: 'twse' }),
+    fetchQuotes: async () => { quotes++; return {}; },
+  });
+  assert.deepEqual(await run('10:00'), { ok: true, skipped: 'holiday', calendarRecorded: true });
+  assert.deepEqual(await run('10:01'), { ok: true, skipped: 'holiday' });
+  assert.equal(quotes, 0);
+  assert.deepEqual(kv.puts.map((p) => p.k), ['market-daily:2026-12-01'], 'one write for the day');
+
+  const after = await readMarketSnapshot({ health_kv: kv }, { sections: ['state'] }, tpe('2026-12-01T10:02:00'));
+  assert.deepEqual([after.state.session, after.state.holiday, after.state.status], ['holiday', '測試休市', 'ok']);
+});
+
+test('holiday found intraday: other fields are kept, and a failed KV read writes nothing', async () => {
+  const preOpen = { twse: { status: 'stale', error: 'timeout' }, slot: '08:55' };
+  const kv = fakeKV({ 'market-daily:2026-12-01': { v: 1, day: '2026-12-01', calendar: { closed: null }, preOpen } });
+  const closed = async () => ({ closed: true, reason: '測試休市', source: 'twse' });
+  await recordIntradayMinute({ health_kv: kv }, { now: () => tpe('2026-12-01T09:30:00'), marketClosedStatus: closed });
+  assert.deepEqual(kv.json('market-daily:2026-12-01').preOpen, preOpen);
+
+  const broken = { ...fakeKV(), get: async () => { throw new Error('kv down'); }, put: async () => { throw new Error('must not write'); } };
+  assert.deepEqual(await recordIntradayMinute({ health_kv: broken }, { now: () => tpe('2026-12-01T09:30:00'), marketClosedStatus: closed }), { ok: true, skipped: 'holiday' });
+});
