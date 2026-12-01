@@ -13,14 +13,14 @@
  *   intraday:<YYYY-MM-DD>   { v:1, day, bars:{ <代號>: [[HH:MM, o, h, l, c, n], ...] } }
  *   - 每天只有一個 key、每分鐘覆寫一次 → 一個交易日約 271 次寫入（帳號共用的 KV 每日寫入額度有限）
  *   - 36 小時 TTL：只暫存「今天（以及盤後／隔天早上還看得到昨天）」，之後自動消失
- *   - market：大盤指數與累計成交量（functions/market-snapshot.js），跟分 K 同一次寫入
+ *   - market：大盤、類股、權值股貢獻、台指期（functions/market-snapshot.js），跟分 K 同一次寫入
  *
  * 只寫在盤中（台北 09:00–13:45、週一到週五）；休市日抓到的報價不是今天的，會被丟掉、不寫入。
  */
 import { onRequestGet as quoteGet } from "./quote.js";
 import { calendarSession } from "./market-calendar.js";
 import { setPriceQualityCard } from "./health-check.js";
-import { MIS_INDEX_CHANNELS, misIndicesFromTap, mergeMarket, ensureMarketDaily, recordMarketClosed, KvReadError } from "./market-snapshot.js";
+import { marketMinuteTap, fetchMarketMinute, fetchMisFutures, failedMinute, mergeMarket, ensureMarketDaily, recordMarketClosed, KvReadError } from "./market-snapshot.js";
 
 // 每分鐘一次的盤中 cron（UTC 01:00–05:59 = 台北 09:00–13:59；程式內再收斂到 13:45）。
 // 星期欄一定要用 MON-FRI：Cloudflare 的數字星期 1 = 週日，寫 1-5 會變成週日到週四、週五不跑。
@@ -292,13 +292,15 @@ export async function recordIntradayMinute(env, deps = {}) {
   const fetchQuotes = deps.fetchQuotes || ((syms, tap) => defaultFetchQuotes(env, syms, tap));
   const sleep = deps.sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
   const start = taipei(now);
-  // 行事曆／前 5 日的盤中補建不另寫 market-daily，跟大盤一起併進下面同一次 put（盤中所有 key 加總每分鐘一次寫入）。
+  // 行事曆／前 5 日／權重的盤中補建不另寫 market-daily，跟大盤一起併進下面同一次 put（盤中所有 key 加總每分鐘一次寫入）。
   const prepTask = (deps.prepareMarket || (() => ensureMarketDaily(env, { now: () => now, scheduledTime: deps.scheduledTime, marketClosedStatus: closedStatus })))()
     .then((r) => r?.prep || null, () => null);
 
   // 一次取價就寫。Cron 若在函式裡睡 45 秒，免費方案常在 put 之前被掐掉。
-  // 大盤 t00／o00 搭取價的同一次 MIS 批次（misTap），這一分鐘只打一次 MIS。
-  const misTap = { channels: MIS_INDEX_CHANNELS };
+  // 大盤、類股、權值股搭取價的同一次 getStockInfo 批次（misTap），這一分鐘只打一次；權值股代碼要先從 KV 讀到。
+  // 台指期是另一個檔，跟取價並行抓。deps.fetchMarket（測試）整段取代，不另抓期貨。
+  const futuresTask = deps.fetchMarket ? null : fetchMisFutures(start.day);
+  const misTap = await marketMinuteTap(env, start.day);
   const samples = Object.fromEntries(symbols.map((s) => [s, []]));
   let raw = null;
   try {
@@ -334,10 +336,12 @@ export async function recordIntradayMinute(env, deps = {}) {
     if (text) {
       try { d = JSON.parse(text); } catch (e) { throw new KvReadError(key, e); }
     }
-    return !d || d.day !== start.day || typeof d.bars !== "object" ? { v: 1, day: start.day, bars: {} } : d;
+    if (d?.day !== start.day) return { v: 1, day: start.day, bars: {} };
+    // 08:45–08:57 盤前排程會先建好只有 market.futures 的文件，09:00 第一分鐘接著寫。
+    return d.bars && typeof d.bars === "object" ? d : { ...d, bars: {} };
   };
-  const marketTask = misIndicesFromTap(misTap, start.day, deps.fetchMarket)
-    .catch((e) => ({ twse: { error: String(e?.message || e) }, tpex: { error: String(e?.message || e) } }));
+  const marketTask = (deps.fetchMarket || ((day, tap) => fetchMarketMinute(env, day, { tap, futures: futuresTask })))(start.day, misTap)
+    .catch((e) => failedMinute(String(e?.message || e)));
   const [market, prep] = await Promise.all([marketTask, prepTask]);
   let doc;
   try {
@@ -348,7 +352,7 @@ export async function recordIntradayMinute(env, deps = {}) {
   }
   if (!Object.keys(bars).length) {
     // 這一分鐘完全沒有可用報價：盤中仍要記品質（連續失敗也要警示）；
-    // 開盤前幾分鐘與收盤集合競價時個股常沒有成交價，但大盤 MIS 的新值或失敗原因都要存——
+    // 開盤前幾分鐘與收盤集合競價時個股常沒有成交價，但大盤 MIS（含類股、權值股、期貨）的新值或失敗原因都要存——
     // 當天還沒有快取時，讀取端退回前一交易日也要看得到這次的 error。仍是這一分鐘唯一一次寫入。
     const marketError = market?.twse?.error || market?.tpex?.error || null;
     await applyQuality(doc);

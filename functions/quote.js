@@ -238,7 +238,7 @@ export function parseTwseItem(item) {
   };
 }
 
-// misTap（選用）：呼叫端要在同一次 MIS 批次裡多帶的頻道（盤中排程的大盤 t00／o00），
+// misTap（選用）：呼叫端要在同一次 MIS 批次裡多帶的頻道（盤中排程的大盤、類股、權值股），
 // 成功時把原始回應放回 misTap.json、最後失敗時放 misTap.error，讓呼叫端自己解析，不必再打一次 MIS。
 async function fetchTwseBatch(symbols, debug = false, misTap = null) {
   const channels = symbols.map((s) => s === "TAIEX" ? "tse_t00.tw" : `tse_${s}.tw`);

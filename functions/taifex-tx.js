@@ -53,7 +53,7 @@ function num(s){
   const n=Number(String(s??"").replace(/[,▲▼%+]/g,"").trim());
   return Number.isFinite(n)?n:null;
 }
-function parseTxRows(html){
+export function parseTxRows(html){
   const rows=[];
   for(const tr of String(html).matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/gi)){
     const cells=[...tr[1].matchAll(/<t[dh][^>]*>([\s\S]*?)<\/t[dh]>/gi)].map(m=>cleanText(m[1]));
@@ -72,7 +72,7 @@ function parseTxRows(html){
   return rows;
 }
 
-async function fetchReport(queryDate, marketCode){
+export async function fetchReport(queryDate, marketCode, fetchImpl=fetch){
   const body=new URLSearchParams({
     queryType:"2",
     marketCode:String(marketCode),
@@ -87,7 +87,7 @@ async function fetchReport(queryDate, marketCode){
   const controller=new AbortController();
   const timer=setTimeout(()=>controller.abort(),7000);
   try{
-    const res=await fetch("https://www.taifex.com.tw/cht/3/futDailyMarketReport",{
+    const res=await fetchImpl("https://www.taifex.com.tw/cht/3/futDailyMarketReport",{
       method:"POST",
       body,
       signal:controller.signal,
@@ -100,6 +100,15 @@ async function fetchReport(queryDate, marketCode){
     if(!res.ok) throw new Error(`TAIFEX HTTP ${res.status}`);
     return parseTxRows(await res.text());
   }finally{ clearTimeout(timer); }
+}
+
+// 盤中查當天「一般交易時段」拿到的其實是前一夜盤（一般時段成交量欄是 "-"），所以只在收盤後、
+// 一般時段成交量有數字時才當成當天收盤。
+export function regularCloseOf(rows){
+  const near=rows
+    .filter(r=>r.price>0 && num(r.raw?.[9])!=null)
+    .sort((a,b)=>a.expiry.localeCompare(b.expiry))[0];
+  return near||null;
 }
 
 export async function onRequestGet(){

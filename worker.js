@@ -388,7 +388,7 @@ export default {
       return;
     }
     if (event && event.cron === EVENING_CRON) {
-      ctx.waitUntil(fillMarketClose(env).catch((e) => console.warn("market close fill failed", e?.message || e)));
+      ctx.waitUntil(fillMarketClose(env, { scheduledTime: event.scheduledTime }).catch((e) => console.warn("market close fill failed", e?.message || e)));
       return;
     }
     ctx.waitUntil((async () => {
