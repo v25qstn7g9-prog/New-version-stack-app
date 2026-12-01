@@ -11,8 +11,9 @@
  *                           - 08:00 準備（行事曆＋前 5 日＋權重）1 次；08:00 沒跑到時由第一個盤中排程補 1 次
  *                           - 08:30–08:59 盤前：MIS 每分鐘打，但每 5 分鐘一格最多寫 1 次（≤6 次），
  *                             前 5 日或權重不齊時的補抓也併在這幾次裡，不會單獨為它們寫
- *                           - 收盤後 MI_5MINS、MI_INDEX、期交所日報三個來源各自重試，齊了（或 19:30 最後一次）才寫 1 次
- *                           正常一天 8 次（1＋6＋1），上限 8 次；休市平日 1 次。
+ *                           - 收盤後 MI_5MINS、MI_INDEX、期交所日報三個來源各自重試；某次有新來源成功就寫，
+ *                             已寫進 final 的來源不再抓，所以每個來源最多帶出 1 次寫入（≤3 次），同一次成功的合併寫
+ *                           正常一天 8–9 次（1＋6＋1～2），上限 10 次；休市平日 1 次。
  *
  * 資料只供個人使用，不轉散布。
  */
@@ -23,7 +24,7 @@ import {
   mergeMarketMinute, parseMi5Rwd, parseMi5OpenApi, minuteLookup, turnoverComparison, MIS_CHANNELS,
   SECTOR_CODES, parseMisSectors, mergeSectors, parseMiIndexSectors,
   computeWeights, parseMisStocks, mergeWeights, WEIGHT_TOP,
-  parseMisFutures, mergeFutures, basisOf, settlementDateOf,
+  parseMisFutures, mergeFutures, basisOf, settlementDateOf, contractCodeOf,
 } from "./market-data.js";
 
 // worker.js 用字串比對分派；wrangler.jsonc 兩處 triggers 必須完全一樣。
@@ -47,7 +48,6 @@ const MAX_MI5_FETCHES = 6;
 const TWSE_GAP_MS = 2500;
 const FETCH_TIMEOUT_MS = 8000;
 const CLOSE_MINUTE = 13 * 60 + 30;
-const LAST_EVENING_MINUTE = 19 * 60 + 30;
 const PRE_OPEN_RETRY_EVERY = 10;
 const PRE_OPEN_WRITE_EVERY = 5;
 // 盤前每 5 分鐘才寫一次，讀取端要放寬到兩格多才算 stale。
@@ -65,7 +65,6 @@ const MI5_OPENAPI_URL = "https://openapi.twse.com.tw/v1/exchangeReport/MI_5MINS"
 const MI_INDEX_URL = (day) => `https://www.twse.com.tw/rwd/zh/afterTrading/MI_INDEX?date=${day.replace(/-/g, "")}&type=IND&response=json`;
 const SHARES_URL = "https://openapi.twse.com.tw/v1/opendata/t187ap03_L";
 const DAY_ALL_URL = "https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL";
-const WEIGHTS_MAX_AGE_DAYS = 7;
 const WEIGHTS_TIMEOUT_MS = 15000;
 
 const MI5_SOURCE = "twse-mi5mins";
@@ -276,7 +275,21 @@ async function readDaily(env, day) {
   return doc?.day === day ? doc : { v: 1, day };
 }
 
-async function prepareWeights(today, now, fetchImpl) {
+/**
+ * openapi 只有最近一個交易日，08:00 應該是前一交易日。basisDay 到今天之間只要有一天行事曆確定開盤，
+ * 就是 openapi 停更；行事曆查不到的日子不當成開盤，連假（春節九天）後才不會誤拒。
+ */
+async function weightsBasisError(basisDay, today, closedStatus) {
+  if (!(basisDay < today) || basisDay < shiftDay(today, -MAX_LOOKBACK_DAYS)) return `stock_day_all_date:${basisDay}`;
+  for (let day = shiftDay(basisDay, 1); day < today; day = shiftDay(day, 1)) {
+    if (isWeekend(day)) continue;
+    const cal = await closedStatus(day).catch(() => ({ closed: null }));
+    if (cal?.closed === false) return `stock_day_all_date:${basisDay}`;
+  }
+  return null;
+}
+
+async function prepareWeights(today, now, fetchImpl, closedStatus) {
   try {
     const [shares, dayAll] = await Promise.all([
       fetchText(SHARES_URL, { fetchImpl, timeoutMs: WEIGHTS_TIMEOUT_MS }),
@@ -284,8 +297,8 @@ async function prepareWeights(today, now, fetchImpl) {
     ]);
     const w = computeWeights(shares.text, dayAll.json);
     if (w.error) return w;
-    // openapi 只有最近一個交易日，08:00 應該是前一交易日；太舊（openapi 停更）就不用。
-    if (w.basisDay >= today || w.basisDay < shiftDay(today, -WEIGHTS_MAX_AGE_DAYS)) return { error: `stock_day_all_date:${w.basisDay}` };
+    const dateError = await weightsBasisError(w.basisDay, today, closedStatus);
+    if (dateError) return { error: dateError };
     return { source: "twse-openapi", fetchedAt: now.toISOString(), status: "ok", ...w };
   } catch (e) {
     return { error: errText(e) };
@@ -306,7 +319,7 @@ async function prepareDoc(env, doc, p, now, deps) {
 
   const info = {};
   if (!doc.weights?.pool?.length) {
-    const w = await prepareWeights(p.day, now, deps.fetchImpl || fetch);
+    const w = await prepareWeights(p.day, now, deps.fetchImpl || fetch, closedStatus);
     info.weights = w.error ? { error: w.error } : { basisDay: w.basisDay, top: w.pool.slice(0, WEIGHT_TOP).map((x) => x.code) };
     if (!w.error) doc.weights = w;
   }
@@ -460,9 +473,10 @@ async function fetchFinals(day, missing, now, fetchImpl, sleep) {
 }
 
 /**
- * 收盤後（14:00 與 15:00–19:30 每 30 分）：MI_5MINS、MI_INDEX、期交所日報各自重試，
- * 誰先成功都不寫，三個都齊了才一次寫入；到 19:30 最後一次還不齊，就把拿得到的寫進去。
- * 一天最多寫一次，不比 PR-1 只補 MI_5MINS 時多。
+ * 收盤後（14:00 與 15:00–19:30 每 30 分）：MI_5MINS、MI_INDEX、期交所日報各自重試。
+ * 這一輪有新來源成功就連同已定案的一起寫：只存在記憶體裡的成功值撐不到下一輪，
+ * 等到齊才寫的話，三個來源輪流 502 時 19:30 只會留下當輪成功的。
+ * 已在 final 的來源不重抓，一天最多 3 次（三個來源各自不同輪成功），同一輪成功的只算 1 次。
  */
 export async function fillMarketClose(env, deps = {}) {
   const now = deps.now ? deps.now() : new Date();
@@ -477,8 +491,7 @@ export async function fillMarketClose(env, deps = {}) {
   const sleep = deps.sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
   const { got, errors } = await fetchFinals(p.day, missing, now, deps.fetchImpl || fetch, sleep);
   const result = { ok: true, got: Object.keys(got), ...(Object.keys(errors).length ? { errors } : {}) };
-  const complete = missing.every((k) => got[k]);
-  if (!Object.keys(got).length || (!complete && p.minuteOfDay < LAST_EVENING_MINUTE)) return { ...result, wrote: false };
+  if (!Object.keys(got).length) return { ...result, wrote: false };
   doc.final = { ...(doc.final || {}), ...got };
   await writeDaily(env, doc);
   return { ...result, filled: p.day, ...(got.twse ? { cumValueMillion: got.twse.cumValueMillion } : {}), wrote: true };
@@ -492,6 +505,9 @@ function holidayFromDaily(daily, day) {
 }
 
 // intraday:<day> 只留 36 小時；過期後退到 market-daily 收盤補的 final（留 10 天），連假後也找得到最後一個交易日。
+// 三個收盤來源各自定案，只有類股或期貨成功的那天也算。
+const hasFinal = (daily) => Boolean(daily?.final?.twse?.minutes?.length || daily?.final?.sectors?.items || daily?.final?.futures?.price);
+
 async function latestMarketDay(env, today, todayDaily) {
   for (let i = 0; i < KV_LOOKBACK_DAYS; i++) {
     const day = shiftDay(today, -i);
@@ -499,7 +515,7 @@ async function latestMarketDay(env, today, todayDaily) {
     const doc = await readJson(env, INTRADAY_PREFIX + day);
     if (doc?.market && (doc.market.twse || doc.market.tpex)) return { day, market: doc.market };
     const daily = day === today ? todayDaily : await readJson(env, DAILY_PREFIX + day);
-    if (daily?.day === day && daily.final?.twse?.minutes?.length) return { day, market: null, daily };
+    if (daily?.day === day && hasFinal(daily)) return { day, market: null, daily };
   }
   return null;
 }
@@ -609,9 +625,12 @@ function rollupItems(blockStatus, items, state, now) {
 }
 
 /**
- * 盤中用 MIS，逐檔判斷 freshness。收盤後逐檔換成 MI_INDEX 官方收盤值（finalized／source 逐檔標）；
+ * 盤中用 MIS，逐檔判斷 freshness。收盤後逐檔換成 MI_INDEX 官方收盤值（finalized／source／asOf 逐檔標）；
+ * MI_INDEX 沒有開高低與昨收，這幾欄沿用盤中最後一筆，另以 intraday 標出來源與時間。
  * 官方值沒涵蓋全部類股時整塊維持 partial，不冒充已定案。
  */
+const SECTOR_INTRADAY_FIELDS = ["prevClose", "open", "high", "low"];
+
 function sectorsBlock(block, day, daily, state, now) {
   const final = daily?.day === day ? daily.final?.sectors : null;
   const items = block?.items || [];
@@ -622,12 +641,14 @@ function sectorsBlock(block, day, daily, state, now) {
   const merged = items.length
     ? items.map((it) => {
       const f = final.items[it.name];
-      const { error, ...rest } = it;
-      return f
-        ? { ...rest, source: final.source, status: "closed", finalized: true, price: f.close, change: f.change, changePct: f.changePct }
-        : { ...it, source: block.source, status: "closed", finalized: false };
+      if (!f) return { ...it, source: block.source, status: "closed", finalized: false };
+      return {
+        code: it.code, name: it.name, source: final.source, asOf: final.asOf, status: "closed", finalized: true,
+        price: f.close, prevClose: it.prevClose, change: f.change, changePct: f.changePct, open: it.open, high: it.high, low: it.low,
+        intraday: { source: block.source, asOf: it.asOf, fields: SECTOR_INTRADAY_FIELDS },
+      };
     })
-    : Object.entries(final.items).map(([name, f]) => ({ code: null, name, source: final.source, status: "closed", finalized: true, price: f.close, prevClose: null, change: f.change, changePct: f.changePct, open: null, high: null, low: null }));
+    : Object.entries(final.items).map(([name, f]) => ({ code: null, name, source: final.source, asOf: final.asOf, status: "closed", finalized: true, price: f.close, prevClose: null, change: f.change, changePct: f.changePct, open: null, high: null, low: null }));
   const pending = merged.filter((it) => !it.finalized);
   if (!pending.length) return { ...blockMeta(final, "closed"), day, finalized: true, items: merged };
   return {
@@ -663,13 +684,16 @@ function closingIndex(twse, day) {
   return { price: twse.price, reason: null };
 }
 
+function contractFields(contractMonth, code, name, day) {
+  const [y, m] = (contractMonth || "").split("-").map(Number);
+  const settlementDate = y && m ? settlementDateOf(y, m) : null;
+  return { contract: code, name, contractMonth: contractMonth || null, settlementDate, settlementDay: settlementDate ? day === settlementDate : null };
+}
+
 function futuresBlock(block, day, daily, state, now, twse) {
   const final = daily?.day === day ? daily.final?.futures : null;
   if (!block?.price && !final) return missingBlock(day, state, now);
-  const contractMonth = block?.contractMonth || final?.contractMonth || null;
-  const [y, m] = (contractMonth || "").split("-").map(Number);
-  const settlementDate = y && m ? settlementDateOf(y, m) : null;
-  const contract = { contract: block?.contract ?? null, name: block?.name ?? null, contractMonth, settlementDate, settlementDay: settlementDate ? day === settlementDate : null };
+  const contract = contractFields(block?.contractMonth, block?.contract ?? null, block?.name ?? null, day);
   const live = block?.price && day === state.today ? freshness(block, state, now) : "closed";
   const intraday = block?.price
     ? {
@@ -681,13 +705,15 @@ function futuresBlock(block, day, daily, state, now, twse) {
   if (live !== "closed") return { ...blockMeta(block, live), day, ...contract, ...intraday };
   if (!final) return { ...blockMeta(block, "partial"), day, ...contract, finalized: false, finalReason: FINAL_PENDING.futures, ...intraday };
   const index = closingIndex(twse, day);
+  // 定案以日報的合約為準；換月時盤中快取可能是另一個合約，名稱與昨結算只在同一合約時沿用。
+  const sameContract = block?.contractMonth === final.contractMonth;
   return {
     ...blockMeta(final, "closed"),
     day,
-    ...contract,
+    ...contractFields(final.contractMonth, contractCodeOf(final.contractMonth), sameContract ? block.name ?? null : null, day),
     finalized: true,
     price: final.price,
-    prevSettle: block?.prevSettle ?? null,
+    prevSettle: sameContract ? block.prevSettle ?? null : null,
     change: final.change,
     changePct: final.changePct,
     open: final.open,

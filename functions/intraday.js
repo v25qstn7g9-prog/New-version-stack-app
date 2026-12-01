@@ -329,8 +329,8 @@ export async function recordIntradayMinute(env, deps = {}) {
     // 開盤前幾分鐘與收盤集合競價時個股常沒有成交價，但大盤 MIS 有新值要存，
     // 已有大盤快取時失敗也要存，讀取端才看得到 stale 與原因。仍是這一分鐘唯一一次寫入。
     const market = await marketTask;
-    // weights 只是同一批 MIS 的衍生，不單獨算「有新值」。
-    const marketFresh = ["twse", "tpex", "sectors", "futures"].some((k) => market?.[k] && !market[k].error);
+    // 寫入條件維持 PR-1（大盤有新值、或已有大盤快取）；類股、權值股、期貨只搭這次寫入，不單獨觸發。
+    const marketFresh = ["twse", "tpex"].some((k) => market?.[k] && !market[k].error);
     const marketError = market?.twse?.error || market?.tpex?.error || null;
     const doc = await readDoc();
     if (checkQuality || marketFresh || doc.market) {

@@ -454,8 +454,8 @@ export function parseMisStocks(json, today, codes) {
 /**
  * 貢獻點數 ≈ 加權指數昨收 × 權重 × 個股漲跌幅（估算，非證交所公布）。
  * basis 是當天 market-daily 的 weights；twse 是這一分鐘併好的大盤，status 不是 ok（本分鐘沒抓到、
- * 時間倒退）就不重算，整塊保留上一次的估算並標 stale，免得舊指數漲跌配新個股價。
- * 個股這一分鐘沒有可用成交價時保留該股上一次的值並附 error。
+ * 時間倒退），或來源時間落後個股超過 STALE_AFTER_MS，就不重算，整塊保留上一次的估算並標 stale，
+ * 免得舊指數漲跌配新個股價。個股這一分鐘沒有可用成交價、或來源時間比已存的舊，保留該股上一次的值並附 error。
  */
 export function mergeWeights(prev, parsed, twse, fetchedAt, source = "twse-mis") {
   const fetchedIso = fetchedAt.toISOString();
@@ -465,14 +465,20 @@ export function mergeWeights(prev, parsed, twse, fetchedAt, source = "twse-mis")
   if (twse?.status !== "ok" || !(twse.prevClose > 0)) {
     return { ...keep, source, fetchedAt: fetchedIso, status: "stale", error: `index_${twse?.error || "unavailable"}` };
   }
+  // MIS 大盤停更時每分鐘回同一個 tlong，合併後仍是 ok；拿個股時間比才看得出來。
+  const newestStock = Object.values(parsed.stocks || {}).reduce((max, q) => (q?.asOf > max ? q.asOf : max), "");
+  if (Date.parse(newestStock) - Date.parse(twse.asOf) > STALE_AFTER_MS) {
+    return { ...keep, source, fetchedAt: fetchedIso, status: "stale", error: "index_stale" };
+  }
   const indexPrev = twse.prevClose;
   const before = new Map((keep.items || []).map((it) => [it.code, it]));
   const items = parsed.basis.pool.slice(0, WEIGHT_TOP).map(({ code, name, weight }) => {
     const q = parsed.stocks?.[code];
     const old = before.get(code);
+    const regressed = old?.price > 0 && old.asOf && q?.asOf && q.asOf < old.asOf;
     let quote;
-    if (q?.price > 0 && q?.prevClose > 0) quote = { price: q.price, prevClose: q.prevClose, asOf: q.asOf };
-    else if (old?.price > 0) quote = { price: old.price, prevClose: old.prevClose, asOf: old.asOf, error: q ? "no_trade_price" : "mis_missing_row" };
+    if (q?.price > 0 && q?.prevClose > 0 && !regressed) quote = { price: q.price, prevClose: q.prevClose, asOf: q.asOf };
+    else if (old?.price > 0) quote = { price: old.price, prevClose: old.prevClose, asOf: old.asOf, error: regressed ? "source_time_regressed" : q ? "no_trade_price" : "mis_missing_row" };
     else quote = { price: null, prevClose: q?.prevClose ?? null, asOf: q?.asOf ?? null, error: q ? "no_trade_price" : "mis_missing_row" };
     const pct = quote.price > 0 && quote.prevClose > 0 ? (quote.price - quote.prevClose) / quote.prevClose : null;
     return {
@@ -520,6 +526,12 @@ export function contractMonthOf(code, today) {
   return `${y}-${pad(month)}`;
 }
 
+/** contractMonthOf 的反向：2026-12 → TX126，期交所日報的合約跟 MIS 對得上。 */
+export const contractCodeOf = (contractMonth) => {
+  const m = /^(\d{4})-(\d{2})$/.exec(contractMonth || "");
+  return m ? `TX${m[2]}${m[1].slice(-1)}` : null;
+};
+
 /** futures_side.txt → 近月台指期欄位或 { error }。這個檔沒有 tlong，用 d + t 組台北時間。 */
 export function parseMisFutures(json, today) {
   const rows = Array.isArray(json?.msgArray) ? json.msgArray : [];
@@ -559,11 +571,13 @@ const sameTaipeiMinute = (a, b) => {
 /**
  * 基差只用同一分鐘（台北日期＋分鐘）的大盤；twse 是這一分鐘併好的大盤，status 不是 ok
  * 或來源時間不在同一分鐘就不算，附 basisReason，避免拿舊指數配新期貨。
+ * 來源時間比已存的舊（邊緣快取回舊檔）就保留舊值標 stale。
  */
 export function mergeFutures(prev, parsed, twse, fetchedAt, source = "twse-mis-futures") {
   const fetchedIso = fetchedAt.toISOString();
   const keep = prev && typeof prev === "object" ? prev : {};
   if (!parsed || parsed.error) return { ...keep, source, fetchedAt: fetchedIso, status: "stale", error: parsed?.error || "fetch_failed" };
+  if (keep.asOf && parsed.asOf < keep.asOf) return { ...keep, source, fetchedAt: fetchedIso, status: "stale", error: "source_time_regressed" };
   let basisReason = null;
   if (twse?.status !== "ok") basisReason = `index_${twse?.error || "unavailable"}`;
   else if (!sameTaipeiMinute(parsed.asOf, twse.asOf)) basisReason = "index_time_mismatch";

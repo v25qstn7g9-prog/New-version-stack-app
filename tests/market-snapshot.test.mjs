@@ -490,7 +490,7 @@ test('daily prep: weekday holiday only records the calendar; weekend does nothin
 
 // ── 收盤後 ─────────────────────────────────────────────
 
-test('close fill: retries until today\'s MI_5MINS is published, then writes once with the trade value', async () => {
+test('close fill: retries until today\'s MI_5MINS is published; sources already in are kept and not fetched again', async () => {
   const kv = fakeKV({ 'market-daily:2026-11-30': { v: 1, day: '2026-11-30', calendar: { closed: false } } });
   let published = false;
   const fetchImpl = async (url) => {
@@ -503,16 +503,18 @@ test('close fill: retries until today\'s MI_5MINS is published, then writes once
   const sleep = async () => {};
   assert.equal((await fillMarketClose(env, { now: () => tpe('2026-11-30T13:00:00'), fetchImpl })).skipped, 'before_close');
   const early = await fillMarketClose(env, { now: () => tpe('2026-11-30T14:00:00'), fetchImpl, sleep });
-  assert.deepEqual([early.wrote, early.errors], [false, { twse: 'not_published_yet' }]);
-  assert.equal(kv.puts.length, 0);
+  assert.deepEqual([early.wrote, early.got, early.errors], [true, ['sectors', 'futures'], { twse: 'not_published_yet' }]);
+  assert.equal(kv.puts.length, 1);
   published = true;
   const res = await fillMarketClose(env, { now: () => tpe('2026-11-30T15:00:00'), fetchImpl, sleep });
-  assert.equal(res.cumValueMillion, 995597);
-  assert.equal(kv.puts.length, 1);
-  const final = kv.json('market-daily:2026-11-30').final.twse;
+  assert.deepEqual([res.got, res.cumValueMillion], [['twse'], 995597]);
+  assert.equal(kv.puts.length, 2);
+  const doc = kv.json('market-daily:2026-11-30');
+  const final = doc.final.twse;
   assert.deepEqual([final.cumLots, final.cumTrades, final.cumValueMillion, final.asOf], [12121392, 2574853, 995597, '2026-11-30T05:30:00.000Z']);
+  assert.ok(doc.final.sectors && doc.final.futures, '14:00 results survive the 15:00 write');
   assert.equal((await fillMarketClose(env, { now: () => tpe('2026-11-30T15:30:00'), fetchImpl, sleep })).skipped, 'already_filled');
-  assert.equal(kv.puts.length, 1);
+  assert.equal(kv.puts.length, 2);
   const broken = await fillMarketClose({ health_kv: fakeKV() }, { now: () => tpe('2026-11-30T15:00:00'), sleep, fetchImpl: async () => new Response('x', { status: 502 }) });
   assert.deepEqual([broken.wrote, broken.errors.twse, broken.errors.sectors], [false, 'http_502', 'http_502']);
 });
