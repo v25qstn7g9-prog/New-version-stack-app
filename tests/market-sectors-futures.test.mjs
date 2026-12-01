@@ -264,7 +264,7 @@ function dailyServer({ dayAll = () => json(DAY_ALL), mi5 = () => json(NO_DATA) }
 }
 
 test('daily prep: weights computed at 08:00 and stored in the same single market-daily write', async () => {
-  const minutes = [['10:30', 5000000, 1, 300000], ['13:30', 12000000, 2, 900000]];
+  const minutes = [['10:30', 5000000, 1, 300000, '10:30:00'], ['13:30', 12000000, 2, 900000, '13:30:00']];
   const prevDays = ['2026-11-27', '2026-11-26', '2026-11-25', '2026-11-24', '2026-11-23'].map((day) => ({ day, minutes }));
   const kv = fakeKV({ 'market-daily:2026-11-30': { v: 1, day: '2026-11-30', prev5: { twse: { comparisonDays: 5, days: prevDays } }, final: { twse: { minutes } } } });
   const { calls, fetchImpl } = dailyServer();

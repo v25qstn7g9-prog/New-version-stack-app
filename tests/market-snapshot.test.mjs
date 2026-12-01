@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
   marketState, settlementDateOf, freshness, parseMisIndices, parsePreOpenMis, mergeMarketMinute,
-  parseMi5Rwd, parseMi5OpenApi, minuteRowsFrom5Sec, rowAt, turnoverComparison,
+  parseMi5Rwd, parseMi5OpenApi, minuteRowsFrom5Sec, rowAt, turnoverComparison, mi5Missing,
 } from '../functions/market-data.js';
 import {
   PRE_OPEN_CRON, EVENING_CRON, prepareMarketDaily, ensureMarketDaily, runPreOpen, fillMarketClose,
@@ -106,19 +106,19 @@ test('parseMisIndices: real t00/o00 response → index fields and cumulative lot
   assert.deepEqual(parseMisIndices(MIS, '2026-12-02').twse, { error: 'mis_not_today', sourceDay: '2026-12-01' });
   assert.deepEqual(parseMisIndices({ msgArray: [] }, '2026-12-01').tpex, { error: 'mis_missing_row' });
   const dash = { msgArray: [{ ...MIS.msgArray[0], z: '-' }] };
-  assert.deepEqual(parseMisIndices(dash, '2026-12-01').twse, { error: 'mis_missing_fields' });
+  assert.deepEqual(parseMisIndices(dash, '2026-12-01').twse, { error: 'mis_missing_fields:price', missing: ['price'] });
 });
 
 test('MI_5MINS: last 5-second row of each minute, labelled as cumulative up to HH:MM:00', () => {
   const { minutes } = parseMi5Rwd(MI5_RWD);
   // 09:00:00 那列還沒有成交 → 略過；10:20 = 10:20:00 那列（對照官方 5,173,957 張、1,191,499 筆）
-  assert.deepEqual(minutes[0], ['09:01', 236997, 80939, 34131]);
-  assert.deepEqual(rowAt(minutes, '10:20'), ['10:20', 5173957, 1191499, 357963]);
-  assert.deepEqual(minutes[minutes.length - 1], ['13:30', 12121392, 2574853, 995597]);
+  assert.deepEqual(minutes[0], ['09:01', 236997, 80939, 34131, '09:01:00']);
+  assert.deepEqual(rowAt(minutes, '10:20'), ['10:20', 5173957, 1191499, 357963, '10:20:00']);
+  assert.deepEqual(minutes[minutes.length - 1], ['13:30', 12121392, 2574853, 995597, '13:30:00']);
   assert.deepEqual(parseMi5OpenApi(MI5_OPENAPI).minutes, minutes);
   assert.deepEqual(minuteRowsFrom5Sec([
     { time: '10:00:55', lots: 1, trades: 1, value: 1 }, { time: '10:01:00', lots: 2, trades: 2, value: 2 }, { time: '10:01:05', lots: 3, trades: 3, value: 3 },
-  ]), [['10:01', 2, 2, 2], ['10:02', 3, 3, 3]]);
+  ]), [['10:01', 2, 2, 2, '10:01:00'], ['10:02', 3, 3, 3, '10:01:05']]);
   assert.deepEqual(parseMi5Rwd(NO_DATA), { noData: true });
   assert.match(parseMi5Rwd({ stat: '查詢日期大於今日' }).error, /mi5_stat/);
   assert.deepEqual(parseMi5Rwd(null), { error: 'mi5_not_json' });
@@ -833,9 +833,9 @@ test('MI_5MINS: a full 5-second day keeps the last valid row of each minute', ()
   data[data.findIndex((r) => r[0] === '10:00:00')][6] = '';
   const { minutes } = parseMi5Rwd({ stat: 'OK', fields: MI5_RWD.fields, data });
   assert.equal(minutes.length, 270);
-  assert.deepEqual(minutes[0], ['09:01', 600, 60, 120]);
-  assert.deepEqual(rowAt(minutes, '10:00'), ['10:00', 35950, 3595, 7190], '10:00:00 lacks volume → 09:59:55');
-  assert.deepEqual(minutes.at(-1), ['13:30', 162000, 16200, 32400]);
+  assert.deepEqual(minutes[0], ['09:01', 600, 60, 120, '09:01:00']);
+  assert.deepEqual(rowAt(minutes, '10:00'), ['10:00', 35950, 3595, 7190, '09:59:55'], '10:00:00 lacks volume → 09:59:55');
+  assert.deepEqual(minutes.at(-1), ['13:30', 162000, 16200, 32400, '13:30:00']);
 });
 
 test('index_turnover: full 270-minute day × 5 comparison days matches the linear scan', async () => {
@@ -865,7 +865,7 @@ test('market_snapshot: TPEx stays closed after the close; short comparison shows
 });
 
 test('market_snapshot / readTaiexTurnover: after the 36h intraday cache expires, the daily close fill still answers', async () => {
-  const final = { source: 'twse-mi5mins', asOf: '2026-12-01T05:30:00.000Z', fetchedAt: '2026-12-01T07:00:00.000Z', status: 'ok', cumLots: 12000000, cumTrades: 3000000, cumValueMillion: 990000, minutes: [['10:30', 5000000, 1, 300000], ['13:30', 12000000, 3000000, 990000]] };
+  const final = { source: 'twse-mi5mins', asOf: '2026-12-01T05:30:00.000Z', fetchedAt: '2026-12-01T07:00:00.000Z', status: 'ok', cumLots: 12000000, cumTrades: 3000000, cumValueMillion: 990000, minutes: [['10:30', 5000000, 1, 300000, '10:30:00'], ['13:30', 12000000, 3000000, 990000, '13:30:00']] };
   const kv = fakeKV({ 'market-daily:2026-12-01': { v: 1, day: '2026-12-01', calendar: { closed: false }, final: { twse: final } } });
   const now = tpe('2026-12-03T08:10:00');
   const snap = await readMarketSnapshot({ health_kv: kv }, {}, now);
@@ -879,7 +879,7 @@ test('market_snapshot / readTaiexTurnover: after the 36h intraday cache expires,
 test('index_turnover: once the official close is in, the series, ratio and close fields all come from MI_5MINS', async () => {
   const kv = cachedEnv();
   const daily = JSON.parse(kv.data.get('market-daily:2026-12-01'));
-  daily.final = { twse: { source: 'twse-mi5mins', asOf: '2026-12-01T05:30:00.000Z', fetchedAt: '2026-12-01T07:00:00.000Z', status: 'ok', cumLots: 12100000, cumTrades: 3000000, cumValueMillion: 990000, minutes: [['10:30', 6500000, 1600000, 400000], ['13:30', 12100000, 3000000, 990000]] } };
+  daily.final = { twse: { source: 'twse-mi5mins', asOf: '2026-12-01T05:30:00.000Z', fetchedAt: '2026-12-01T07:00:00.000Z', status: 'ok', cumLots: 12100000, cumTrades: 3000000, cumValueMillion: 990000, minutes: [['10:30', 6500000, 1600000, 400000, '10:30:00'], ['13:30', 12100000, 3000000, 990000, '13:30:00']] } };
   kv.data.set('market-daily:2026-12-01', JSON.stringify(daily));
   const out = await readIndexTurnover({ health_kv: kv }, {}, tpe('2026-12-01T15:10:00'));
   assert.deepEqual([out.source, out.asOf, out.fetchedAt, out.status], ['twse-mi5mins', '2026-12-01T05:30:00.000Z', '2026-12-01T07:00:00.000Z', 'closed']);
@@ -1011,3 +1011,226 @@ for (const cron of [PRE_OPEN_CRON, EVENING_CRON]) {
     assert.ok(kv.puts.every((p) => p.k.startsWith('market-daily:')));
   });
 }
+
+// ── 第 5 輪：資料完整性與重試狀態 ─────────────────────────────
+
+// 只發布到 until（含）的 MI_5MINS 日報，例如盤中被截斷或證交所還沒補完。
+const truncatedRwd = (perMinute, until = '10:20:00') => {
+  const full = syntheticRwd(perMinute);
+  return { ...full, data: full.data.filter((r) => r[0] <= until) };
+};
+
+test('retry state: newly confirmed missing days are saved even without more comparison days, so the next run moves on', async () => {
+  const kv = fakeKV();
+  const { calls, fetchImpl } = mi5Server({ perDay: {
+    20261130: syntheticRwd(100), 20261127: syntheticRwd(100), 20261124: syntheticRwd(100), 20261123: syntheticRwd(100),
+  } });
+  const deps = (hm) => ({ now: () => tpe(`2026-12-01T${hm}:00`), fetchImpl, sleep: async () => {}, marketClosedStatus: calendar() });
+  assert.equal((await prepareMarketDaily({ health_kv: kv }, deps('08:00'))).comparisonDays, 2);
+  const second = await prepareMarketDaily({ health_kv: kv }, deps('08:30'));
+  assert.deepEqual([second.comparisonDays, second.wrote], [2, true], 'no new day, but the two gaps are recorded');
+  assert.deepEqual(kv.json('market-daily:2026-12-01').prev5.twse.missingDays, ['2026-11-26', '2026-11-25']);
+  const third = await prepareMarketDaily({ health_kv: kv }, deps('08:40'));
+  assert.equal(third.comparisonDays, 3);
+  assert.deepEqual(kv.json('market-daily:2026-12-01').prev5.twse.days.map((d) => d.day), ['2026-11-30', '2026-11-27', '2026-11-24']);
+  for (const ymd of ['20261126', '20261125']) assert.equal(calls.filter((u) => u.includes(ymd)).length, 1, `${ymd} fetched once`);
+  const fourth = await prepareMarketDaily({ health_kv: kv }, deps('08:50'));
+  assert.deepEqual([fourth.fetches, fourth.wrote], [0, false], 'same state → no fetch, no write');
+  assert.equal(kv.puts.length, 3);
+});
+
+test('retry state: intraday prep carries new missing days and the next prep starts from them', async () => {
+  const prevDays = ['2026-11-30', '2026-11-27'].map((day) => ({ day, minutes: parseMi5Rwd(syntheticRwd(100)).minutes }));
+  const kv = fakeKV({ 'market-daily:2026-12-01': { v: 1, day: '2026-12-01', calendar: { closed: false, source: 'twse' }, prev5: { twse: { fetchedAt: tpe('2026-12-01T08:00:00').toISOString(), comparisonDays: 2, days: prevDays } } } });
+  const { calls, fetchImpl } = mi5Server({ perDay: { 20261124: syntheticRwd(100) } });
+  const deps = (hm) => ({ now: () => tpe(`2026-12-01T${hm}:00`), fetchImpl, sleep: async () => {}, marketClosedStatus: calendar() });
+  const first = await ensureMarketDaily({ health_kv: kv }, deps('09:10'));
+  assert.deepEqual(first.prep.prev5.twse.missingDays, ['2026-11-26', '2026-11-25']);
+  kv.data.set('intraday:2026-12-01', JSON.stringify({ v: 1, day: '2026-12-01', bars: {}, market: { v: 1, prep: first.prep } }));
+  const next = await ensureMarketDaily({ health_kv: kv }, deps('09:20'));
+  assert.deepEqual(next.prep.prev5.twse.days.map((d) => d.day), ['2026-11-30', '2026-11-27', '2026-11-24']);
+  assert.deepEqual(calls.map((u) => /date=(\d{8})/.exec(u)?.[1]), ['20261126', '20261125', '20261124']);
+  assert.equal(kv.puts.length, 0);
+});
+
+test('completeness: a previous-day report that stops at 10:20 is not a trading day — partial with the reason, refetched later', async () => {
+  const kv = fakeKV();
+  const perDay = { 20261130: truncatedRwd(100), 20261127: syntheticRwd(100) };
+  const { calls, fetchImpl } = mi5Server({ perDay });
+  const deps = (hm) => ({ now: () => tpe(`2026-12-01T${hm}:00`), fetchImpl, sleep: async () => {}, marketClosedStatus: calendar() });
+  const res = await prepareMarketDaily({ health_kv: kv }, deps('08:00'));
+  assert.deepEqual([res.comparisonDays, res.error], [0, '2026-11-30 mi5_incomplete:close_row']);
+  const prev = kv.json('market-daily:2026-12-01').prev5.twse;
+  assert.deepEqual([prev.status, prev.days.length], ['partial', 0]);
+
+  perDay[20261130] = syntheticRwd(100);
+  assert.equal((await prepareMarketDaily({ health_kv: kv }, deps('08:30'))).comparisonDays, 2);
+  const days = kv.json('market-daily:2026-12-01').prev5.twse.days;
+  assert.deepEqual(days.map((d) => [d.day, d.minutes.at(-1)[0]]), [['2026-11-30', '13:30'], ['2026-11-27', '13:30']]);
+  assert.equal(calls.filter((u) => u.includes('20261130')).length, 2);
+});
+
+test('completeness: an incomplete day already in KV is not reused for the comparison; only that day is refetched', async () => {
+  const full = parseMi5Rwd(syntheticRwd(100)).minutes;
+  const prevDays = [
+    { day: '2026-11-27', minutes: parseMi5Rwd(truncatedRwd(100)).minutes },
+    ...['2026-11-26', '2026-11-25', '2026-11-24'].map((day) => ({ day, minutes: full })),
+  ];
+  const kv = fakeKV({ 'market-daily:2026-11-30': { v: 1, day: '2026-11-30', prev5: { twse: { comparisonDays: 4, days: prevDays } }, final: { twse: { minutes: full } } } });
+  const { calls, fetchImpl } = mi5Server({ perDay: { 20261127: syntheticRwd(100) } });
+  const res = await prepareMarketDaily({ health_kv: kv }, { now: () => tpe('2026-12-01T08:00:00'), fetchImpl, sleep: async () => {}, marketClosedStatus: calendar() });
+  assert.equal(res.comparisonDays, 5);
+  assert.deepEqual(calls.map((u) => /date=(\d{8})/.exec(u)?.[1]), ['20261127']);
+  assert.ok(kv.json('market-daily:2026-12-01').prev5.twse.days.every((d) => d.minutes.at(-1)[0] === '13:30'));
+});
+
+// 收盤補抓只給 MI_5MINS；MI_INDEX 與期交所都還沒發布。
+const mi5Only = (body) => async (url) => {
+  if (url.includes('taifex')) return new Response('<html></html>');
+  if (url.includes('MI_INDEX')) return json(NO_DATA);
+  return json(body());
+};
+
+test('completeness: a 10:20 close report does not replace the 13:30 MIS cumulative; partial with the error until the full report lands', async () => {
+  const good = parseMisIndices(MIS, '2026-12-01').twse;
+  const atClose = { ...good, asOf: tpe('2026-12-01T13:30:00').toISOString(), time: '13:30', lots: 27000, trades: 5000 };
+  const twse = mergeMarketMinute(mergeMarketMinute(null, { ...good, lots: 8000, trades: 800 }, tpe('2026-12-01T10:30:20')), atClose, tpe('2026-12-01T13:30:05'));
+  const kv = cachedEnv({ marketBlock: { v: 1, twse, tpex: twse } });
+  const env = { health_kv: kv };
+  let body = truncatedRwd(100);
+  const fill = (hm) => fillMarketClose(env, { now: () => tpe(`2026-12-01T${hm}:00`), fetchImpl: mi5Only(() => body), sleep: async () => {} });
+  assert.deepEqual((await fill('15:00')).partial, { twse: ['close_row'] });
+
+  const t = (await readMarketSnapshot(env, {}, tpe('2026-12-01T15:01:00'))).index.twse.turnover;
+  assert.deepEqual([t.source, t.comparisonMinute, t.cumLots, t.cumTrades, t.status, t.error], ['twse-mis', '13:30', 27000, 5000, 'partial', 'mi5_incomplete:close_row']);
+  assert.equal((await readTaiexTurnover(env, tpe('2026-12-01T15:01:00'))).turnover.cumLots, 27000);
+  const series = await readIndexTurnover(env, {}, tpe('2026-12-01T15:01:00'));
+  assert.deepEqual([series.source, series.series.at(-1)[0], series.series.at(-1)[1], series.close, series.status, series.error], ['twse-mis', '13:30', 27000, null, 'partial', 'mi5_incomplete:close_row']);
+
+  body = syntheticRwd(100);
+  await fill('15:30');
+  const done = await readIndexTurnover(env, {}, tpe('2026-12-01T15:31:00'));
+  assert.deepEqual([done.source, done.series.at(-1)[0], done.close.cumValueMillion, done.status, 'error' in done], ['twse-mi5mins', '13:30', 2700, 'closed', false]);
+});
+
+test('completeness: a MIS row without r (trades) is rejected — trades never become null, values kept, stale with the missing field', async () => {
+  const first = mergeMarketMinute(null, parseMisIndices(MIS, '2026-12-01').twse, tpe('2026-12-01T10:30:20'));
+  const row = MIS.msgArray.find((r) => r.c === 't00');
+  const noTrades = { msgArray: [{ ...row, r: '-', tlong: String(Number(row.tlong) + 60000), t: '10:31:15', m: String(Number(row.m) + 1000) }] };
+  const parsed = parseMisIndices(noTrades, '2026-12-01').twse;
+  assert.deepEqual(parsed, { error: 'mis_missing_fields:trades', missing: ['trades'] });
+  const next = mergeMarketMinute(first, parsed, tpe('2026-12-01T10:31:20'));
+  assert.deepEqual([next.status, next.error, next.missing, next.turnover], ['stale', 'mis_missing_fields:trades', ['trades'], first.turnover]);
+
+  const kv = cachedEnv({ marketBlock: { v: 1, twse: next, tpex: next } });
+  const idx = (await readMarketSnapshot({ health_kv: kv }, {}, tpe('2026-12-01T10:31:30'))).index.twse;
+  assert.deepEqual([idx.status, idx.error, idx.missing, idx.price], ['stale', 'mis_missing_fields:trades', ['trades'], first.price]);
+  assert.deepEqual([idx.turnover.status, idx.turnover.cumTrades, idx.turnover.error], ['stale', 1628075, 'mis_missing_fields:trades']);
+});
+
+test('completeness: a pre-open trial without prev close is partial with the missing field and keeps the last prev close', async () => {
+  const parsed = parsePreOpenMis(misPre({ t: '08:50:05', z: '41250.00', y: '-' }), '2026-12-01').twse;
+  assert.deepEqual([parsed.status, parsed.missing, parsed.price, parsed.change], ['partial', ['prevClose'], 41250, null]);
+  const kv = fakeKV({ 'market-daily:2026-12-01': { v: 1, day: '2026-12-01', calendar: { closed: false, source: 'twse' }, prev5: { twse: { comparisonDays: 5, days: [] } } } });
+  const run = (hm, mis) => runPreOpen({ health_kv: kv }, { now: () => tpe(`2026-12-01T${hm}:10`), marketClosedStatus: calendar(), fetchPreOpen: async (day) => parsePreOpenMis(mis, day) });
+  await run('08:45', misPre({ t: '08:45:05', z: '41200.00' }));
+  await run('08:50', misPre({ t: '08:50:05', z: '41250.00', y: '-' }));
+  const twse = kv.json('market-daily:2026-12-01').preOpen.twse;
+  assert.deepEqual([twse.status, twse.missing, twse.price, twse.prevClose, twse.change], ['partial', ['prevClose'], 41250, 41119.55, 130.45]);
+  const pre = (await readMarketSnapshot({ health_kv: kv }, {}, tpe('2026-12-01T08:51:00'))).index.twse.preOpen;
+  assert.deepEqual([pre.status, pre.missing], ['partial', ['prevClose']]);
+});
+
+// ── 第 6 輪：收盤列看來源時間、前 5 日兩階段、OpenAPI 只給確定的最近交易日 ──────────
+
+// 13:29:55 也歸在 13:30 這一分鐘，但收盤集合競價（13:30:00）那列還沒出來。
+const beforeCloseAuctionRwd = (perMinute) => {
+  const full = syntheticRwd(perMinute);
+  const rows = full.data.filter((r) => r[0] <= '13:29:00');
+  const last = rows.at(-1);
+  return { ...full, data: [...rows, ['13:29:55', ...last.slice(1)]] };
+};
+
+test('completeness: a report ending at 13:29:55 is labelled 13:30 but has no close row — never final', async () => {
+  const early = parseMi5Rwd(beforeCloseAuctionRwd(100)).minutes;
+  assert.deepEqual(early.at(-1).slice(0, 1).concat(early.at(-1)[4]), ['13:30', '13:29:55']);
+  assert.deepEqual(mi5Missing(early), ['close_row']);
+
+  // 13:30:00 那列在但張數空白：退回同一分鐘的 13:29:55，一樣不算收盤
+  const full = syntheticRwd(100);
+  const blankClose = { ...full, data: [...full.data.slice(0, -1), ['13:29:55', ...full.data.at(-2).slice(1)], [...full.data.at(-1).slice(0, 6), '', full.data.at(-1)[7]]] };
+  assert.deepEqual(mi5Missing(parseMi5Rwd(blankClose).minutes), ['close_row']);
+  assert.deepEqual(mi5Missing(parseMi5Rwd(full).minutes), []);
+  // 沒有來源時間的舊格式不當作有收盤列
+  assert.deepEqual(mi5Missing([['13:30', 1, 1, 1]]), ['close_row']);
+
+  // 收盤補抓：標 partial、不定案，之後拿到完整報表才定案
+  const kv = fakeKV({ 'market-daily:2026-12-01': { v: 1, day: '2026-12-01', calendar: { closed: false, source: 'twse' } } });
+  let body = beforeCloseAuctionRwd(100);
+  const at = (hm) => fillMarketClose({ health_kv: kv }, { now: () => tpe(`2026-12-01T${hm}:00`), fetchImpl: mi5Only(() => body), sleep: async () => {} });
+  assert.deepEqual(await at('14:00'), { ok: true, partial: { twse: ['close_row'] }, pending: ['sectors', 'futures'], wrote: true });
+  assert.equal(kv.json('market-daily:2026-12-01').final.twse.asOf, '2026-12-01T05:29:55.000Z');
+  body = syntheticRwd(100);
+  assert.deepEqual((await at('14:10')).filled, ['twse']);
+  assert.equal(kv.json('market-daily:2026-12-01').final.twse.asOf, '2026-12-01T05:30:00.000Z');
+  assert.deepEqual((await at('14:20')).pending, ['sectors', 'futures']);
+
+  // 前幾日比較：同樣不算完整交易日
+  const prepKv = fakeKV();
+  const { fetchImpl: mi5 } = mi5Server({ perDay: { 20261130: beforeCloseAuctionRwd(100) } });
+  const res = await prepareMarketDaily({ health_kv: prepKv }, { now: () => tpe('2026-12-01T08:00:00'), fetchImpl: mi5, sleep: async () => {}, marketClosedStatus: calendar() });
+  assert.deepEqual([res.comparisonDays, res.error], [0, '2026-11-30 mi5_incomplete:close_row']);
+});
+
+test('prev5: a failed fetch of the latest day stops further requests but keeps cached days within the 5-day range', async () => {
+  const full = parseMi5Rwd(syntheticRwd(100)).minutes;
+  const cached = ['2026-11-27', '2026-11-26', '2026-11-25', '2026-11-24', '2026-11-23'].map((day) => ({ day, minutes: full }));
+  const kv = fakeKV({ 'market-daily:2026-11-30': { v: 1, day: '2026-11-30', prev5: { twse: { comparisonDays: 5, days: cached } } } });
+  const { calls, fetchImpl } = mi5Server({ perDay: { 20261130: new Response('slow down', { status: 429 }) } });
+  const res = await prepareMarketDaily({ health_kv: kv }, { now: () => tpe('2026-12-01T08:00:00'), fetchImpl, sleep: async () => {}, marketClosedStatus: calendar() });
+  assert.deepEqual([res.comparisonDays, res.error], [4, '2026-11-30 http_429']);
+  const prev = kv.json('market-daily:2026-12-01').prev5.twse;
+  assert.deepEqual(prev.days.map((d) => d.day), ['2026-11-27', '2026-11-26', '2026-11-25', '2026-11-24'], '11-23 is the sixth trading day');
+  assert.equal(prev.status, 'partial');
+  assert.equal(calls.filter((u) => u.includes('date=')).length, 1);
+
+  const snapKv = cachedEnv({ daily: { v: 1, day: '2026-12-01', calendar: { closed: false, source: 'twse' }, prev5: { twse: prev } } });
+  const t = (await readMarketSnapshot({ health_kv: snapKv }, {}, tpe('2026-12-01T10:31:00'))).index.twse.turnover;
+  assert.equal(t.comparisonDays, 4);
+  assert.ok(t.volumeRatio > 0 && t.projectedLots > 0);
+});
+
+test('prev5: after a failure, later uncached days are not fetched; cached days on both sides of the gap are kept', async () => {
+  const full = parseMi5Rwd(syntheticRwd(100)).minutes;
+  const cached = ['2026-11-27', '2026-11-25'].map((day) => ({ day, minutes: full }));
+  const kv = fakeKV({ 'market-daily:2026-11-30': { v: 1, day: '2026-11-30', prev5: { twse: { comparisonDays: 2, days: cached } } } });
+  const { calls, fetchImpl } = mi5Server({ perDay: { 20261130: new Response('reset', { status: 503 }), 20261126: syntheticRwd(100), 20261124: syntheticRwd(100) } });
+  const res = await prepareMarketDaily({ health_kv: kv }, { now: () => tpe('2026-12-01T08:00:00'), fetchImpl, sleep: async () => {}, marketClosedStatus: calendar() });
+  assert.deepEqual([res.comparisonDays, res.fetches, res.error], [2, 1, '2026-11-30 http_503']);
+  assert.deepEqual(kv.json('market-daily:2026-12-01').prev5.twse.days.map((d) => d.day), ['2026-11-27', '2026-11-25']);
+  assert.deepEqual(calls.map((u) => /date=(\d{8})/.exec(u)?.[1] ?? 'openapi'), ['20261130', 'openapi']);
+});
+
+test('prev5: OpenAPI fallback only when the target is confirmed as the latest trading day', async () => {
+  const lastModified = 'Mon, 30 Nov 2026 21:22:43 GMT'; // 台北 12/1 05:22，介於 11/27 收盤與 12/1 開盤之間
+  const run = async (marketClosedStatus) => {
+    const kv = fakeKV();
+    const server = mi5Server({ perDay: { 20261127: new Response('reset', { status: 503 }) }, openapi: MI5_OPENAPI, lastModified });
+    await prepareMarketDaily({ health_kv: kv }, { now: () => tpe('2026-12-01T08:00:00'), fetchImpl: server.fetchImpl, sleep: async () => {}, marketClosedStatus });
+    return { prev: kv.json('market-daily:2026-12-01').prev5.twse, calls: server.calls };
+  };
+
+  // 行事曆不明、11/30 沒資料：11/30 可能才是最近交易日，OpenAPI 的資料無法確定是 11/27
+  const unknown = await run(async () => ({ closed: null, reason: null, source: null }));
+  assert.deepEqual([unknown.prev.days.length, unknown.prev.status, unknown.prev.error], [0, 'partial', '2026-11-27 http_503']);
+  assert.ok(!unknown.calls.some((u) => u.startsWith('https://openapi.')), 'no OpenAPI request');
+
+  // 11/27 本身行事曆不明也不行
+  const targetUnknown = await run(async (day) => (day === '2026-11-30' ? { closed: true, reason: '測試休市', source: 'twse' } : { closed: null }));
+  assert.equal(targetUnknown.prev.days.length, 0);
+  assert.ok(!targetUnknown.calls.some((u) => u.startsWith('https://openapi.')));
+
+  // 11/30 確認休市、11/27 確認開市：11/27 就是最近交易日，可以用 OpenAPI
+  const confirmed = await run(calendar({ '2026-11-30': '測試休市' }));
+  assert.deepEqual([confirmed.prev.days[0].day, confirmed.prev.days[0].source], ['2026-11-27', 'twse-mi5mins-openapi']);
+});
