@@ -414,19 +414,22 @@ export function turnoverComparison(cumLots, label, days) {
 export const SECTOR_CODES = Array.from({ length: 33 }, (_, i) => `t${String(i + 1).padStart(2, "0")}`);
 
 /**
- * MIS 回應 → { items: [{ code, name, ...指數欄位 }], errors: { 代碼: error } } 或 { error }；名稱以 MIS 的 n 為準。
- * 整批都不是今天或一列都沒有才算整區失敗；個別類股的問題放 errors，合併時保留該類股舊值。
+ * MIS 回應 → { items: [{ code, name, ...指數欄位 }], errors: { 代碼: error }, names: { 代碼: 名稱 } } 或 { error }；
+ * 名稱以 MIS 的 n 為準。整批都不是今天或一列都沒有才算整區失敗；個別類股的問題放 errors，合併時保留該類股舊值。
+ * names 記解析失敗那幾列的名稱（MIS 有給才有）：這些類股沒有值，但收盤完整性檢查仍要算它們。
  */
 export function parseMisSectors(json, today) {
   const rows = Array.isArray(json?.msgArray) ? json.msgArray : [];
   const items = [];
   const errors = {};
+  const names = {};
   let notToday = null;
   for (const row of rows) {
     if (!SECTOR_CODES.includes(row?.c)) continue;
     const fields = parseMisIndexRow(row, today);
     if (fields.error) {
       errors[row.c] = fields.error;
+      if (row.n) names[row.c] = String(row.n);
       if (fields.error === "mis_not_today") notToday = fields.sourceDay;
       continue;
     }
@@ -434,7 +437,7 @@ export function parseMisSectors(json, today) {
     items.push({ code: row.c, name: String(row.n || row.c), ...rest });
   }
   if (!items.length) return notToday ? { error: "mis_not_today", sourceDay: notToday } : { error: "mis_missing_row" };
-  return { items, errors };
+  return { items, errors, names };
 }
 
 /**
@@ -442,6 +445,7 @@ export function parseMisSectors(json, today) {
  * 昨收／開高低缺值的沿用上一筆、該檔標 partial 並列出 missing。
  * 解析失敗又沒有上一筆可保留的類股（例如當天第一次抓），錯誤放 itemErrors、整塊標 partial，不讓它無聲消失。
  * itemErrors 只在該代碼這一輪解析成功時清除；之後漏列或又解析失敗都留著，原因改成這一輪的。
+ * itemNames 跟著 itemErrors 記這些類股的名稱（MIS 有給過就留著），收盤時它們也算已知類股。
  * 逐檔 asOf 留著，讀取時逐檔判斷 freshness 再彙總。
  */
 export function mergeSectors(prev, parsed, fetchedAt, source = "twse-mis") {
@@ -452,17 +456,25 @@ export function mergeSectors(prev, parsed, fetchedAt, source = "twse-mis") {
   const itemErrors = {};
   for (const code of Object.keys(keep.itemErrors || {})) itemErrors[code] = parsed.errors?.[code] || "mis_missing_row";
   for (const [code, error] of Object.entries(parsed.errors || {})) if (!byCode.has(code)) itemErrors[code] = error;
+  const itemNames = {};
+  for (const code of Object.keys(itemErrors)) {
+    const name = parsed.names?.[code] || keep.itemNames?.[code];
+    if (name) itemNames[code] = name;
+  }
   for (const it of parsed.items) {
     const old = byCode.get(it.code);
     if (old?.asOf && it.asOf < old.asOf) { byCode.set(it.code, { ...old, error: "source_time_regressed" }); continue; }
     delete itemErrors[it.code];
+    delete itemNames[it.code];
     const next = { ...it };
     const missing = keepMissing(next, old, OPTIONAL_INDEX_FIELDS, "prevClose");
     byCode.set(it.code, missing.length ? { ...next, status: "partial", missing } : next);
   }
   const items = [...byCode.values()].sort((a, b) => a.code.localeCompare(b.code));
   const asOf = items.reduce((max, it) => (it.asOf > max ? it.asOf : max), "");
-  if (Object.keys(itemErrors).length) return { source, asOf, fetchedAt: fetchedIso, status: "partial", itemErrors, items };
+  if (Object.keys(itemErrors).length) {
+    return { source, asOf, fetchedAt: fetchedIso, status: "partial", itemErrors, ...(Object.keys(itemNames).length ? { itemNames } : {}), items };
+  }
   return { source, asOf, fetchedAt: fetchedIso, status: "ok", items };
 }
 

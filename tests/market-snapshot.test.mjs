@@ -1325,7 +1325,8 @@ test('close fill: source time is checked before completeness — an older report
   const kept = kv.json('market-daily:2026-12-01').final.twse;
   assert.deepEqual([kept.asOf, kept.cumLots, kept.error], ['2026-12-01T05:29:55.000Z', 11000000, 'mi5_incomplete:close_row,cumValueMillion']);
 
-  // 反過來：舊的有金額、新的沒有 → 同一分鐘逐欄合併，較新的列缺的金額由舊列補上，缺項不變多
+  // 反過來：舊的有金額、新的沒有。秒數不同不互補（13:29:50 的金額不是 13:29:55 的）；
+  // 整列換成新的會多缺金額，合併結果過 judgeCandidate 判為 less_complete，保留舊的那份
   const kv2 = fakeKV({ 'market-daily:2026-12-01': { v: 1, day: '2026-12-01', calendar: { closed: false, source: 'twse' } } });
   const at2 = (hm) => fillMarketClose({ health_kv: kv2 }, { now: () => tpe(`2026-12-01T${hm}:00`), fetchImpl: async () => json(body), sleep: async () => {} });
   body = rwdRows([['09:01:00', 100, 1, 1], ['13:29:50', 10400000, 4700000, 370000]]);
@@ -1333,7 +1334,28 @@ test('close fill: source time is checked before completeness — an older report
   body = rwdRows([['09:01:00', 100, 1, 1], ['13:29:55', 10511004, 4800000, '']]);
   await at2('14:30');
   const kept2 = kv2.json('market-daily:2026-12-01').final.twse;
-  assert.deepEqual([kept2.asOf, kept2.cumLots, kept2.cumValueMillion, kept2.error], ['2026-12-01T05:29:55.000Z', 10511004, 370000, 'mi5_incomplete:close_row']);
+  assert.deepEqual([kept2.asOf, kept2.cumLots, kept2.cumValueMillion, kept2.error], ['2026-12-01T05:29:50.000Z', 10400000, 370000, 'mi5_incomplete:close_row']);
+
+  // 同一秒（13:29:55）的兩列才逐欄互補：金額由另一份同秒的報表補上
+  body = rwdRows([['09:01:00', 100, 1, 1], ['13:29:55', 10511004, 4800000, 371000]]);
+  await at2('15:00');
+  body = rwdRows([['09:01:00', 100, 1, 1], ['13:29:55', 10511004, '', '']]);
+  await at2('15:30');
+  const same = kv2.json('market-daily:2026-12-01').final.twse;
+  assert.deepEqual([same.asOf, same.cumLots, same.cumTrades, same.cumValueMillion], ['2026-12-01T05:29:55.000Z', 10511004, 4800000, 371000]);
+});
+
+test('close fill: a merge that leaves the newest minute without a value is less complete — the stored summary keeps its value', async () => {
+  const kv = fakeKV({ 'market-daily:2026-12-01': { v: 1, day: '2026-12-01', calendar: { closed: false, source: 'twse' } } });
+  let body = rwdRows([['09:01:00', 100, 1, 1], ['13:20:00', 9000000, 4000000, 700]]);
+  const at = (hm) => fillMarketClose({ health_kv: kv }, { now: () => tpe(`2026-12-01T${hm}:00`), fetchImpl: async () => json(body), sleep: async () => {} });
+  assert.deepEqual((await at('14:00')).partial.twse, ['close_row']);
+
+  // 較新的報表多了 13:25，但那一分鐘缺金額：合併後缺 close_row＋金額，比已存的多一項，不採用
+  body = rwdRows([['09:01:00', 100, 1, 1], ['13:20:00', 9000000, 4000000, 700], ['13:25:00', 9500000, 4200000, '']]);
+  assert.deepEqual((await at('14:30')).partial.twse, ['close_row']);
+  const kept = kv.json('market-daily:2026-12-01').final.twse;
+  assert.deepEqual([kept.asOf, kept.cumLots, kept.cumValueMillion, kept.minutes.at(-1)[0]], ['2026-12-01T05:20:00.000Z', 9000000, 700, '13:20']);
 });
 
 test('prev5 merge: an older intraday prep is rejected before day counts are compared', async () => {

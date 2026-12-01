@@ -1163,19 +1163,26 @@ test('per-field merge: MI_INDEX rows merge by name — a blank change keeps the 
   assert.deepEqual([merged['鋼鐵類指數'].close, merged['食品類指數'].change], [113.95, -6.25]);
 });
 
-test('per-field merge: a MI_5MINS minute from an older report never overrides the newer source time; null cells fall back', async () => {
+test('per-field merge: a MI_5MINS minute from an older report never overrides the newer source time; cells fill only from the same source second', async () => {
   const kv = fakeKV(closeDay());
   let body = MI5_DAY;
   const { fetchImpl } = closeServer({ miIndex: () => json(NO_DATA), taifex: () => new Response(TAIFEX_INTRADAY) });
   const mi5 = async (url) => (url.includes('MI_5MINS') ? json(body) : fetchImpl(url));
-  // 先收到少了金額欄的完整報表，再收到停在 13:29:55 的舊報表
+  // 先收到少了金額欄的完整報表，再收到停在 13:29:55 的舊報表：兩列都標 13:30，但 13:29:55 的金額不是收盤金額
   body = { ...MI5_DAY, data: MI5_DAY.data.map((r) => [...r.slice(0, 7), '']) };
   assert.deepEqual((await closeRun(kv, '14:00', mi5)).partial, { twse: ['cumValueMillion'] });
   body = mi5Until('13:29:55');
-  await closeRun(kv, '15:00', mi5);
+  assert.deepEqual((await closeRun(kv, '15:00', mi5)).partial, { twse: ['cumValueMillion'] }, 'still partial — keeps retrying');
   const f = kv.json('market-daily:2026-11-30').final.twse;
-  assert.deepEqual([f.minutes.at(-1)[4], f.cumValueMillion != null, f.asOf], ['13:30:00', true, '2026-11-30T05:30:00.000Z']);
-  assert.equal(f.status, 'ok');
+  assert.deepEqual([f.minutes.at(-1)[4], f.cumValueMillion, f.asOf, f.status], ['13:30:00', null, '2026-11-30T05:30:00.000Z', 'partial']);
+
+  // 同一秒的列才互補：補上 13:30:00 有金額的報表就定案（寫入額度留給收盤收尾，19:30 落地）
+  body = MI5_DAY;
+  const r1530 = await closeRun(kv, '15:30', mi5);
+  assert.deepEqual([r1530.filled.includes('twse'), r1530.cumValueMillion], [true, 995597]);
+  await closeRun(kv, '19:30', mi5);
+  const done = kv.json('market-daily:2026-11-30').final.twse;
+  assert.deepEqual([done.minutes.at(-1)[4], done.cumValueMillion, done.status], ['13:30:00', 995597, 'ok']);
 });
 
 test('futures expiry: the expiring contract closes at 13:30 on its last trading day (third Wednesday, or the postponed day)', () => {
@@ -1278,6 +1285,64 @@ test('sectors: an item error survives a missing row and a whole-batch failure, a
   // t13 這一輪解析成功才清掉
   const back = mergeSectors(again, parseMisSectors(MIS, TODAY), tpe('2026-12-01T10:55:20'));
   assert.deepEqual([back.status, 'itemErrors' in back, back.items.map((it) => it.code)], ['ok', false, ['t01', 't13', 't24']]);
+});
+
+test('sectors: a sector that only ever failed to parse still counts — the close report omitting it keeps the block partial and retrying', async () => {
+  // 盤中第一次就缺價（t13 有名稱），之後也沒恢復；沒有前一交易日的官方清單；官方收盤報表也漏了它
+  const noPrice = MIS.msgArray.map((r) => (r?.c === 't13' ? { ...r, z: '-' } : r));
+  const sectors = mergeSectors(null, parseMisSectors({ ...MIS, msgArray: noPrice }, TODAY), tpe('2026-12-01T13:30:20'));
+  assert.deepEqual([sectors.items.map((it) => it.code), sectors.itemErrors, sectors.itemNames], [['t01', 't24'], { t13: 'mis_missing_fields:price' }, { t13: '電子工業類指數' }]);
+  // 之後漏列：名稱照樣留著
+  const dropped = mergeSectors(sectors, parseMisSectors({ ...MIS, msgArray: MIS.msgArray.filter((r) => r?.c !== 't13') }, TODAY), tpe('2026-12-01T13:31:20'));
+  assert.deepEqual([dropped.itemErrors, dropped.itemNames], [{ t13: 'mis_missing_row' }, { t13: '電子工業類指數' }]);
+
+  const market = { sectors: { ...dropped, items: dropped.items.map((it) => ({ ...it, asOf: AT_CLOSE })) } };
+  const kv = fakeKV({ [`intraday:${TODAY}`]: { v: 1, day: TODAY, bars: {}, market }, [`market-daily:${TODAY}`]: dailyWithWeights() });
+  const report = { ...miIndexWithout('電子工業類指數'), date: '20261201' };
+  const fetchImpl = async (url) => {
+    if (url.includes('MI_INDEX')) return json(report);
+    if (url.includes('MI_5MINS')) return json(NO_DATA);
+    return new Response('Bad Gateway', { status: 502 });
+  };
+  const run = (hm) => fillMarketClose({ health_kv: kv }, { now: () => tpe(`${TODAY}T${hm}:00`), fetchImpl, sleep: async () => {} });
+  const r = await run('14:00');
+  assert.deepEqual(r.partial?.sectors, ['電子工業類指數']);
+  const final = kv.json(`market-daily:${TODAY}`).final.sectors;
+  assert.deepEqual([final.status, final.missing], ['partial', ['電子工業類指數']]);
+
+  const out = (await readMarketSnapshot({ health_kv: kv }, { sections: ['sectors'] }, tpe(`${TODAY}T15:10:00`))).sectors;
+  assert.deepEqual([out.status, out.finalized], ['partial', false]);
+  assert.match(out.finalReason, /電子工業類指數/);
+
+  // 讀取端自己也對一次：就算存下的 final 沒有記 missing，漏列的已知類股一樣不能 finalized
+  const { missing, error, ...clean } = final;
+  const kv2 = fakeKV({ [`intraday:${TODAY}`]: { v: 1, day: TODAY, bars: {}, market }, [`market-daily:${TODAY}`]: dailyWithWeights({ final: { sectors: { ...clean, status: 'ok' } } }) });
+  const out2 = (await readMarketSnapshot({ health_kv: kv2 }, { sections: ['sectors'] }, tpe(`${TODAY}T15:10:00`))).sectors;
+  assert.deepEqual([out2.status, out2.finalized], ['partial', false]);
+  assert.match(out2.finalReason, /電子工業類指數/);
+
+  // 官方補上這一列才算齊
+  report.tables = MI_INDEX.tables;
+  assert.ok((await run('15:00')).filled?.includes('sectors'));
+});
+
+test('sectors: a failing sector without a name is checked by count — each unmatched official row covers one, otherwise the code stays missing', async () => {
+  const noName = MIS.msgArray.map((r) => (r?.c === 't13' ? { ...r, z: '-', n: '' } : r));
+  const sectors = mergeSectors(null, parseMisSectors({ ...MIS, msgArray: noName }, TODAY), tpe('2026-12-01T13:30:20'));
+  assert.deepEqual([sectors.itemErrors, 'itemNames' in sectors], [{ t13: 'mis_missing_fields:price' }, false]);
+  const market = { sectors: { ...sectors, items: sectors.items.map((it) => ({ ...it, asOf: AT_CLOSE })) } };
+  // 官方報表只有盤中那兩檔：沒有多出來的列可以對上 t13
+  const onlyKnown = { ...MI_INDEX, date: '20261201', tables: MI_INDEX.tables.map((t) => ({ ...t, data: t.data.filter((row) => ['水泥類指數', '半導體類指數'].includes(row[0])) })) };
+  const kv = fakeKV({ [`intraday:${TODAY}`]: { v: 1, day: TODAY, bars: {}, market }, [`market-daily:${TODAY}`]: dailyWithWeights() });
+  const fetchImpl = async (url) => (url.includes('MI_INDEX') ? json(onlyKnown) : url.includes('MI_5MINS') ? json(NO_DATA) : new Response('x', { status: 502 }));
+  const r = await fillMarketClose({ health_kv: kv }, { now: () => tpe(`${TODAY}T14:00:00`), fetchImpl, sleep: async () => {} });
+  assert.deepEqual(r.partial?.sectors, ['t13']);
+  // 完整報表多出電子工業類指數等列，足以抵 t13
+  const kv2 = fakeKV({ [`intraday:${TODAY}`]: { v: 1, day: TODAY, bars: {}, market }, [`market-daily:${TODAY}`]: dailyWithWeights() });
+  const full = { ...MI_INDEX, date: '20261201' };
+  const fetchFull = async (url) => (url.includes('MI_INDEX') ? json(full) : url.includes('MI_5MINS') ? json(NO_DATA) : new Response('x', { status: 502 }));
+  const r2 = await fillMarketClose({ health_kv: kv2 }, { now: () => tpe(`${TODAY}T14:00:00`), fetchImpl: fetchFull, sleep: async () => {} });
+  assert.ok(r2.filled?.includes('sectors'));
 });
 
 test('after the close: an item that kept an old value with an error is stale, not closed — sectors without an official close and weights alike', async () => {

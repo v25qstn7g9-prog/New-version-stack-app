@@ -664,14 +664,19 @@ function mergeFields(old, cur) {
   return out;
 }
 
-/** MI_5MINS 同一分鐘逐欄合併：來源時間較新的那列優先，它缺的欄位用另一列補。 */
+/**
+ * MI_5MINS 同一分鐘標籤的兩列：只有來源秒數相同（同一筆 5 秒資料）才逐欄互補。
+ * 秒數不同就是不同時刻的累計值，整列用較新的，缺的欄位留空；13:29:55 的金額不能當 13:30 的收盤金額。
+ * 沒有秒數的舊格式無從判斷是不是同一筆，也不互補。
+ */
 function mergeMinuteRows(old, cur) {
   const byLabel = new Map((old || []).map((r) => [r[0], r]));
   for (const r of cur) {
     const o = byLabel.get(r[0]);
     if (!o) { byLabel.set(r[0], r); continue; }
-    const [a, b] = (r[4] || "") >= (o[4] || "") ? [r, o] : [o, r];
-    byLabel.set(r[0], Array.from({ length: Math.max(a.length, b.length) }, (_, i) => a[i] ?? b[i] ?? null));
+    const sameSecond = typeof r[4] === "string" && r[4] === o[4];
+    if (!sameSecond) { byLabel.set(r[0], (r[4] || "") >= (o[4] || "") ? r : o); continue; }
+    byLabel.set(r[0], Array.from({ length: Math.max(r.length, o.length) }, (_, i) => r[i] ?? o[i] ?? null));
   }
   return [...byLabel.values()].sort((x, y) => labelToMinute(x[0]) - labelToMinute(y[0]));
 }
@@ -681,7 +686,10 @@ function mergeMinuteRows(old, cur) {
  *   fetch  → { data } | { noData } | { error }
  *   merge  同一天同一列（分鐘／類股／合約）逐欄合併，新報表缺的欄位保留舊值，不整份替換
  *   fields 合併後的資料 → 存進 final 的欄位（含 asOf）
+ *   data   已存的 final → merge 用的資料（不含 asOf、狀態等欄位）
+ *   at     來源時間（ms），給 judgeCandidate 比新舊
  *   gaps   跟已知集合比還缺什麼；空陣列才算定案，否則之後的排程再補
+ * 合併結果要再跟已存的比一次（judgeCandidate：時間倒退或缺項變多就不採用），合併不能讓資料變得更不完整。
  */
 const FINAL = {
   twse: {
@@ -693,6 +701,8 @@ const FINAL = {
       return got.minutes ? { data: { minutes: got.minutes } } : got;
     },
     merge: (kept, data) => ({ minutes: mergeMinuteRows(kept?.minutes, data.minutes) }),
+    data: (f) => ({ minutes: f.minutes }),
+    at: (day, f) => minutesSourceMs(day, f.minutes),
     fields(day, { minutes }) {
       const last = minutes[minutes.length - 1];
       return {
@@ -718,13 +728,10 @@ const FINAL = {
       for (const [name, v] of Object.entries(data.items)) items[name] = mergeFields(items[name], v);
       return { items };
     },
+    data: (f) => ({ items: f.items }),
+    at: (day, f) => Date.parse(f.asOf || ""),
     fields: (day, { items }) => ({ asOf: new Date(`${day}T13:30:00+08:00`).toISOString(), items }),
-    // 已知類股（盤中出現過＋前一交易日官方清單）沒有列，或有列缺漲跌，都還不算定案。
-    gaps(f, known) {
-      const noRow = [...known].filter((name) => !f.items[name]);
-      const noChange = Object.entries(f.items).filter(([, v]) => v.change == null || v.changePct == null).map(([name]) => name);
-      return [...noRow, ...noChange];
-    },
+    gaps: (f, known) => sectorGaps(f.items, known),
   },
   futures: {
     source: TAIFEX_SOURCE,
@@ -742,6 +749,8 @@ const FINAL = {
       const old = Object.fromEntries(["contractMonth", "price", ...FUTURES_FINAL_FIELDS].map((k) => [k, kept[k] ?? null]));
       return mergeFields(old, data);
     },
+    data: (f) => Object.fromEntries(["contractMonth", "price", ...FUTURES_FINAL_FIELDS].map((k) => [k, f[k] ?? null])),
+    at: (day, f) => Date.parse(f.asOf || ""),
     fields: (day, data) => ({ asOf: new Date(`${day}T${futuresCloseLabel(futuresSession(day, data.contractMonth))}:00+08:00`).toISOString(), ...data }),
     gaps: (f) => FUTURES_FINAL_FIELDS.filter((k) => f[k] == null),
   },
@@ -755,18 +764,46 @@ const FINAL_META = ["fetchedAt", "status", "error", "missing"];
 const finalData = (f) => JSON.stringify(Object.entries(f || {}).filter(([k]) => !FINAL_META.includes(k)));
 const finalMeta = (f) => JSON.stringify([f?.status, f?.error, f?.missing]);
 
-/** 已知類股：今天盤中出現過的，加上 KV 裡最近一份前一交易日的官方清單。 */
+/**
+ * 類股收盤報表還缺什麼：
+ *   - 已知名稱沒有列；
+ *   - 只知道代碼、不知道名稱的（盤中解析失敗且 MIS 沒給名稱）：報表裡沒對上已知名稱的列一列抵一檔，不夠就列代碼；
+ *   - 有列但缺漲跌。
+ */
+function sectorGaps(items, known) {
+  const noRow = [...known.names].filter((name) => !items[name]);
+  const spare = Object.keys(items).filter((name) => !known.names.has(name)).length;
+  const unmatched = known.unnamed.slice(spare);
+  const noChange = Object.entries(items).filter(([, v]) => v.change == null || v.changePct == null).map(([name]) => name);
+  return [...noRow, ...unmatched, ...noChange];
+}
+
+/**
+ * 已知類股：今天盤中出現過的（含解析失敗、只留在 itemErrors 的），加上 KV 裡最近一份前一交易日的官方清單。
+ * 回傳 { names, unnamed }：unnamed 是解析失敗又沒有名稱的代碼，只能按數量檢查。
+ */
+function intradaySectorNames(block) {
+  const names = new Set((block?.items || []).map((it) => it.name));
+  const unnamed = [];
+  for (const code of Object.keys(block?.itemErrors || {})) {
+    const name = block.itemNames?.[code];
+    if (name) names.add(name);
+    else unnamed.push(code);
+  }
+  return { names, unnamed };
+}
+
 async function knownSectorNames(env, day, intraday) {
-  const names = new Set((intraday?.market?.sectors?.items || []).map((it) => it.name));
+  const known = intradaySectorNames(intraday?.market?.sectors);
   for (let i = 1; i <= KV_LOOKBACK_DAYS; i++) {
     const d = shiftDay(day, -i);
     if (isWeekend(d)) continue;
     const items = (await readJson(env, DAILY_PREFIX + d))?.final?.sectors?.items;
     if (!items || !Object.keys(items).length) continue;
-    for (const name of Object.keys(items)) names.add(name);
+    for (const name of Object.keys(items)) known.names.add(name);
     break;
   }
-  return names;
+  return known;
 }
 
 /**
@@ -830,7 +867,12 @@ export async function fillMarketClose(env, deps = {}) {
       }
       continue;
     }
-    const block = { source: src.source, fetchedAt, status: "ok", ...src.fields(p.day, src.merge(src.has(kept) ? kept : null, got.data)) };
+    const merged = src.fields(p.day, src.merge(src.has(kept) ? kept : null, got.data));
+    // 合併後缺得比已存的多（例如較新的分鐘缺金額）或來源時間倒退：保留已存的資料，只更新抓取時間與缺項。
+    const verdict = src.has(kept)
+      ? judgeCandidate({ at: src.at(p.day, kept), missing: gapsOf(key, kept).length }, { at: src.at(p.day, merged), missing: gapsOf(key, merged).length })
+      : "take";
+    const block = { source: src.source, fetchedAt, status: "ok", ...(verdict === "take" || verdict === "same" ? merged : src.fields(p.day, src.data(kept))) };
     const missing = gapsOf(key, block);
     if (missing.length) Object.assign(block, { status: "partial", missing, error: `${src.prefix}_incomplete:${missing.join(",")}` });
     const newData = finalData(block) !== finalData(kept);
@@ -1155,7 +1197,10 @@ function sectorsBlock(block, day, daily, state, now) {
   const pending = merged.filter((it) => it.source !== final.source);
   const partial = merged.filter((it) => it.source === final.source && !it.finalized);
   // 已知類股 MI_INDEX 沒有列、或有列但漲跌缺值（final.missing）：有的收盤價照用，整塊 partial，等排程補齊。
-  const incomplete = final.missing?.length ? `證交所 MI_INDEX 還缺 ${final.missing.join("、")} 的收盤列或漲跌，排程會再補。` : null;
+  // 盤中解析失敗、只留在 itemErrors 的類股也要有收盤列；收盤補抓時已算進 final.missing，讀取端再對一次。
+  const absent = sectorGaps(final.items, intradaySectorNames(block)).filter((name) => !final.items[name]);
+  const lacking = [...new Set([...(final.missing || []), ...absent])];
+  const incomplete = lacking.length ? `證交所 MI_INDEX 還缺 ${lacking.join("、")} 的收盤列或漲跌，排程會再補。` : null;
   if (!pending.length && !partial.length && !incomplete) return { ...blockMeta(final, "closed"), day, finalized: true, items: merged };
   const notes = [
     pending.length ? `證交所 MI_INDEX 沒有 ${pending.map((it) => it.name).join("、")} 的收盤值，這幾檔是盤中最後一筆（finalized false）。` : null,
