@@ -440,6 +440,7 @@ export function parseMisSectors(json, today) {
 /**
  * 類股按代碼合併。這一分鐘沒回、解析失敗或來源時間倒退的類股保留上一筆並附 error；
  * 昨收／開高低缺值的沿用上一筆、該檔標 partial 並列出 missing。
+ * 解析失敗又沒有上一筆可保留的類股（例如當天第一次抓），錯誤放 itemErrors、整塊標 partial，不讓它無聲消失。
  * 逐檔 asOf 留著，讀取時逐檔判斷 freshness 再彙總。
  */
 export function mergeSectors(prev, parsed, fetchedAt, source = "twse-mis") {
@@ -447,6 +448,7 @@ export function mergeSectors(prev, parsed, fetchedAt, source = "twse-mis") {
   const keep = prev && typeof prev === "object" ? prev : { items: [] };
   if (!parsed || parsed.error) return { ...keep, source, fetchedAt: fetchedIso, status: "stale", error: parsed?.error || "fetch_failed" };
   const byCode = new Map((keep.items || []).map((it) => [it.code, { ...it, error: parsed.errors?.[it.code] || "mis_missing_row" }]));
+  const itemErrors = Object.fromEntries(Object.entries(parsed.errors || {}).filter(([code]) => !byCode.has(code)));
   for (const it of parsed.items) {
     const old = byCode.get(it.code);
     if (old?.asOf && it.asOf < old.asOf) { byCode.set(it.code, { ...old, error: "source_time_regressed" }); continue; }
@@ -456,6 +458,7 @@ export function mergeSectors(prev, parsed, fetchedAt, source = "twse-mis") {
   }
   const items = [...byCode.values()].sort((a, b) => a.code.localeCompare(b.code));
   const asOf = items.reduce((max, it) => (it.asOf > max ? it.asOf : max), "");
+  if (Object.keys(itemErrors).length) return { source, asOf, fetchedAt: fetchedIso, status: "partial", itemErrors, items };
   return { source, asOf, fetchedAt: fetchedIso, status: "ok", items };
 }
 
@@ -577,10 +580,12 @@ export function mergeWeights(prev, parsed, twse, fetchedAt, source = "twse-mis")
     const q = parsed.stocks?.[code];
     const old = before.get(code);
     const regressed = old?.price > 0 && old.asOf && q?.asOf && q.asOf < old.asOf;
+    // 錯誤照實際缺的寫：沒有列、沒有成交價、沒有昨收（算不出漲跌幅）是不同原因。
+    const problem = !q ? "mis_missing_row" : !(q.price > 0) ? "no_trade_price" : !(q.prevClose > 0) ? "mis_missing_fields:prevClose" : regressed ? "source_time_regressed" : null;
     let quote;
-    if (q?.price > 0 && q?.prevClose > 0 && !regressed) quote = { price: q.price, prevClose: q.prevClose, asOf: q.asOf };
-    else if (old?.price > 0) quote = { price: old.price, prevClose: old.prevClose, asOf: old.asOf, error: regressed ? "source_time_regressed" : q ? "no_trade_price" : "mis_missing_row" };
-    else quote = { price: null, prevClose: q?.prevClose ?? null, asOf: q?.asOf ?? null, error: q ? "no_trade_price" : "mis_missing_row" };
+    if (!problem) quote = { price: q.price, prevClose: q.prevClose, asOf: q.asOf };
+    else if (old?.price > 0) quote = { price: old.price, prevClose: old.prevClose, asOf: old.asOf, error: problem };
+    else quote = { price: q?.price > 0 ? q.price : null, prevClose: q?.prevClose ?? null, asOf: q?.asOf ?? null, error: problem };
     const pct = quote.price > 0 && quote.prevClose > 0 ? (quote.price - quote.prevClose) / quote.prevClose : null;
     return {
       code, name,

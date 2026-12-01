@@ -967,16 +967,26 @@ const blockMeta = (block, status) => ({
 });
 
 /**
- * 逐筆狀態（時段內：有 error 或來源時間太舊就是 stale；缺欄位沿用舊值的是 partial）再彙總：
- * 整塊本身不是 ok 就照整塊；全部過期 stale；有任何一筆不是 ok 就 partial，過期的列在 staleCodes。
+ * 收盤後的逐筆狀態：保留舊值附 error 的是 stale，缺欄位沿用的是 partial，其餘才是 closed。
  */
-function rollupItems(blockStatus, items, state, now) {
-  const marked = items.map((it) => ({ ...it, status: blockStatus === "closed" ? "closed" : freshness(it, state, now) }));
-  if (blockStatus !== "ok") return { status: blockStatus, items: marked };
+const closedItemStatus = (it) => (it.error ? "stale" : it.status === "partial" ? "partial" : "closed");
+
+/**
+ * 逐筆狀態（時段內：有 error 或來源時間太舊就是 stale；缺欄位沿用舊值的是 partial；收盤後見 closedItemStatus）再彙總：
+ * 整塊是 stale／suspect 就照整塊；全部過期 stale；有任何一筆不齊、或有解析失敗卻沒有舊值的項目（itemErrors），
+ * 整塊就是 partial，過期的列在 staleCodes。
+ */
+function rollupItems(blockStatus, items, state, now, itemErrors = null) {
+  const closed = blockStatus === "closed";
+  const marked = items.map((it) => ({ ...it, status: closed ? closedItemStatus(it) : freshness(it, state, now) }));
+  // 整塊 stale／suspect：時段外 freshness 會回 closed，逐筆跟著整塊，不顯示成正常收盤。
+  if (!["ok", "partial", "closed"].includes(blockStatus)) return { status: blockStatus, items: marked.map((it) => (it.status === "closed" ? { ...it, status: blockStatus } : it)) };
+  const errorsOut = itemErrors && Object.keys(itemErrors).length ? { itemErrors } : {};
   const staleCodes = marked.filter((it) => it.status === "stale" || it.status === "suspect").map((it) => it.code);
-  if (staleCodes.length && staleCodes.length === marked.length) return { status: "stale", staleCodes, items: marked };
-  if (!marked.some((it) => it.status !== "ok")) return { status: "ok", items: marked };
-  return { status: "partial", ...(staleCodes.length ? { staleCodes } : {}), items: marked };
+  if (staleCodes.length && staleCodes.length === marked.length) return { status: "stale", staleCodes, ...errorsOut, items: marked };
+  const settled = closed ? "closed" : "ok";
+  if (blockStatus !== "partial" && !errorsOut.itemErrors && marked.every((it) => it.status === settled)) return { status: settled, items: marked };
+  return { status: "partial", ...(staleCodes.length ? { staleCodes } : {}), ...errorsOut, items: marked };
 }
 
 /**
@@ -999,12 +1009,17 @@ function asOfToday(out, { day, failure }, state, now, session = "open") {
 }
 
 /**
- * 盤中用 MIS，逐檔判斷 freshness。收盤後逐檔換成 MI_INDEX 官方收盤值（finalized／source／asOf 逐檔標）；
- * MI_INDEX 沒有開高低與昨收，這幾欄沿用盤中最後一筆，另以 intraday 標出來源與時間。
- * 官方值沒涵蓋全部類股時整塊維持 partial，不冒充已定案。
- * 合併取盤中與官方的聯集：盤中只收到部分類股時，官方有、盤中沒有的類股照官方值補上（沒有開高低）。
+ * 盤中用 MIS，逐檔判斷 freshness。收盤後逐檔換成 MI_INDEX 官方收盤值；每一檔照自己的欄位標：
+ *   - 收盤價、漲跌、漲跌幅來自 MI_INDEX（source／asOf 是官方的）。官方列缺漲跌時，用官方收盤價與昨收重算
+ *     （列在 computed），不沿用盤中漲跌——盤中漲跌可能跟收盤價方向相反。
+ *   - 昨收、開高低 MI_INDEX 沒有，用盤中最後一筆（intraday.fields 列出來源與時間）。盤中最後一筆早於 13:30、
+ *     該檔盤中有 error，或這幾欄缺值，開高低就不一定是全日值。
+ * 只有官方三欄齊、盤中四欄齊且是 13:30 之後的值，該檔才 finalized／closed；否則 partial 並列出原因。
+ * 整塊要每一檔都定案、且官方報表沒有缺列缺漲跌（final.missing）才 finalized。
+ * 合併取盤中與官方的聯集：官方有、盤中沒有的類股照官方值補上，沒有昨收與開高低，所以是 partial。
  */
 const SECTOR_INTRADAY_FIELDS = ["prevClose", "open", "high", "low"];
+const SECTOR_OFFICIAL_FIELDS = ["change", "changePct"];
 
 /** 收盤定案的讀取：有值的才當定案；只記了失敗原因、或欄位不齊的，回 pending 說明。 */
 function finalOf(key, daily, day) {
@@ -1014,39 +1029,74 @@ function finalOf(key, daily, day) {
   return { final: raw, pendingReason: null, pendingError: null };
 }
 
+function closedSectorItem(it, f, final, block, day) {
+  const official = { price: f.close, change: f.change ?? null, changePct: f.changePct ?? null };
+  const fromIntraday = Object.fromEntries(SECTOR_INTRADAY_FIELDS.map((k) => [k, it?.[k] ?? null]));
+  const computed = [];
+  // 昨收盤中沒有：用官方收盤價 − 官方漲跌推回。
+  if (fromIntraday.prevClose == null && f.close > 0 && f.change != null) {
+    fromIntraday.prevClose = Math.round((f.close - f.change) * 100) / 100;
+    computed.push("prevClose");
+  }
+  // 官方漲跌缺：用官方收盤價與昨收重算，不沿用盤中漲跌（方向可能跟收盤價相反）。
+  const re = f.close > 0 && fromIntraday.prevClose > 0 ? priceChange(f.close, fromIntraday.prevClose) : null;
+  for (const k of SECTOR_OFFICIAL_FIELDS) {
+    if (official[k] == null && re?.[k] != null) { official[k] = re[k]; computed.push(k); }
+  }
+  const values = { ...official, ...fromIntraday };
+  // missing：官方報表沒給的欄位（即使已重算）＋最後仍沒有值的欄位。
+  const missing = [...new Set([...SECTOR_OFFICIAL_FIELDS.filter((k) => f[k] == null), ...Object.keys(values).filter((k) => values[k] == null)])];
+  const notes = [];
+  const recomputed = computed.filter((k) => k !== "prevClose");
+  if (recomputed.length) notes.push(`證交所 MI_INDEX 這一列沒有${recomputed.join("、")}，用官方收盤價與昨收重算。`);
+  if (!it) notes.push("盤中沒有這一檔，開高低沒有來源。");
+  else {
+    const at = Date.parse(it.asOf || "");
+    const p = Number.isFinite(at) ? taipeiParts(new Date(at)) : null;
+    if (it.missing?.length) notes.push(`盤中最後一筆缺 ${it.missing.join("、")}，是沿用更早的值。`);
+    if (it.error) notes.push(`盤中最後一次抓取失敗（${it.error}），昨收與開高低是更早的值。`);
+    else if (!p || p.day !== day || p.minuteOfDay < CLOSE_MINUTE) notes.push(`盤中最後一筆是 ${p ? p.label : "未知時間"}，早於 13:30，開高低不一定是全日值。`);
+  }
+  const done = !missing.length && !notes.length;
+  const intradayFields = SECTOR_INTRADAY_FIELDS.filter((k) => it?.[k] != null);
+  return {
+    code: it?.code ?? null, name: it?.name ?? null, source: final.source, asOf: final.asOf,
+    status: done ? "closed" : "partial", finalized: done,
+    price: values.price, prevClose: values.prevClose, change: values.change, changePct: values.changePct,
+    open: values.open, high: values.high, low: values.low,
+    officialFields: ["price", ...SECTOR_OFFICIAL_FIELDS.filter((k) => f[k] != null)],
+    ...(computed.length ? { computed } : {}),
+    ...(intradayFields.length ? { intraday: { source: block.source, asOf: it.asOf, fields: intradayFields } } : {}),
+    ...(missing.length ? { missing } : {}),
+    ...(notes.length ? { note: notes.join("") } : {}),
+  };
+}
+
 function sectorsBlock(block, day, daily, state, now) {
   const { final, pendingReason, pendingError } = finalOf("sectors", daily, day);
   const items = block?.items || [];
   if (!items.length && !final) return missingBlock(day, state, now, { items: [], ...(pendingError ? { error: pendingError } : {}) });
   const live = items.length && day === state.today ? freshness(block, state, now) : "closed";
-  if (live !== "closed") return { ...blockMeta(block, live), day, ...rollupItems(live, items, state, now) };
+  if (live !== "closed") return { ...blockMeta(block, live), day, ...rollupItems(live, items, state, now, block.itemErrors) };
+  // 收盤後沒有官方值：逐檔是盤中最後一筆，都不算定案。
+  const unofficial = (it) => ({ ...it, source: block.source, status: it.error ? "stale" : "partial", finalized: false });
   if (!final) {
     return {
       ...blockMeta(block, "partial"), ...(pendingError ? { error: pendingError } : {}),
-      day, finalized: false, finalReason: pendingReason, items: items.map((it) => ({ ...it, status: "closed", finalized: false })),
+      day, finalized: false, finalReason: pendingReason, items: items.map(unofficial),
     };
   }
   const seen = new Set(items.map((it) => it.name));
-  const merged = items.map((it) => {
-    const f = final.items[it.name];
-    if (!f) return { ...it, source: block.source, status: "closed", finalized: false };
-    return {
-      code: it.code, name: it.name, source: final.source, asOf: final.asOf, status: "closed", finalized: true,
-      price: f.close, prevClose: it.prevClose, change: f.change ?? it.change ?? null, changePct: f.changePct ?? it.changePct ?? null,
-      open: it.open, high: it.high, low: it.low,
-      intraday: { source: block.source, asOf: it.asOf, fields: SECTOR_INTRADAY_FIELDS },
-    };
-  });
-  for (const [name, f] of Object.entries(final.items)) {
-    if (seen.has(name)) continue;
-    merged.push({ code: null, name, source: final.source, asOf: final.asOf, status: "closed", finalized: true, price: f.close, prevClose: null, change: f.change, changePct: f.changePct, open: null, high: null, low: null });
-  }
-  const pending = merged.filter((it) => !it.finalized);
+  const merged = items.map((it) => (final.items[it.name] ? closedSectorItem(it, final.items[it.name], final, block, day) : unofficial(it)));
+  for (const [name, f] of Object.entries(final.items)) if (!seen.has(name)) merged.push({ ...closedSectorItem(null, f, final, block, day), name });
+  const pending = merged.filter((it) => it.source !== final.source);
+  const partial = merged.filter((it) => it.source === final.source && !it.finalized);
   // 已知類股 MI_INDEX 沒有列、或有列但漲跌缺值（final.missing）：有的收盤價照用，整塊 partial，等排程補齊。
   const incomplete = final.missing?.length ? `證交所 MI_INDEX 還缺 ${final.missing.join("、")} 的收盤列或漲跌，排程會再補。` : null;
-  if (!pending.length && !incomplete) return { ...blockMeta(final, "closed"), day, finalized: true, items: merged };
+  if (!pending.length && !partial.length && !incomplete) return { ...blockMeta(final, "closed"), day, finalized: true, items: merged };
   const notes = [
     pending.length ? `證交所 MI_INDEX 沒有 ${pending.map((it) => it.name).join("、")} 的收盤值，這幾檔是盤中最後一筆（finalized false）。` : null,
+    partial.length ? `${partial.map((it) => it.name).join("、")} 有欄位不是官方值或缺值，看各檔 note／missing。` : null,
     incomplete,
   ].filter(Boolean);
   return { ...blockMeta(final, "partial"), day, finalized: false, finalReason: notes.join(""), items: merged };
@@ -1055,7 +1105,9 @@ function sectorsBlock(block, day, daily, state, now) {
 function weightsBlock(block, day, state, now) {
   const base = { method: "estimate", note: WEIGHTS_NOTE };
   if (!block) return missingBlock(day, state, now, { ...base, items: [] });
-  const live = day === state.today ? freshness(block, state, now) : "closed";
+  // 權重沒有收盤來源：收盤前最後一次失敗（保留更早的估算附 error），收盤後也是 stale，不是 closed。
+  const fresh = day === state.today ? freshness(block, state, now) : "closed";
+  const live = fresh === "closed" && block.error ? "stale" : fresh;
   if (!block.items?.length) {
     return {
       ...blockMeta(block, live),
@@ -1111,23 +1163,41 @@ function futuresBlock(block, day, daily, state, now, twse) {
   const index = closingIndex(twse, day);
   // 定案以日報的合約為準；換月時盤中快取可能是另一個合約，名稱與昨結算只在同一合約時沿用。
   const sameContract = block?.contractMonth === final.contractMonth;
-  // 日報缺的欄位（final.missing）用同一合約盤中最後一筆補，整塊 partial、不算定案。
-  const fill = (k) => final[k] ?? (sameContract ? block?.[k] ?? null : null);
-  const incomplete = final.missing?.length > 0;
+  // 昨結算日報沒有：同一合約用盤中的 y，換月時用日報的收盤價 − 漲跌推回（computed）。
+  // 日報缺漲跌：用日報收盤價與昨結算重算（computed），不沿用盤中漲跌——盤中漲跌可能跟收盤價方向相反。
+  // 日報缺高低：用同一合約盤中最後一筆（intraday.fields）。不管哪種，日報缺欄位（final.missing）就整塊 partial、不算定案。
+  const fromIntraday = [];
+  const computed = [];
+  let prevSettle = sameContract ? block?.prevSettle ?? null : null;
+  if (prevSettle != null) fromIntraday.push("prevSettle");
+  else if (final.change != null) { prevSettle = Math.round((final.price - final.change) * 100) / 100; computed.push("prevSettle"); }
+  const re = prevSettle > 0 ? priceChange(final.price, prevSettle) : null;
+  const recompute = (k) => {
+    if (final[k] != null) return final[k];
+    if (re?.[k] != null) { computed.push(k); return re[k]; }
+    return null;
+  };
+  const fill = (k) => {
+    if (final[k] != null) return final[k];
+    const v = sameContract ? block?.[k] ?? null : null;
+    if (v != null) fromIntraday.push(k);
+    return v;
+  };
+  const values = { change: recompute("change"), changePct: recompute("changePct"), open: final.open ?? null, high: fill("high"), low: fill("low") };
+  const missing = [...new Set([...(final.missing || []), ...Object.keys(values).filter((k) => values[k] == null), ...(prevSettle == null ? ["prevSettle"] : [])])];
+  const incomplete = missing.length > 0;
   return {
     ...blockMeta(final, incomplete ? "partial" : "closed"),
     day,
     ...contractFields(final.contractMonth, contractCodeOf(final.contractMonth), sameContract ? block.name ?? null : null, day),
     closeTime,
     finalized: !incomplete,
-    ...(incomplete ? { missing: final.missing, finalReason: `期交所日報缺 ${final.missing.join("、")}，${sameContract ? "暫用盤中最後一筆，" : ""}排程會再補。` } : {}),
+    ...(incomplete ? { missing, finalReason: `期交所日報缺 ${missing.join("、")}，${computed.some((k) => k !== "prevSettle") ? "漲跌先用收盤價與昨結算重算，" : ""}${fromIntraday.some((k) => k !== "prevSettle") ? "高低暫用盤中最後一筆，" : ""}排程會再補。` } : {}),
     price: final.price,
-    prevSettle: sameContract ? block.prevSettle ?? null : null,
-    change: fill("change"),
-    changePct: fill("changePct"),
-    open: final.open,
-    high: fill("high"),
-    low: fill("low"),
+    prevSettle,
+    ...values,
+    ...(fromIntraday.length ? { intraday: { source: block.source, asOf: block.asOf ?? null, fields: fromIntraday } } : {}),
+    ...(computed.length ? { computed } : {}),
     indexPrice: index.price,
     indexAsOf: index.price ? twse.asOf : null,
     ...basisOf(final.price, index.price),
