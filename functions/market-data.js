@@ -413,69 +413,139 @@ export function turnoverComparison(cumLots, label, days) {
 // t19、t32、t33 目前 MIS 回空白列，留著是因為代碼不存在時 MIS 只會略過，不必維護名單。
 export const SECTOR_CODES = Array.from({ length: 33 }, (_, i) => `t${String(i + 1).padStart(2, "0")}`);
 
+/*
+ * 類股狀態表。盤中區塊只存一張以代碼為 key 的表：
+ *   codes: { t13: { name: "電子工業類指數" | null, value: { asOf, price, ... } | null, error: string | null } }
+ *   - name：MIS 給過的名稱（成功或失敗列都算），沒給過就是 null；
+ *   - value：今天最後一次解析成功的值；
+ *   - error：最後一次成功之後還沒恢復的錯誤（從沒成功過也記），只有該代碼再解析成功才清掉。
+ * 盤中合併（首次、整批失敗、部分缺價、漏列、恢復）、讀取、收盤官方報表對照、前日清單都只透過下面這幾個函式；
+ * 名稱與代碼的對照只在 sectorRoster 解，完整性只在 sectorGaps 算。
+ */
+
 /**
- * MIS 回應 → { items: [{ code, name, ...指數欄位 }], errors: { 代碼: error }, names: { 代碼: 名稱 } } 或 { error }；
- * 名稱以 MIS 的 n 為準。整批都不是今天或一列都沒有才算整區失敗；個別類股的問題放 errors，合併時保留該類股舊值。
- * names 記解析失敗那幾列的名稱（MIS 有給才有）：這些類股沒有值，但收盤完整性檢查仍要算它們。
+ * MIS 回應 → { rows: { 代碼: { name, value } | { name, error } }, error? }。
+ * 一列都沒解析成功（沒有類股列、全部不是今天、全部缺價）時另帶整批 error，但逐列結果照樣回，
+ * 合併時逐檔錯誤與名稱才不會因為整批失敗被丟掉。
  */
 export function parseMisSectors(json, today) {
-  const rows = Array.isArray(json?.msgArray) ? json.msgArray : [];
-  const items = [];
-  const errors = {};
-  const names = {};
+  const msg = Array.isArray(json?.msgArray) ? json.msgArray : [];
+  const rows = {};
+  let ok = 0;
   let notToday = null;
-  for (const row of rows) {
+  for (const row of msg) {
     if (!SECTOR_CODES.includes(row?.c)) continue;
+    const name = row.n ? String(row.n) : null;
     const fields = parseMisIndexRow(row, today);
     if (fields.error) {
-      errors[row.c] = fields.error;
-      if (row.n) names[row.c] = String(row.n);
+      rows[row.c] = { name, error: fields.error };
       if (fields.error === "mis_not_today") notToday = fields.sourceDay;
       continue;
     }
-    const { time, ...rest } = fields;
-    items.push({ code: row.c, name: String(row.n || row.c), ...rest });
+    const { time, ...value } = fields;
+    rows[row.c] = { name, value };
+    ok++;
   }
-  if (!items.length) return notToday ? { error: "mis_not_today", sourceDay: notToday } : { error: "mis_missing_row" };
-  return { items, errors, names };
+  if (ok) return { rows };
+  return notToday ? { rows, error: "mis_not_today", sourceDay: notToday } : { rows, error: "mis_missing_row" };
+}
+
+const sectorEntries = (block) => Object.entries(block?.codes || {});
+
+/**
+ * 這一分鐘的解析結果寫進狀態表。整批抓取失敗（沒有 rows）只標整塊 stale、表不動；
+ * 有 rows 時表裡這一分鐘沒出現的代碼記 mis_missing_row，解析失敗記該列原因，來源時間倒退記 source_time_regressed，
+ * 三者都保留上一次的成功值；解析成功才更新 value 並清掉 error。昨收／開高低缺值沿用上一筆、該檔標 partial。
+ */
+export function mergeSectors(prev, parsed, fetchedAt, source = "twse-mis") {
+  const codes = Object.fromEntries(sectorEntries(prev).map(([code, e]) => [code, { ...e }]));
+  const meta = (status, error) => {
+    const asOf = Object.values(codes).reduce((max, e) => (e.value?.asOf > max ? e.value.asOf : max), "");
+    return { source, asOf, fetchedAt: fetchedAt.toISOString(), status, ...(error ? { error } : {}), codes };
+  };
+  if (!parsed?.rows) return meta("stale", parsed?.error || "fetch_failed");
+  for (const [code, e] of Object.entries(codes)) if (!parsed.rows[code]) e.error = "mis_missing_row";
+  for (const [code, row] of Object.entries(parsed.rows)) {
+    const e = (codes[code] ||= { name: null, value: null, error: null });
+    if (row.name) e.name = row.name;
+    if (row.error) { e.error = row.error; continue; }
+    if (e.value?.asOf && row.value.asOf < e.value.asOf) { e.error = "source_time_regressed"; continue; }
+    const next = { ...row.value };
+    const missing = keepMissing(next, e.value, OPTIONAL_INDEX_FIELDS, "prevClose");
+    e.value = missing.length ? { ...next, status: "partial", missing } : next;
+    e.error = null;
+  }
+  if (parsed.error) return meta("stale", parsed.error);
+  return meta(Object.values(codes).some((e) => e.error) ? "partial" : "ok");
+}
+
+/** 讀取用：有成功值的類股，照代碼排序；還沒恢復的錯誤跟著該檔（值是上一次的）。 */
+export function sectorItems(block) {
+  return sectorEntries(block)
+    .filter(([, e]) => e.value)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([code, e]) => ({ code, name: e.name || code, ...e.value, ...(e.error ? { error: e.error } : {}) }));
+}
+
+/** 從沒成功過的類股與它的錯誤：沒有值可顯示，但不能無聲消失。 */
+export function sectorErrors(block) {
+  const out = {};
+  for (const [code, e] of sectorEntries(block)) if (!e.value && e.error) out[code] = e.error;
+  return Object.keys(out).length ? out : null;
+}
+
+export const hasSectorValue = (block) => sectorEntries(block).some(([, e]) => e.value);
+
+/** 今天表裡已知的代碼→名稱（沒名稱的不列），收盤時存進 market-daily，隔天的前日清單才對得回代碼。 */
+export function sectorNameMap(block) {
+  const out = {};
+  for (const [code, e] of sectorEntries(block)) if (e.name) out[code] = e.name;
+  return out;
 }
 
 /**
- * 類股按代碼合併。這一分鐘沒回、解析失敗或來源時間倒退的類股保留上一筆並附 error；
- * 昨收／開高低缺值的沿用上一筆、該檔標 partial 並列出 missing。
- * 解析失敗又沒有上一筆可保留的類股（例如當天第一次抓），錯誤放 itemErrors、整塊標 partial，不讓它無聲消失。
- * itemErrors 只在該代碼這一輪解析成功時清除；之後漏列或又解析失敗都留著，原因改成這一輪的。
- * itemNames 跟著 itemErrors 記這些類股的名稱（MIS 有給過就留著），收盤時它們也算已知類股。
- * 逐檔 asOf 留著，讀取時逐檔判斷 freshness 再彙總。
+ * 該有收盤值的類股名冊：今天狀態表的每個代碼，加上前一交易日官方清單（prev = { names, codes }）。
+ * 名稱與代碼在這裡對齊並去重：
+ *   - 今天沒名稱的代碼，用前一日存下的代碼→名稱補；
+ *   - 前一日清單的名稱已在名冊（同名，或對照到同一個代碼）就不再多算一檔；
+ *   - 前一日對照不到代碼的名稱，以 code null 加入。
+ * 回傳 [{ code, name }]，code、name 至少有一個。
  */
-export function mergeSectors(prev, parsed, fetchedAt, source = "twse-mis") {
-  const fetchedIso = fetchedAt.toISOString();
-  const keep = prev && typeof prev === "object" ? prev : { items: [] };
-  if (!parsed || parsed.error) return { ...keep, source, fetchedAt: fetchedIso, status: "stale", error: parsed?.error || "fetch_failed" };
-  const byCode = new Map((keep.items || []).map((it) => [it.code, { ...it, error: parsed.errors?.[it.code] || "mis_missing_row" }]));
-  const itemErrors = {};
-  for (const code of Object.keys(keep.itemErrors || {})) itemErrors[code] = parsed.errors?.[code] || "mis_missing_row";
-  for (const [code, error] of Object.entries(parsed.errors || {})) if (!byCode.has(code)) itemErrors[code] = error;
-  const itemNames = {};
-  for (const code of Object.keys(itemErrors)) {
-    const name = parsed.names?.[code] || keep.itemNames?.[code];
-    if (name) itemNames[code] = name;
+export function sectorRoster(block, prev = null) {
+  const prevCodes = prev?.codes || {};
+  const byCode = new Map(sectorEntries(block).map(([code, e]) => [code, e.name || prevCodes[code] || null]));
+  const codeOfName = new Map();
+  for (const [code, name] of byCode) if (name && !codeOfName.has(name)) codeOfName.set(name, code);
+  const nameOnly = new Set();
+  const prevCodeOf = new Map(Object.entries(prevCodes).map(([code, name]) => [name, code]));
+  for (const name of prev?.names || []) {
+    if (codeOfName.has(name) || nameOnly.has(name)) continue;
+    const code = prevCodeOf.get(name);
+    // 今天沒這個代碼、或有代碼但還不知道名稱：併成同一檔
+    if (code && byCode.get(code) == null) { byCode.set(code, name); codeOfName.set(name, code); }
+    else nameOnly.add(name);
   }
-  for (const it of parsed.items) {
-    const old = byCode.get(it.code);
-    if (old?.asOf && it.asOf < old.asOf) { byCode.set(it.code, { ...old, error: "source_time_regressed" }); continue; }
-    delete itemErrors[it.code];
-    delete itemNames[it.code];
-    const next = { ...it };
-    const missing = keepMissing(next, old, OPTIONAL_INDEX_FIELDS, "prevClose");
-    byCode.set(it.code, missing.length ? { ...next, status: "partial", missing } : next);
-  }
-  const items = [...byCode.values()].sort((a, b) => a.code.localeCompare(b.code));
-  const asOf = items.reduce((max, it) => (it.asOf > max ? it.asOf : max), "");
-  if (Object.keys(itemErrors).length) {
-    return { source, asOf, fetchedAt: fetchedIso, status: "partial", itemErrors, ...(Object.keys(itemNames).length ? { itemNames } : {}), items };
-  }
-  return { source, asOf, fetchedAt: fetchedIso, status: "ok", items };
+  return [
+    ...[...byCode].sort(([a], [b]) => a.localeCompare(b)).map(([code, name]) => ({ code, name })),
+    ...[...nameOnly].map((name) => ({ code: null, name })),
+  ];
+}
+
+/**
+ * 官方收盤報表（items：{ 名稱: { close, change, changePct } }）對名冊還缺什麼。完整＝名冊每一檔都有一列且有漲跌：
+ *   - 有名稱的：該名稱沒有列，列名稱；
+ *   - 只有代碼的：要對到一列「不屬於其他有代碼類股」的列，一列只抵一檔，對不到的列代碼。
+ *     只有名稱、沒有代碼的前日清單列可以抵，因為它可能就是這個代碼；
+ *   - 有列但缺漲跌，列名稱。
+ */
+export function sectorGaps(items, roster) {
+  const named = roster.filter((r) => r.name);
+  const noRow = named.filter((r) => !items[r.name]).map((r) => r.name);
+  const owned = new Set(named.filter((r) => r.code).map((r) => r.name));
+  const spare = Object.keys(items).filter((name) => !owned.has(name)).length;
+  const unmatched = roster.filter((r) => !r.name).map((r) => r.code).slice(spare);
+  const noChange = Object.entries(items).filter(([, v]) => v.change == null || v.changePct == null).map(([name]) => name);
+  return [...new Set([...noRow, ...unmatched, ...noChange])];
 }
 
 const stripTags = (v) => String(v ?? "").replace(/<[^>]*>/g, "").trim();

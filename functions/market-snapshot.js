@@ -5,9 +5,11 @@
  *   intraday:<day>.market   盤中每分鐘那一次寫入裡順便帶（不增加寫入次數）：
  *                           { v, twse, tpex, sectors, weights, futures, prep? }
  *                           twse／tpex 含指數欄位與 turnover [[HH:MM, 張, 筆], ...]；
+ *                           sectors 是以類股代碼為 key 的狀態表 { codes: { tNN: { name, value, error } } }（見 market-data.js）；
  *                           prep = 盤中補建的 { calendar, prev5, weights }，讀取時與 market-daily 合併
  *   market-daily:<day>      { v, day, calendar, prev5:{ twse, tpex }, weights, preOpen:{ twse, tpex, slot },
- *                             final:{ twse, sectors, futures } }
+ *                             final:{ twse, sectors, futures }, sectorNames:{ tNN: 名稱 } }
+ *                           sectorNames 是當天盤中看過的類股代碼→名稱，收盤時跟著寫，隔天對前日清單用
  *                           寫入次數（一天）：
  *                           - 08:00 準備（行事曆＋前 5 日＋權重）1 次；08:00 沒跑到時由第一個盤中排程補 1 次
  *                           - 08:30–08:59 盤前：MIS 每分鐘打，但每 5 分鐘一格最多寫 1 次（≤6 次），
@@ -27,6 +29,7 @@ import {
   taipeiParts, labelToMinute, minuteToLabel, marketState, freshness, isLiveSession, parseMisIndices, parsePreOpenMis,
   mergeMarketMinute, parseMi5Rwd, parseMi5OpenApi, minuteLookup, turnoverComparison, mi5Missing, priceChange, MIS_CHANNELS,
   SECTOR_CODES, parseMisSectors, mergeSectors, parseMiIndexSectors,
+  sectorItems, sectorErrors, hasSectorValue, sectorNameMap, sectorRoster, sectorGaps,
   computeWeights, parseMisStocks, mergeWeights, WEIGHT_TOP,
   parseMisFutures, mergeFutures, basisOf, settlementDateOf, contractCodeOf, futuresSession, futuresCloseLabel,
 } from "./market-data.js";
@@ -801,45 +804,19 @@ const finalData = (f) => JSON.stringify(Object.entries(f || {}).filter(([k]) => 
 const finalMeta = (f) => JSON.stringify([f?.status, f?.error, f?.missing]);
 
 /**
- * 類股收盤報表還缺什麼：
- *   - 已知名稱沒有列；
- *   - 只知道代碼、不知道名稱的（盤中解析失敗且 MIS 沒給名稱）：報表裡沒對上已知名稱的列一列抵一檔，不夠就列代碼；
- *   - 有列但缺漲跌。
+ * 收盤對照用的類股名冊：今天盤中狀態表＋KV 裡最近一份前一交易日的官方清單與代碼對照（sectorNames）。
+ * 名稱與代碼的對齊、去重都在 sectorRoster。
  */
-function sectorGaps(items, known) {
-  const noRow = [...known.names].filter((name) => !items[name]);
-  const spare = Object.keys(items).filter((name) => !known.names.has(name)).length;
-  const unmatched = known.unnamed.slice(spare);
-  const noChange = Object.entries(items).filter(([, v]) => v.change == null || v.changePct == null).map(([name]) => name);
-  return [...noRow, ...unmatched, ...noChange];
-}
-
-/**
- * 已知類股：今天盤中出現過的（含解析失敗、只留在 itemErrors 的），加上 KV 裡最近一份前一交易日的官方清單。
- * 回傳 { names, unnamed }：unnamed 是解析失敗又沒有名稱的代碼，只能按數量檢查。
- */
-function intradaySectorNames(block) {
-  const names = new Set((block?.items || []).map((it) => it.name));
-  const unnamed = [];
-  for (const code of Object.keys(block?.itemErrors || {})) {
-    const name = block.itemNames?.[code];
-    if (name) names.add(name);
-    else unnamed.push(code);
-  }
-  return { names, unnamed };
-}
-
-async function knownSectorNames(env, day, intraday) {
-  const known = intradaySectorNames(intraday?.market?.sectors);
+async function sectorRosterFor(env, day, intraday) {
   for (let i = 1; i <= KV_LOOKBACK_DAYS; i++) {
     const d = shiftDay(day, -i);
     if (isWeekend(d)) continue;
-    const items = (await readJson(env, DAILY_PREFIX + d))?.final?.sectors?.items;
+    const prev = await readJson(env, DAILY_PREFIX + d);
+    const items = prev?.final?.sectors?.items;
     if (!items || !Object.keys(items).length) continue;
-    for (const name of Object.keys(items)) known.names.add(name);
-    break;
+    return sectorRoster(intraday?.market?.sectors, { names: Object.keys(items), codes: prev.sectorNames || {} });
   }
-  return known;
+  return sectorRoster(intraday?.market?.sectors);
 }
 
 /**
@@ -881,7 +858,13 @@ export async function fillMarketClose(env, deps = {}) {
   };
   if (doc.calendar?.closed === true) return save({ ok: true, skipped: "holiday" }, true);
 
-  const known = await knownSectorNames(env, p.day, intraday);
+  // 今天的代碼→名稱跟著這一天的任何一次寫入落地（不單獨用掉寫入），隔天的名冊才對得回代碼。
+  const names = { ...(doc.sectorNames || {}), ...sectorNameMap(intraday?.market?.sectors) };
+  if (Object.keys(names).length && JSON.stringify(names) !== JSON.stringify(doc.sectorNames || {})) {
+    doc.sectorNames = names;
+    dirty = true;
+  }
+  const known = await sectorRosterFor(env, p.day, intraday);
   const gapsOf = (key, f) => (FINAL[key].has(f) ? FINAL[key].gaps(f, known) : ["no_data"]);
   const todo = FINAL_KEYS.filter((k) => gapsOf(k, doc.final?.[k]).length);
   if (!todo.length) return save({ ok: true, skipped: "already_filled" }, true);
@@ -942,7 +925,7 @@ const hasQuote = (block) => Number.isFinite(Date.parse(block?.asOf || ""));
 const LOOKUP = {
   twse: { has: hasQuote, final: (d) => usableFinal(d, "twse") },
   tpex: { has: hasQuote, final: (d) => usableFinal(d, "tpex") },
-  sectors: { has: (b) => b?.items?.length > 0, final: (d) => hasFinalValue("sectors", d?.final?.sectors) },
+  sectors: { has: hasSectorValue, final: (d) => hasFinalValue("sectors", d?.final?.sectors) },
   weights: { has: (b) => b?.items?.length > 0, final: () => false },
   futures: { has: (b) => b?.price > 0, final: (d) => hasFinalValue("futures", d?.final?.futures) },
 };
@@ -1238,28 +1221,40 @@ function closedSectorItem(it, f, final, block, day) {
 
 function sectorsBlock(block, day, daily, state, now) {
   const { final, pendingReason, pendingError } = finalOf("sectors", daily, day);
-  const items = block?.items || [];
-  if (!items.length && !final) return missingBlock(day, state, now, { items: [], ...(pendingError ? { error: pendingError } : {}) });
+  const items = sectorItems(block);
+  const itemErrors = sectorErrors(block);
+  if (!items.length && !final) {
+    return missingBlock(day, state, now, { items: [], ...(block?.error || pendingError ? { error: block?.error || pendingError } : {}), ...(itemErrors ? { itemErrors } : {}) });
+  }
   const live = items.length && day === state.today ? freshness(block, state, now) : "closed";
-  if (live !== "closed") return { ...blockMeta(block, live), day, ...rollupItems(live, items, state, now, block.itemErrors) };
+  if (live !== "closed") return { ...blockMeta(block, live), day, ...rollupItems(live, items, state, now, itemErrors) };
   // 收盤後沒有官方值：逐檔是盤中最後一筆，都不算定案。
   const unofficial = (it) => ({ ...it, source: block.source, status: it.error ? "stale" : "partial", finalized: false });
   if (!final) {
     return {
       ...blockMeta(block, "partial"), ...(pendingError ? { error: pendingError } : {}),
       day, finalized: false, finalReason: pendingReason,
-      ...(block.itemErrors && Object.keys(block.itemErrors).length ? { itemErrors: block.itemErrors } : {}),
+      ...(itemErrors ? { itemErrors } : {}),
       items: items.map(unofficial),
     };
   }
-  const seen = new Set(items.map((it) => it.name));
-  const merged = items.map((it) => (final.items[it.name] ? closedSectorItem(it, final.items[it.name], final, block, day) : unofficial(it)));
+  // 名冊（含只失敗過、沒有值的代碼）逐檔對官方列；官方多出來的列照樣列出。
+  const roster = sectorRoster(block);
+  const byCode = new Map(items.map((it) => [it.code, it]));
+  const merged = [];
+  const seen = new Set();
+  for (const { code, name } of roster) {
+    const it = byCode.get(code);
+    const f = name ? final.items[name] : null;
+    if (f) { merged.push({ ...closedSectorItem(it, f, final, block, day), code, name }); seen.add(name); }
+    else if (it) merged.push(unofficial(it));
+  }
   for (const [name, f] of Object.entries(final.items)) if (!seen.has(name)) merged.push({ ...closedSectorItem(null, f, final, block, day), name });
   const pending = merged.filter((it) => it.source !== final.source);
   const partial = merged.filter((it) => it.source === final.source && !it.finalized);
-  // 已知類股 MI_INDEX 沒有列、或有列但漲跌缺值（final.missing）：有的收盤價照用，整塊 partial，等排程補齊。
-  // 盤中解析失敗、只留在 itemErrors 的類股也要有收盤列；收盤補抓時已算進 final.missing，讀取端再對一次。
-  const absent = sectorGaps(final.items, intradaySectorNames(block)).filter((name) => !final.items[name]);
+  // 名冊裡 MI_INDEX 沒有列、或有列但漲跌缺值（final.missing）：有的收盤價照用，整塊 partial，等排程補齊。
+  // 收盤補抓時已連前一日清單一起算進 final.missing，讀取端再用今天的名冊對一次。
+  const absent = sectorGaps(final.items, roster).filter((name) => !final.items[name]);
   const lacking = [...new Set([...(final.missing || []), ...absent])];
   const incomplete = lacking.length ? `證交所 MI_INDEX 還缺 ${lacking.join("、")} 的收盤列或漲跌，排程會再補。` : null;
   if (!pending.length && !partial.length && !incomplete) return { ...blockMeta(final, "closed"), day, finalized: true, items: merged };
