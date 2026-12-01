@@ -1959,10 +1959,15 @@ test('KV read failure: MCP tools answer unavailable with the error instead of "n
     const taiex = await readTaiexTurnover({ health_kv: kv }, tpe('2026-12-01T10:31:00'));
     assert.deepEqual([taiex.turnover, taiex.status, taiex.reason], [null, 'unavailable', 'kv_read_failed']);
   }
-  // 跨日備援時讀到更早的日子才失敗，也一樣不能當成沒資料。
+  // 跨日備援時讀到更早的日子才失敗，也一樣不能當成沒資料；只有往回找的指數區塊受影響。
   const kv = flakyKV({ 'market-daily:2026-11-30': { v: 1, day: '2026-11-30' } }, new Set(['intraday:2026-11-30']));
   const snap = await readMarketSnapshot({ health_kv: kv }, {}, tpe('2026-12-01T10:31:00'));
-  assert.deepEqual([snap.ok, snap.status], [false, 'unavailable']);
+  // 沒有行事曆所以 state 是 partial，但不是 unavailable。
+  assert.deepEqual([snap.ok, snap.state.status], [true, 'partial']);
+  for (const m of ['twse', 'tpex']) {
+    assert.deepEqual([snap.index[m].status, snap.index[m].reason, snap.index[m].turnover], ['unavailable', 'kv_read_failed', null]);
+    assert.match(snap.index[m].error, /kv_read_failed:intraday:2026-11-30/);
+  }
   // 經過 MCP：isError 為 true，內容帶 unavailable 與錯誤。
   const env = { health_kv: flakyKV({ [DAILY]: seededDaily(), [INTRADAY]: seededIntraday() }, new Set([DAILY])) };
   mock.timers.enable({ apis: ['Date'], now: tpe('2026-12-01T10:31:00') });
@@ -1976,4 +1981,66 @@ test('KV read failure: MCP tools answer unavailable with the error instead of "n
   } finally {
     mock.timers.reset();
   }
+});
+
+// ── 第 14 輪：KV 讀取失敗只影響直接依賴它的區塊 ──────────
+
+test('KV read failure: a failed lookback for one market leaves state and the other market intact (Codex repro)', async () => {
+  const intraday = seededIntraday();
+  intraday.market.tpex = { error: 'http_502', fetchedAt: tpe('2026-12-01T10:30:20').toISOString() };
+  const kv = flakyKV({ [DAILY]: seededDaily(), [INTRADAY]: intraday }, new Set(['intraday:2026-11-30', 'market-daily:2026-11-30']));
+  const env = { health_kv: kv };
+  const at = tpe('2026-12-01T10:31:00');
+  const reads = [];
+  const get = kv.get;
+  kv.get = async (k) => { reads.push(k); return get(k); };
+
+  const stateOnly = await readMarketSnapshot(env, { sections: ['state'] }, at);
+  assert.deepEqual([stateOnly.ok, stateOnly.state.status, stateOnly.state.session, stateOnly.index], [true, 'ok', 'open', undefined]);
+  assert.deepEqual(reads.sort(), [DAILY, INTRADAY].sort(), 'state reads only today\'s keys');
+
+  const snap = await readMarketSnapshot(env, {}, at);
+  assert.equal(snap.ok, true);
+  assert.equal(snap.state.status, 'ok');
+  assert.equal(snap.index.twse.day, '2026-12-01');
+  assert.notEqual(snap.index.twse.status, 'unavailable');
+  assert.ok(snap.index.twse.turnover.cumLots > 0);
+  assert.deepEqual([snap.index.tpex.status, snap.index.tpex.reason], ['unavailable', 'kv_read_failed']);
+  assert.match(snap.index.tpex.error, /kv_read_failed:intraday:2026-11-30/);
+  assert.equal(snap.index.tpex.preOpen.price, 250.1, 'pre-open comes from today\'s doc and stays');
+
+  const taiex = await readTaiexTurnover(env, at);
+  assert.equal(taiex.reason, null);
+  assert.equal(taiex.turnover.day, '2026-12-01');
+  assert.equal(taiex.turnover.cumLots, snap.index.twse.turnover.cumLots);
+
+  const series = await readIndexTurnover(env, { market: 'twse' }, at);
+  assert.deepEqual([series.ok, series.found], [true, true]);
+});
+
+test('KV read failure: a past-date series does not read today\'s keys, so their failure does not hide it', async () => {
+  const past = { ...seededIntraday(), day: '2026-11-30' };
+  past.market = { ...past.market };
+  delete past.market.prep;
+  const kv = flakyKV({ 'intraday:2026-11-30': past }, new Set([DAILY, INTRADAY]));
+  const series = await readIndexTurnover({ health_kv: kv }, { market: 'twse', date: '2026-11-30' }, tpe('2026-12-01T10:31:00'));
+  assert.deepEqual([series.ok, series.found, series.day, series.status], [true, true, '2026-11-30', 'closed']);
+});
+
+test('KV read failure: the previous day\'s market-daily failing only takes out turnover; the index values from intraday stay', async () => {
+  const prev = { ...seededIntraday(), day: '2026-11-30' };
+  prev.market = { v: 1, twse: mergeMarketMinute(null, parseMisIndices(MIS, '2026-12-01').twse, tpe('2026-12-01T10:30:20')), tpex: mergeMarketMinute(null, parseMisIndices(MIS, '2026-12-01').tpex, tpe('2026-12-01T10:30:20')) };
+  const kv = flakyKV({ [DAILY]: seededDaily({ final: undefined }), 'intraday:2026-11-30': prev }, new Set(['market-daily:2026-11-30']));
+  const at = tpe('2026-12-01T10:31:00');
+  const snap = await readMarketSnapshot({ health_kv: kv }, {}, at);
+  for (const m of ['twse', 'tpex']) {
+    const idx = snap.index[m];
+    assert.equal(idx.day, '2026-11-30');
+    assert.notEqual(idx.status, 'unavailable');
+    assert.ok(idx.price > 0);
+    assert.deepEqual([idx.turnover.status, idx.turnover.reason, idx.turnover.day], ['unavailable', 'kv_read_failed', '2026-11-30']);
+    assert.match(idx.turnover.error, /kv_read_failed:market-daily:2026-11-30/);
+  }
+  const taiex = await readTaiexTurnover({ health_kv: kv }, at);
+  assert.deepEqual([taiex.turnover, taiex.status, taiex.reason], [null, 'unavailable', 'kv_read_failed']);
 });
