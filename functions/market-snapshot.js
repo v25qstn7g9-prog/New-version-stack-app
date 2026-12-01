@@ -1080,8 +1080,8 @@ async function latestMarkets(env, today, todayDaily, todayIntraday) {
   }
   const out = {};
   for (const k of LOOKUP_KEYS) {
-    if (!found[k]) { out[k] = { day: pending[k] ? today : null, block: pending[k] || null, daily: null, failures: failures[k] }; continue; }
-    out[k] = { ...found[k], daily: await dailyOf(found[k].day), failures: failures[k] };
+    if (!found[k]) { out[k] = { day: pending[k] ? today : null, block: pending[k] || null, daily: null, found: false, failures: failures[k] }; continue; }
+    out[k] = { ...found[k], daily: await dailyOf(found[k].day), found: true, failures: failures[k] };
   }
   return out;
 }
@@ -1197,6 +1197,13 @@ function errorFields(primary, closeFill, lastFetch) {
 }
 
 /**
+ * 沒有今天的值（什麼都沒找到、今天的區塊還在等、或退回前一交易日）時的錯誤欄位：
+ * 主因放 error，當天收盤補抓只留下的失敗（failures.closeFill）放 closeFillError，
+ * 資料那一份自己最後一次抓取失敗放 lastFetchError。指數、類股、權值股、期貨都走這裡，不各寫一份。
+ */
+const missingTodayErrors = (primary, failures, lastFetch = null) => errorFields(primary, failures?.closeFill || null, lastFetch);
+
+/**
  * 成交量的完整性跟指數欄位無關：指數區塊因缺開高低標的 partial 不算成交量不完整，交給 statusFor 前拿掉。
  * 來源時間、抓取失敗、suspect 照留。
  */
@@ -1258,7 +1265,7 @@ function indexBlock(marketKey, { day, block, daily, failures }, state, now) {
     return {
       source: null, asOf: null, fetchedAt: st.primary?.fetchedAt || null,
       status: st.status,
-      ...errorFields(st.primary, day === state.today ? null : failures?.closeFill, null),
+      ...(day === state.today ? errorFields(st.primary, null, null) : missingTodayErrors(st.primary, failures)),
       day,
       reason: day ? "index_cache_expired" : "no_cached_data",
       turnover: day ? turnoverSummary(marketKey, null, day, daily, state, now, failures) : null,
@@ -1273,7 +1280,7 @@ function indexBlock(marketKey, { day, block, daily, failures }, state, now) {
     asOf: block.asOf || null,
     fetchedAt: mis?.fetchedAt || block.fetchedAt || null,
     status,
-    ...errorFields(primary, past ? failures?.closeFill : null, blockFailure),
+    ...(past ? missingTodayErrors(primary, failures, blockFailure) : errorFields(primary, null, blockFailure)),
     ...(block.missing?.length ? { missing: block.missing } : {}),
     day,
     price: block.price ?? null,
@@ -1326,20 +1333,26 @@ function rollupItems(blockStatus, items, state, now, { today = true, itemErrors 
 }
 
 /**
- * 類股／權值股／期貨退回前一交易日（或連一筆都沒有）時，跟指數一樣照 pastDayStatus：
- * 時段內是 stale，整塊與逐筆一起改，並帶上今天那次失敗。時段外維持 closed，
- * 但 error（今天的失敗原因或 no_data_today）照附，搭配 day 看得出不是今天的收盤。
+ * 類股／權值股／期貨沒有今天的值時（退回前一交易日、什麼都沒找到、或今天的區塊還在等），跟指數一樣：
+ * 狀態照 pastDayStatus，時段內是 stale，整塊與逐筆一起改；時段外維持 closed，搭配 day 看得出不是今天的收盤。
+ * 錯誤欄位照 missingTodayErrors：今天的失敗原因或 no_data_today 放 error，今天收盤補抓的失敗放 closeFillError，
+ * 區塊自己原本的 error（那份資料最後一次抓取失敗）改列 lastFetchError，三者不互相蓋掉。
+ * 今天的區塊還在等（found 為 false、day 是今天）時沒有今天的主因，狀態照區塊自己的，只補 closeFillError。
  * 前一交易日的收盤定案仍標 finalized: true（那天的值確實定案）。
  */
-function asOfToday(out, { day, failures }, state, now, session = "open") {
-  if (day === state.today) return out;
-  const { status, primary } = pastDayStatus(state, now, [failures?.mis], { session, incomplete: out.status === "partial" });
-  if (status !== "stale") return primary && !out.error ? { ...out, error: primary.error } : out;
-  const { staleCodes, errorCodes, ...rest } = out;
+function asOfToday(out, { day, found, failures }, state, now, session = "open") {
+  if (found && day === state.today) return out;
+  const past = day === state.today ? null : pastDayStatus(state, now, [failures?.mis], { session, incomplete: out.status === "partial" });
+  const own = out.error ? { error: out.error, fetchedAt: out.errorAt || out.fetchedAt || null } : null;
+  const primary = past?.primary || own;
+  const { error: _error, errorAt: _errorAt, staleCodes, errorCodes, ...rest } = out;
+  const errors = missingTodayErrors(primary, failures, primary === own ? null : own);
+  const status = past?.status;
+  if (status !== "stale") return { ...rest, ...(staleCodes ? { staleCodes } : {}), ...(errorCodes ? { errorCodes } : {}), ...errors };
   return {
     ...rest,
     status,
-    ...(primary ? { error: primary.error } : {}),
+    ...errors,
     ...(primary?.fetchedAt ? { fetchedAt: primary.fetchedAt } : {}),
     ...(out.items ? { items: out.items.map((it) => ({ ...it, status })) } : {}),
   };
