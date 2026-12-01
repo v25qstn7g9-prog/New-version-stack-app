@@ -618,6 +618,10 @@ const BREADTH_FROM = OPEN;
 // 盤中 cron 最後一分鐘（13:45）；收不完的一輪不開始。
 const BREADTH_LAST = 13 * 60 + 45;
 const BREADTH_COUNTS = ["up", "down", "flat", "noTrade", "limitUp", "limitDown", "covered"];
+// 一批 100 檔至少要有 95 檔有效列才採用；少一兩檔是當天暫停交易或下市，不算截斷。
+const BREADTH_MIN_COVERAGE = 0.95;
+// 盤中來源時間落後抓取時間超過 3 分鐘，就是 MIS 回了舊的 JSON（100 檔裡不會 3 分鐘都沒有任何一檔更新）。
+const BREADTH_SOURCE_LAG_MS = 3 * 60 * 1000;
 
 /** 普通股：4 位數、首位非 0（排除 ETF、權證、債券）。 */
 export const isCommonStockCode = (code) => /^[1-9]\d{3}$/.test(code);
@@ -643,7 +647,8 @@ export function breadthBatches(codeLists) {
   for (const [market, ex] of Object.entries(BREADTH_MARKETS)) {
     const codes = codeLists?.[market]?.codes || [];
     for (let i = 0; i * BREADTH_BATCH_SIZE < codes.length; i++) {
-      out.push({ key: `${market}:${i}`, market, channels: codes.slice(i * BREADTH_BATCH_SIZE, (i + 1) * BREADTH_BATCH_SIZE).map((c) => `${ex}_${c}.tw`) });
+      const part = codes.slice(i * BREADTH_BATCH_SIZE, (i + 1) * BREADTH_BATCH_SIZE);
+      out.push({ key: `${market}:${i}`, market, codes: part, channels: part.map((c) => `${ex}_${c}.tw`) });
     }
   }
   return out;
@@ -671,18 +676,24 @@ export function breadthSlot(minuteOfDay, batchCount) {
 /**
  * 一批 MIS 個股列 → 家數。價格規則沿用 quote.js（z，沒有就 trade.z／pz），都沒有算未成交；
  * 漲停 = 價格 ≥ u、跌停 = 價格 ≤ w（漲停也算在上漲裡，跟證交所的「上漲(漲停)」一樣）。
+ * 只算這批要的代號；sourceAt 是各列 tlong 的最大值（MIS 的資料時間，不是抓取時間）。
  */
-export function countBreadth(json, today) {
+export function countBreadth(json, today, codes = null) {
   const rows = Array.isArray(json?.msgArray) ? json.msgArray : [];
   if (!rows.length) return { error: "mis_missing_row" };
+  const wanted = codes ? new Set(codes) : null;
   const c = Object.fromEntries(BREADTH_COUNTS.map((k) => [k, 0]));
   let notToday = null;
+  let sourceMs = 0;
   for (const row of rows) {
+    if (wanted && !wanted.has(String(row?.c ?? ""))) continue;
     const day = misDay(row);
     if (day !== today) { notToday = day; continue; }
     const q = parseTwseItem(row);
     if (!q) continue;
     c.covered++;
+    const tlong = Number(row.tlong);
+    if (Number.isFinite(tlong) && tlong > sourceMs) sourceMs = tlong;
     if (q.price == null) { c.noTrade++; continue; }
     if (q.price > q.prevClose) c.up++;
     else if (q.price < q.prevClose) c.down++;
@@ -692,24 +703,41 @@ export function countBreadth(json, today) {
     if (w > 0 && q.price <= w) c.limitDown++;
   }
   if (!c.covered) return notToday ? { error: "mis_not_today", sourceDay: notToday } : { error: "mis_missing_fields" };
-  return c;
+  if (!sourceMs) return { error: "mis_missing_time" };
+  return { ...c, sourceAt: new Date(sourceMs).toISOString() };
 }
 
+/**
+ * 這一批能不能蓋掉上一次的值：有效列太少（截斷、欄位壞）、來源時間倒退、
+ * 或盤中來源時間明顯落後抓取時間（MIS 回了舊 JSON）都不行，回原因。
+ */
+function breadthBatchProblem(r, prev) {
+  if (r.covered < Math.ceil(r.size * BREADTH_MIN_COVERAGE)) return `batch_incomplete:${r.covered}/${r.size}`;
+  const src = Date.parse(r.sourceAt);
+  if (prev && src < Date.parse(prev.sourceAt)) return "source_time_regressed";
+  const p = taipeiParts(new Date(src));
+  if (p.minuteOfDay < CLOSE && Date.parse(r.fetchedAt) - src > BREADTH_SOURCE_LAG_MS) return "source_not_updated";
+  return null;
+}
+
+/** asOf／windowStart／windowEnd 是 MIS 來源時間，fetchedAt 是這一輪最後一批抓到的時間。 */
 function breadthSummary(state, market, start, now) {
   const keys = Array.from({ length: state.batchCount?.[market] || 0 }, (_, i) => `${market}:${i}`);
   const base = { source: state.source, fetchedAt: now.toISOString(), round: start, expected: state.expected?.[market] ?? null };
   if (!keys.length) return { ...base, status: "unavailable", reason: "codes_not_prepared" };
   const used = keys.map((k) => state.batches[k]).filter(Boolean);
   const failedBatches = keys
-    .filter((k) => state.batches[k]?.round !== start)
-    .map((k) => ({ batch: k, error: state.round?.failed?.[k] || "not_attempted" }));
+    .filter((k) => state.batches[k]?.round !== start || state.batches[k].incomplete)
+    .map((k) => ({ batch: k, error: state.round?.failed?.[k] || (state.batches[k]?.incomplete ? `batch_incomplete:${state.batches[k].covered}/${state.batches[k].size}` : "not_attempted") }));
   if (!used.length) return { ...base, status: "unavailable", reason: failedBatches[0].error, failedBatches };
   const totals = Object.fromEntries(BREADTH_COUNTS.map((k) => [k, used.reduce((s, b) => s + (b[k] || 0), 0)]));
-  const at = used.map((b) => b.at).sort();
+  const at = used.map((b) => b.sourceAt).sort();
+  const fetched = used.map((b) => b.fetchedAt).sort();
   const fresh = used.some((b) => b.round === start);
   return {
     ...base,
     asOf: at[at.length - 1],
+    fetchedAt: fetched[fetched.length - 1],
     status: !failedBatches.length ? "ok" : fresh ? "partial" : "stale",
     ...totals,
     windowStart: at[0],
@@ -718,15 +746,21 @@ function breadthSummary(state, market, start, now) {
   };
 }
 
+const staleSummary = (s, reason) => (Number.isFinite(s?.up) ? { ...s, status: "stale", error: reason } : s);
+
 /**
- * 併進每分鐘的 market.breadth。batches 存每批最近一次成功的家數（帶它是哪一輪抓的）；
- * 一輪最後一分鐘（或漏跑時下一輪第一分鐘）才把各批加總成 twse／tpex。失敗的批沿用上一輪的值、標 partial；
+ * 併進每分鐘的 market.breadth。batches 存每批最近一次採用的家數（帶它是哪一輪抓的）；
+ * 一輪最後一分鐘（或漏跑時下一輪第一分鐘）才把各批加總成 twse／tpex。失敗、截斷或來源沒更新的批沿用上一次的值、標 partial；
  * 整個市場這一輪都沒抓到就 stale，從來沒抓到過就 unavailable。
+ * 代號清單這一分鐘讀不到（例如 KV 暫時失敗）時保留已有的批次與家數，只標 stale 附原因。
  */
 export function mergeBreadth(prev, parsed, now, source = "twse-mis") {
   const keep = prev && typeof prev === "object" ? prev : null;
   if (!parsed || parsed.idle) return keep;
-  if (parsed.reason) return { source, fetchedAt: now.toISOString(), reason: parsed.reason };
+  if (parsed.reason) {
+    if (!keep?.batches) return { source, fetchedAt: now.toISOString(), reason: parsed.reason };
+    return { ...keep, twse: staleSummary(keep.twse, parsed.reason), tpex: staleSummary(keep.tpex, parsed.reason) };
+  }
   const state = {
     source,
     batchCount: parsed.batchCount,
@@ -745,8 +779,12 @@ export function mergeBreadth(prev, parsed, now, source = "twse-mis") {
   const failed = { ...state.round.failed };
   for (const [key, r] of Object.entries(parsed.results || {})) {
     if (r.error) { failed[key] = r.error; continue; }
+    const old = state.batches[key];
+    const problem = breadthBatchProblem(r, old);
+    // 截斷的批次在沒有完整舊值時仍先用（標 incomplete），其他問題一律不採用。
+    if (problem && (!problem.startsWith("batch_incomplete") || (old && !old.incomplete))) { failed[key] = problem; continue; }
     delete failed[key];
-    state.batches[key] = { ...r, round: parsed.round };
+    state.batches[key] = { ...r, round: parsed.round, ...(problem ? { incomplete: true } : {}) };
   }
   state.round = { ...state.round, failed };
   if (parsed.last) finalize(parsed.round);

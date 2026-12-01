@@ -152,7 +152,7 @@ export const failedMinute = (error) => ({ twse: { error }, tpex: { error }, sect
  * 權值股名單取自當天 market-daily 的 weights（08:00 算好），沒有就只抓指數。
  */
 export async function fetchMarketMinute(env, today, { fetchImpl = fetch, now = () => new Date(), sleep = defaultSleep } = {}) {
-  const startedAt = Date.now();
+  const startedAt = now().getTime();
   const daily = env?.health_kv ? await readJson(env, DAILY_PREFIX + today) : null;
   const basis = daily?.day === today && daily.weights?.pool?.length ? daily.weights : null;
   const codes = basis ? basis.pool.slice(0, WEIGHT_TOP).map((p) => p.code) : [];
@@ -202,19 +202,20 @@ export function mergeMarket(prev, parsed, now) {
 // ── 漲跌家數：MIS 每批 100 檔，每分鐘最多 4 批，5 分鐘一輪 ─────────────
 
 // MIS 連打約 6 次就回安全頁、約 10 分鐘才恢復，所以批次間隔開，也不在同一分鐘把 20 批打完。
-// 盤中 cron 跑在 waitUntil 裡（約 30 秒內要寫完 KV），間隔不能用到 15 秒。
+// 每分鐘的 cron 約 30 秒內要寫完 KV，間隔不能用到 15 秒。
 const BREADTH_GAP_MS = 2500;
 const BREADTH_TIMEOUT_MS = 5000;
-// 從這一分鐘開始抓算起，超過就不再送下一批，留時間給同一分鐘的 KV 寫入。
-const BREADTH_BUDGET_MS = 14000;
+// 下一批（間隔＋最長逾時）在這一分鐘開始抓算起 24 秒內收得完才送，剩下的時間給 KV 讀寫。
+// 一般情況（主批 3 秒、每批 1.5 秒）4 批約 19 秒抓完。
+const BREADTH_DEADLINE_MS = 24000;
 
 async function fetchBreadthBatch(batch, today, fetchImpl, now) {
   try {
     const { text } = await fetchText(misUrl(batch.channels), { fetchImpl, headers: { referer: MIS_REFERER }, timeoutMs: BREADTH_TIMEOUT_MS });
     let json;
     try { json = JSON.parse(text); } catch { return { error: /安全性|SECURITY/i.test(text) ? BREADTH_BLOCKED : "not_json" }; }
-    const counts = countBreadth(json, today);
-    return counts.error ? counts : { ...counts, size: batch.channels.length, at: now().toISOString() };
+    const counts = countBreadth(json, today, batch.codes);
+    return counts.error ? counts : { ...counts, size: batch.codes.length, fetchedAt: now().toISOString() };
   } catch (e) {
     return { error: errText(e) };
   }
@@ -238,7 +239,7 @@ async function fetchBreadthMinute(codeLists, today, mainError, { fetchImpl, now,
   let stop = mainError ? (mainError === "not_json" ? BREADTH_BLOCKED : `skipped:${mainError}`) : null;
   const results = {};
   for (const batch of batches.slice(slot.from, slot.to)) {
-    if (!stop && Date.now() - startedAt > BREADTH_BUDGET_MS) stop = "time_budget";
+    if (!stop && now().getTime() - startedAt + BREADTH_GAP_MS + BREADTH_TIMEOUT_MS > BREADTH_DEADLINE_MS) stop = "time_budget";
     if (stop) { results[batch.key] = { error: stop }; continue; }
     await sleep(BREADTH_GAP_MS);
     results[batch.key] = await fetchBreadthBatch(batch, today, fetchImpl, now);
@@ -937,16 +938,16 @@ function futuresBlock(block, day, daily, state, now, twse) {
   };
 }
 
-// 一輪 5 分鐘；連兩輪沒更新才算 stale。
+// 一輪 5 分鐘；來源時間連兩輪沒前進才算 stale。
 const BREADTH_STALE_AFTER_MS = 12 * 60 * 1000;
-const BREADTH_NOTE = "盤中是 MIS 個股報價分批統計（普通股：4 位數代號，上市約 11 批、上櫃約 9 批，每 5 分鐘一輪），windowStart～windowEnd 是這一輪最早與最晚的批次時間；漲停／跌停以 MIS 的漲跌停價判斷，也算在上漲／下跌裡。收盤後換成證交所 MI_INDEX 與櫃買中心公布的家數（finalized true）。";
+const BREADTH_NOTE = "盤中是 MIS 個股報價分批統計（普通股：4 位數代號，上市約 11 批、上櫃約 9 批，每 5 分鐘一輪），windowStart～windowEnd 是這一輪各批 MIS 資料時間的最早與最晚，fetchedAt 是抓取時間；漲停／跌停以 MIS 的漲跌停價判斷，也算在上漲／下跌裡。收盤後換成證交所 MI_INDEX 與櫃買中心公布的家數（finalized true）。";
 
 function breadthMarket(market, block, day, daily, state, now) {
   const final = daily?.day === day ? daily.final?.breadth?.[market] : null;
   const live = block?.[market] || null;
   const open = state.session === "open" && day === state.today;
   if (open && live) {
-    const old = now.getTime() - Date.parse(live.fetchedAt || "") > BREADTH_STALE_AFTER_MS;
+    const old = !(now.getTime() - Date.parse(live.asOf || "") <= BREADTH_STALE_AFTER_MS);
     return { ...live, status: live.status !== "unavailable" && old ? "stale" : live.status, day };
   }
   if (!open && final) return { ...final, status: "closed", day, expected: live?.expected ?? null, finalized: true };
