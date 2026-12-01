@@ -18,7 +18,7 @@
  *
  * 資料只供個人使用，不轉散布。
  */
-import { marketClosedStatus } from "./market-calendar.js";
+import { calendarSession } from "./market-calendar.js";
 import {
   taipeiParts, labelToMinute, minuteToLabel, marketState, freshness, isLiveSession, parseMisIndices, parsePreOpenMis,
   mergeMarketMinute, parseMi5Rwd, parseMi5OpenApi, minuteLookup, turnoverComparison, mi5Missing, priceChange, MIS_CHANNELS,
@@ -43,9 +43,18 @@ const KV_LOOKBACK_DAYS = 10;
 // 一份全日 5 秒報表的 JSON.parse＋解析約 1–2ms CPU；08:00 那次還要跑健康檢查，
 // 每次排程最多抓 2 份，冷啟動的 5 天分攤到 08:00 與盤前 08:30／08:40 補齊。
 const MI5_FETCHES_PER_RUN = 2;
+/**
+ * 單次排程 fetch＋Cache API 的上限（免費 Worker 共用 50 次）。由結構保證，不是執行期計數：
+ *   行事曆 calendarSession：證交所 3（match＋fetch＋put）＋辦公日曆每年 3，往回 31 天最多跨兩年 → 9
+ *   MI_5MINS rwd MI5_FETCHES_PER_RUN 2＋OpenAPI 備援 1（只有「最近交易日」那一格）→ 3
+ *   盤前 MIS 1、收盤 MI_5MINS 1
+ * 最壞是盤前那一分鐘：9＋3＋1 = 13。tests/market-snapshot.test.mjs 的預算測試以長假後＋行事曆全失敗驗證。
+ */
+export const SUBREQUEST_BUDGET = 13;
 // 證交所 rwd 短時間連打會被暫時封鎖 IP，循序且間隔送出。
 const TWSE_GAP_MS = 2500;
 const FETCH_TIMEOUT_MS = 8000;
+const OPEN_MINUTE = 9 * 60;
 const CLOSE_MINUTE = 13 * 60 + 30;
 const PREP_RETRY_EVERY = 10;
 const PRE_OPEN_WRITE_EVERY = 5;
@@ -71,6 +80,23 @@ const VALUE_REASON = {
 };
 
 const errText = (e) => String(e?.message || e).slice(0, 120);
+
+const CALENDAR_UNKNOWN = { closed: null, reason: null, source: null };
+
+/**
+ * 每次排程進來只建一次行事曆，往下傳給 prepareDoc／collectPrev5／fillMarketClose：同一天只查一次，
+ * 查不到（null）也記住，不在同一次排程裡重打。subrequest 上限見 SUBREQUEST_BUDGET。
+ */
+function withRunCalendar(deps) {
+  if (deps.runCalendar) return deps;
+  const base = deps.marketClosedStatus || calendarSession();
+  const memo = new Map();
+  const runCalendar = (day) => {
+    if (!memo.has(day)) memo.set(day, Promise.resolve().then(() => base(day)).then((r) => r || CALENDAR_UNKNOWN, () => CALENDAR_UNKNOWN));
+    return memo.get(day);
+  };
+  return { ...deps, runCalendar };
+}
 
 async function fetchJson(url, { fetchImpl = fetch, headers = {} } = {}) {
   const controller = new AbortController();
@@ -152,6 +178,10 @@ function pickTurnover(daily, day, market, block) {
 }
 
 const prev5Days = (doc) => doc?.prev5?.twse?.comparisonDays ?? -1;
+// noDataDays 是行事曆不明時「沒資料就當非交易日」的推論；還有這種日子就不算準備好，
+// 每次排程都重走一次範圍，行事曆恢復後確認開市的改成缺口、第六天退出比較。
+const unverifiedDays = (b) => b?.noDataDays?.length || 0;
+const prev5Settled = (b) => (b?.comparisonDays ?? -1) >= PREV_DAYS && !unverifiedDays(b);
 
 /**
  * 影響下一次排程決策的前 5 日狀態：哪幾天、到哪一分鐘、哪幾天確認沒資料、哪幾天當非交易日跳過、最近的失敗原因。
@@ -173,7 +203,8 @@ function withPrep(daily, prep, day) {
   if (!prep) return base;
   const out = { ...base };
   if (prep.calendar && base.calendar?.closed == null && (prep.calendar.closed != null || !base.calendar)) out.calendar = prep.calendar;
-  const side = (doc) => ({ at: Date.parse(doc.prev5.twse?.fetchedAt || ""), missing: PREV_DAYS - Math.max(prev5Days(doc), 0) });
+  // 未驗證的推論日也算缺：行事曆恢復後少一天但已驗證的結果，才蓋得掉先前湊滿五天的推論。
+  const side = (doc) => ({ at: Date.parse(doc.prev5.twse?.fetchedAt || ""), missing: PREV_DAYS - Math.max(prev5Days(doc), 0) + unverifiedDays(doc.prev5.twse) });
   if (prep.prev5 && judgeCandidate(base.prev5 ? side(base) : null, side(prep)) === "take") out.prev5 = prep.prev5;
   return out;
 }
@@ -280,7 +311,6 @@ async function knownDaysFromKv(env, candidates) {
 async function collectPrev5(env, today, existing, now, deps) {
   const fetchImpl = deps.fetchImpl || fetch;
   const sleep = deps.sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
-  const closedStatus = deps.marketClosedStatus || marketClosedStatus;
   const candidates = [];
   for (let i = 1; i <= MAX_LOOKBACK_DAYS; i++) {
     const day = shiftDay(today, -i);
@@ -305,7 +335,7 @@ async function collectPrev5(env, today, existing, now, deps) {
       if (known.has(day)) slots.push({ day, minutes: known.get(day) });
       else if (knownMissing.has(day)) slots.push({ day, missing: true });
       else {
-        const cal = await closedStatus(day).catch(() => ({ closed: null }));
+        const cal = await deps.runCalendar(day);
         if (cal?.closed === true) continue;
         const open = cal?.closed === false;
         // 稍早已確認沒資料：行事曆仍不明就照舊跳過；行事曆後來確認開市，改當開市沒資料的缺口，不再重打。
@@ -347,7 +377,8 @@ async function collectPrev5(env, today, existing, now, deps) {
   const block = {
     source: MI5_SOURCE,
     fetchedAt: now.toISOString(),
-    status: days.length >= PREV_DAYS ? "ok" : "partial",
+    // noDataDays 是行事曆不明時的推論，還沒驗證前範圍可能多拿了一天，不算 ok。
+    status: days.length >= PREV_DAYS && !noDataDays.length ? "ok" : "partial",
     comparisonDays: days.length,
     days,
     ...(missingDays.length ? { missingDays } : {}),
@@ -364,14 +395,13 @@ async function readDaily(env, day) {
 
 /** 記今天的行事曆、補齊前 5 日同時間；只改 doc，回傳要不要寫。 */
 async function prepareDoc(env, doc, p, now, deps) {
-  const closedStatus = deps.marketClosedStatus || marketClosedStatus;
-  const cal = await closedStatus(p.day).catch(() => ({ closed: null, reason: null, source: null }));
+  const cal = await deps.runCalendar(p.day);
   // 行事曆這次抓不到（null）時不蓋掉已知的結果，也省一次寫入。
   const calendarChanged = doc.calendar?.closed !== cal.closed && (cal.closed != null || !doc.calendar);
   if (calendarChanged) doc.calendar = { closed: cal.closed, reason: cal.reason || null, source: cal.source || null, checkedAt: now.toISOString() };
 
   const prevTwse = doc.prev5?.twse;
-  if (cal.closed === true || prevTwse?.comparisonDays >= PREV_DAYS) {
+  if (cal.closed === true || prev5Settled(prevTwse)) {
     return { changed: calendarChanged, skipped: cal.closed === true ? "holiday" : "already_prepared" };
   }
   const { block, fetches } = await collectPrev5(env, p.day, prevTwse, now, deps);
@@ -384,6 +414,7 @@ async function prepareDoc(env, doc, p, now, deps) {
 
 /** 每天第一次（08:00）：記今天的行事曆、算好前 5 日同時間。 */
 export async function prepareMarketDaily(env, deps = {}) {
+  deps = withRunCalendar(deps);
   const now = deps.now ? deps.now() : new Date();
   if (!env?.health_kv) return { ok: false, reason: "no_kv" };
   const p = taipeiParts(now);
@@ -400,12 +431,13 @@ export async function prepareMarketDaily(env, deps = {}) {
  * intraday:<day> 那一次寫入；收盤後 fillMarketClose 再落到 market-daily。已準備好只多一次 KV 讀取。
  */
 export async function ensureMarketDaily(env, deps = {}) {
+  deps = withRunCalendar(deps);
   const now = deps.now ? deps.now() : new Date();
   if (!env?.health_kv) return { ok: false, reason: "no_kv" };
   const p = taipeiParts(now);
   if (p.weekday === 0 || p.weekday === 6) return { ok: true, skipped: "weekend" };
   const daily = await readJson(env, DAILY_PREFIX + p.day);
-  const done = (d) => d?.calendar?.closed === true || (d?.calendar?.closed === false && prev5Days(d) >= PREV_DAYS);
+  const done = (d) => d?.calendar?.closed === true || (d?.calendar?.closed === false && prev5Settled(d.prev5?.twse));
   if (done(daily)) return { ok: true, skipped: "already_prepared" };
   const prep = (await readJson(env, INTRADAY_PREFIX + p.day))?.market?.prep || null;
   const doc = withPrep(daily, prep, p.day);
@@ -466,6 +498,7 @@ const preOpenKey = (b) => JSON.stringify([b?.status, b?.asOf, b?.price, b?.prevC
  * 值沒變就不寫。08:00 沒準備好、或前 5 日不齊（每 10 分鐘）時順便補，併在同一次寫入。
  */
 export async function runPreOpen(env, deps = {}) {
+  deps = withRunCalendar(deps);
   const now = deps.now ? deps.now() : new Date();
   if (!env?.health_kv) return { ok: false, reason: "no_kv" };
   const p = taipeiParts(now);
@@ -500,6 +533,7 @@ export async function runPreOpen(env, deps = {}) {
  * 當日 MI_5MINS 還沒定案就再試。拿到不完整的報表或失敗都記下來，但不算完成；有變化才寫。
  */
 export async function fillMarketClose(env, deps = {}) {
+  deps = withRunCalendar(deps);
   const now = deps.now ? deps.now() : new Date();
   if (!env?.health_kv) return { ok: false, reason: "no_kv" };
   const p = taipeiParts(now);
@@ -510,7 +544,7 @@ export async function fillMarketClose(env, deps = {}) {
   const doc = withPrep(stored, prep, p.day);
   let changed = doc.calendar !== stored.calendar || doc.prev5 !== stored.prev5;
   if (doc.calendar?.closed == null) {
-    const cal = await (deps.marketClosedStatus || marketClosedStatus)(p.day).catch(() => ({ closed: null }));
+    const cal = await deps.runCalendar(p.day);
     if (cal?.closed != null) {
       doc.calendar = { closed: cal.closed, reason: cal.reason || null, source: cal.source || null, checkedAt: now.toISOString() };
       changed = true;
@@ -616,8 +650,23 @@ async function latestMarkets(env, today, todayDaily, todayIntraday) {
   return out;
 }
 
-// 退回前一交易日的資料：盤中就是過期，其他時段是正常的收盤值；之後那天抓過卻失敗也是過期。
-const pastDayStatus = (state, now, failure) => (failure || isLiveSession(state, now) ? "stale" : "closed");
+/**
+ * 退回前一交易日的資料時，看的是「今天該不該有資料」：
+ * - 今天確定休市（含週末）：前一交易日就是最新值 → closed；今天抓過失敗的原因照附。
+ * - 今天確定開市、已過 09:00：今天的資料沒抓到 → stale，附今天的失敗原因，沒有就附 no_data_today；
+ *   收盤後也一樣，不會因為過了 13:30 就變成 closed。開盤前前一日本來就是最新的 → closed。
+ * - 行事曆不明：分不出休市還是沒抓到，盤中或有失敗紀錄才 stale。
+ * 回傳 { status, error }。
+ */
+function pastDayStatus(state, now, failure) {
+  const error = failure?.error || null;
+  if (state.marketDay === false) return { status: "closed", error };
+  if (state.marketDay === true) {
+    if (taipeiParts(now).minuteOfDay < OPEN_MINUTE) return { status: "closed", error };
+    return { status: "stale", error: error || "no_data_today" };
+  }
+  return { status: failure || isLiveSession(state, now) ? "stale" : "closed", error };
+}
 
 // closed／stale／suspect 優先；比較天數不足另由 comparisonDays／comparisonReason 表達。
 function combineStatus(base, comparisonDays) {
@@ -651,7 +700,10 @@ const withCloseFill = (timeBase, closeFill) => (closeFill && timeBase === "close
 function turnoverSummary(marketKey, block, day, daily, state, now, failure = null) {
   const { final } = pickTurnover(daily, day, marketKey, block);
   const closeFill = closeFillStatus(daily, day, marketKey, state, now);
-  const timeBase = day !== state.today ? pastDayStatus(state, now, failure) : final ? "closed" : freshness(block, state, now);
+  const past = day !== state.today ? pastDayStatus(state, now, failure) : null;
+  const timeBase = past ? past.status : final ? "closed" : freshness(block, state, now);
+  // 退回前一日時 error 說的是今天為什麼沒資料；今天的資料則照舊看抓取失敗。
+  const dayError = past ? past.error : failure?.error || null;
   const base = withCloseFill(timeBase, closeFill);
   const last = block?.turnover?.[block.turnover.length - 1] || null;
   const cum = final
@@ -667,9 +719,9 @@ function turnoverSummary(marketKey, block, day, daily, state, now, failure = nul
     asOf: cum.asOf,
     fetchedAt: cum.fetchedAt,
     status: combineStatus(base, cmp.comparisonDays),
-    ...(failure ? { error: failure.error } : !final && block.error ? { error: block.error } : closeFill ? { error: closeFill.error } : {}),
-    // 今天抓取失敗的原因佔了 error 時，那天報表不完整的原因另外列，不被蓋掉。
-    ...(closeFill && failure && failure.error !== closeFill.error ? { closeFillError: closeFill.error } : {}),
+    ...(dayError ? { error: dayError } : !final && block.error ? { error: block.error } : closeFill ? { error: closeFill.error } : {}),
+    // 今天沒資料的原因佔了 error 時，那天報表不完整的原因另外列，不被蓋掉。
+    ...(closeFill && dayError && dayError !== closeFill.error ? { closeFillError: closeFill.error } : {}),
     cumLots: cum.lots,
     cumTrades: cum.trades,
     cumValueMillion: cum.value,
@@ -683,17 +735,22 @@ function turnoverSummary(marketKey, block, day, daily, state, now, failure = nul
 
 function indexBlock(marketKey, { day, block, daily, failure }, state, now) {
   if (!block) {
+    // 今天只剩收盤報表（指數那份過期或沒抓到）：盤中或有失敗才 stale；其餘看今天該不該有資料。
+    const st = day === state.today
+      ? { status: failure || isLiveSession(state, now) ? "stale" : "closed", error: failure?.error || null }
+      : pastDayStatus(state, now, failure);
     return {
       source: null, asOf: null, fetchedAt: null,
-      status: pastDayStatus(state, now, failure),
-      ...(failure ? { error: failure.error } : {}),
+      status: st.status,
+      ...(st.error ? { error: st.error } : {}),
       day,
       reason: day ? "index_cache_expired" : "no_cached_data",
       turnover: day ? turnoverSummary(marketKey, null, day, daily, state, now, failure) : null,
     };
   }
-  const status = day === state.today ? freshness(block, state, now) : pastDayStatus(state, now, failure);
-  const error = failure?.error || block.error;
+  const past = day === state.today ? null : pastDayStatus(state, now, failure);
+  const status = past ? past.status : freshness(block, state, now);
+  const error = past ? past.error || block.error : failure?.error || block.error;
   return {
     source: block.source,
     asOf: block.asOf || null,
