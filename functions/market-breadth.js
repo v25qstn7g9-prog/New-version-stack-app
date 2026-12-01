@@ -31,7 +31,12 @@ function n(v){
   const x=Number(head);
   return Number.isFinite(x)?x:null;
 }
-function parseRows(payload){
+// 括號內是漲停／跌停家數，例如 "788(84)"。
+function inParens(v){
+  const m=/\(([\d,]+)\)/.exec(String(v??""));
+  return m?Number(m[1].replace(/,/g,"")):null;
+}
+export function parseRows(payload){
   const tables=[];
   const walk=v=>{
     if(!v||typeof v!=="object") return;
@@ -46,17 +51,18 @@ function parseRows(payload){
   };
   walk(payload);
   for(const rows of tables){
-    let up=null,down=null,flat=null;
+    let up=null,down=null,flat=null,noTrade=null,limitUp=null,limitDown=null;
     for(const row of rows){
       const label=String(row?.[0]??"");
       const value=row.length>=3?row[2]:row[1]; // prefer "股票" column over whole-market warrants/ETFs
-      if(label.includes("上漲")) up=n(value);
-      else if(label.includes("下跌")) down=n(value);
+      if(label.includes("上漲")){up=n(value);limitUp=inParens(value);}
+      else if(label.includes("下跌")){down=n(value);limitDown=inParens(value);}
       else if(label.includes("持平")) flat=n(value);
+      else if(label.includes("未成交")) noTrade=n(value);
     }
     if(up!=null&&down!=null){
       const denom=up+down+(flat||0);
-      return {up,down,flat:flat||0,breadth:denom>0?up/denom:null};
+      return {up,down,flat:flat||0,breadth:denom>0?up/denom:null,noTrade,limitUp,limitDown};
     }
   }
   return null;

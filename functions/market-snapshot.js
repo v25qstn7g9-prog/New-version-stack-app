@@ -3,11 +3,13 @@
  *
  * KV（health_kv）：
  *   intraday:<day>.market   盤中每分鐘那一次寫入裡順便帶（不增加寫入次數）：
- *                           { v, twse, tpex, sectors, weights, futures }
+ *                           { v, twse, tpex, sectors, weights, futures, breadth }
  *                           twse／tpex 含指數欄位與 turnover [[HH:MM, 張, 筆], ...]
- *   market-daily:<day>      { v, day, calendar, prev5:{ twse, tpex }, weights, final:{ twse, sectors, futures } }
- *                           08:00 寫一次（休市平日只記行事曆）；08:30–08:50 只在前 5 日或權重不齊時補；
- *                           收盤後拿到當日 MI_5MINS 再寫一次（類股與期貨收盤值跟著同一次寫）。
+ *                           breadth 是漲跌家數：每批最近一次的家數＋每 5 分鐘一輪的加總
+ *   market-daily:<day>      { v, day, calendar, prev5:{ twse, tpex }, weights, breadthCodes:{ twse, tpex },
+ *                             final:{ twse, sectors, futures, breadth:{ twse, tpex } } }
+ *                           08:00 寫一次（休市平日只記行事曆）；08:30–08:50 只在前 5 日、權重或代號清單不齊時補；
+ *                           收盤後拿到當日 MI_5MINS 再寫一次（類股、期貨與漲跌家數收盤值跟著同一次寫）。
  *                           正常一天 2 次，最多 5 次。
  *
  * 資料只供個人使用，不轉散布。
@@ -20,6 +22,8 @@ import {
   SECTOR_CODES, parseMisSectors, mergeSectors, parseMiIndexSectors,
   computeWeights, parseMisStocks, mergeWeights, WEIGHT_TOP,
   parseMisFutures, mergeFutures, basisOf, settlementDateOf,
+  breadthCodesFrom, breadthBatches, breadthSlot, countBreadth, mergeBreadth, parseTwseBreadthClose, parseTpexBreadthClose,
+  BREADTH_MARKETS, BREADTH_BLOCKED,
 } from "./market-data.js";
 
 // worker.js 用字串比對分派；wrangler.jsonc 兩處 triggers 必須完全一樣。
@@ -28,7 +32,7 @@ export const PRE_OPEN_CRON = "30-59 0 * * MON-FRI";
 // 台北 15:00–19:30 每 30 分鐘，盤後資料
 export const EVENING_CRON = "*/30 7-11 * * MON-FRI";
 
-export const SNAPSHOT_SECTIONS = ["state", "index", "sectors", "weights", "futures"];
+export const SNAPSHOT_SECTIONS = ["state", "index", "sectors", "weights", "futures", "breadth"];
 
 const INTRADAY_PREFIX = "intraday:";
 const DAILY_PREFIX = "market-daily:";
@@ -45,6 +49,7 @@ const PRE_OPEN_RETRY_EVERY = 10;
 
 const BROWSER_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36";
 const MIS_INDEX_CHANNELS = [MIS_CHANNELS.twse, MIS_CHANNELS.tpex, ...SECTOR_CODES.map((c) => `tse_${c}.tw`)];
+const MIS_STOCKS_URL = (channels) => `https://mis.twse.com.tw/stock/api/getStockInfo.jsp?ex_ch=${channels.join("|")}&json=1&delay=0`;
 const MIS_URL = (stockCodes = []) => `https://mis.twse.com.tw/stock/api/getStockInfo.jsp?ex_ch=${[...MIS_INDEX_CHANNELS, ...stockCodes.map((c) => `tse_${c}.tw`)].join("|")}&json=1&delay=0`;
 const MIS_FUTURES_URL = "https://mis.twse.com.tw/stock/data/futures_side.txt";
 const MIS_REFERER = "https://mis.twse.com.tw/stock/index.jsp";
@@ -53,6 +58,10 @@ const MI5_OPENAPI_URL = "https://openapi.twse.com.tw/v1/exchangeReport/MI_5MINS"
 const MI_INDEX_URL = (day) => `https://www.twse.com.tw/rwd/zh/afterTrading/MI_INDEX?date=${day.replace(/-/g, "")}&type=IND&response=json`;
 const SHARES_URL = "https://openapi.twse.com.tw/v1/opendata/t187ap03_L";
 const DAY_ALL_URL = "https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL";
+// 上櫃普通股清單：個股市值排行（約 140KB），比 mainboard_daily_close_quotes（約 5MB）小得多。
+const TPEX_CODES_URL = "https://www.tpex.org.tw/openapi/v1/tpex_daily_market_value";
+const MS_URL = (day) => `https://www.twse.com.tw/rwd/zh/afterTrading/MI_INDEX?date=${day.replace(/-/g, "")}&type=MS&response=json`;
+const TPEX_HIGHLIGHT_URL = (day) => `https://www.tpex.org.tw/www/zh-tw/afterTrading/highlight?date=${encodeURIComponent(day.replace(/-/g, "/"))}&response=json`;
 const WEIGHTS_MAX_AGE_DAYS = 7;
 
 const MI5_SOURCE = "twse-mi5mins";
@@ -62,6 +71,10 @@ const WEIGHTS_NOTE = "估算，不是證交所公布的數字：貢獻點數 ≈
 const FINAL_PENDING = {
   sectors: "收盤後的證交所 MI_INDEX 還沒取得，數字是盤中最後一筆。",
   futures: "收盤後的期交所日報還沒取得，數字是盤中最後一筆。",
+  breadth: {
+    twse: "收盤後的證交所 MI_INDEX 漲跌家數還沒取得，數字是盤中最後一輪 MIS 統計。",
+    tpex: "收盤後的櫃買中心漲跌家數還沒取得，數字是盤中最後一輪 MIS 統計。",
+  },
 };
 const TPEX_PREV5 = {
   source: null,
@@ -75,6 +88,7 @@ const VALUE_REASON = {
 };
 
 const errText = (e) => String(e?.message || e).slice(0, 120);
+const defaultSleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function fetchText(url, { fetchImpl = fetch, headers = {}, timeoutMs = FETCH_TIMEOUT_MS } = {}) {
   const controller = new AbortController();
@@ -121,10 +135,11 @@ function isWeekend(day) {
 export const failedMinute = (error) => ({ twse: { error }, tpex: { error }, sectors: { error }, weights: { error }, futures: { error } });
 
 /**
- * 每分鐘一次：getStockInfo 一個批次（45 個 channel）＋ futures_side.txt，兩者並行。
+ * 每分鐘一次：getStockInfo 一個批次（45 個 channel）＋ futures_side.txt，兩者並行；之後再循序送漲跌家數的批次。
  * 權值股名單取自當天 market-daily 的 weights（08:00 算好），沒有就只抓指數。
  */
-export async function fetchMarketMinute(env, today, { fetchImpl = fetch } = {}) {
+export async function fetchMarketMinute(env, today, { fetchImpl = fetch, now = () => new Date(), sleep = defaultSleep } = {}) {
+  const startedAt = Date.now();
   const daily = env?.health_kv ? await readJson(env, DAILY_PREFIX + today) : null;
   const basis = daily?.day === today && daily.weights?.pool?.length ? daily.weights : null;
   const codes = basis ? basis.pool.slice(0, WEIGHT_TOP).map((p) => p.code) : [];
@@ -141,6 +156,8 @@ export async function fetchMarketMinute(env, today, { fetchImpl = fetch } = {}) 
     }
     : failedMinute(errText(batch.reason));
   out.futures = futures.status === "fulfilled" ? parseMisFutures(futures.value.json, today) : { error: errText(futures.reason) };
+  const breadthCodes = daily?.day === today ? daily.breadthCodes : null;
+  out.breadth = await fetchBreadthMinute(breadthCodes, today, batch.status === "fulfilled" ? null : errText(batch.reason), { fetchImpl, now, sleep, startedAt });
   return out;
 }
 
@@ -153,7 +170,56 @@ export function mergeMarket(prev, parsed, now) {
     sectors: mergeSectors(prev?.sectors, parsed?.sectors, now),
     weights: mergeWeights(prev?.weights, parsed?.weights, twse, now),
     futures: mergeFutures(prev?.futures, parsed?.futures, parsed?.twse, now),
+    breadth: mergeBreadth(prev?.breadth, parsed?.breadth, now),
   };
+}
+
+// ── 漲跌家數：MIS 每批 100 檔，每分鐘最多 4 批，5 分鐘一輪 ─────────────
+
+// MIS 連打約 6 次就回安全頁、約 10 分鐘才恢復，所以批次間隔開，也不在同一分鐘把 20 批打完。
+// 盤中 cron 跑在 waitUntil 裡（約 30 秒內要寫完 KV），間隔不能用到 15 秒。
+const BREADTH_GAP_MS = 2500;
+const BREADTH_TIMEOUT_MS = 5000;
+// 從這一分鐘開始抓算起，超過就不再送下一批，留時間給同一分鐘的 KV 寫入。
+const BREADTH_BUDGET_MS = 14000;
+
+async function fetchBreadthBatch(batch, today, fetchImpl, now) {
+  try {
+    const { text } = await fetchText(MIS_STOCKS_URL(batch.channels), { fetchImpl, headers: { referer: MIS_REFERER }, timeoutMs: BREADTH_TIMEOUT_MS });
+    let json;
+    try { json = JSON.parse(text); } catch { return { error: /安全性|SECURITY/i.test(text) ? BREADTH_BLOCKED : "not_json" }; }
+    const counts = countBreadth(json, today);
+    return counts.error ? counts : { ...counts, size: batch.channels.length, at: now().toISOString() };
+  } catch (e) {
+    return { error: errText(e) };
+  }
+}
+
+/**
+ * 這一分鐘該送的批次（最多 4 批），在每分鐘那一批 MIS 之後循序送出。
+ * 那一批被擋（not_json）就記 intraday_source_blocked、其他失敗記 skipped:<原因>，都不送；途中被擋就停，剩下的記同一個原因。
+ */
+async function fetchBreadthMinute(codeLists, today, mainError, { fetchImpl, now, sleep, startedAt }) {
+  const batches = breadthBatches(codeLists);
+  if (!batches.length) return { reason: "codes_not_prepared" };
+  const slot = breadthSlot(taipeiParts(now()).minuteOfDay, batches.length);
+  if (!slot) return { idle: true };
+  const batchCount = {};
+  const expected = {};
+  for (const market of Object.keys(BREADTH_MARKETS)) {
+    batchCount[market] = batches.filter((b) => b.market === market).length;
+    expected[market] = codeLists?.[market]?.codes?.length || 0;
+  }
+  let stop = mainError ? (mainError === "not_json" ? BREADTH_BLOCKED : `skipped:${mainError}`) : null;
+  const results = {};
+  for (const batch of batches.slice(slot.from, slot.to)) {
+    if (!stop && Date.now() - startedAt > BREADTH_BUDGET_MS) stop = "time_budget";
+    if (stop) { results[batch.key] = { error: stop }; continue; }
+    await sleep(BREADTH_GAP_MS);
+    results[batch.key] = await fetchBreadthBatch(batch, today, fetchImpl, now);
+    if (results[batch.key].error === BREADTH_BLOCKED) stop = BREADTH_BLOCKED;
+  }
+  return { round: slot.round, last: slot.last, batchCount, expected, results };
 }
 
 // ── MI_5MINS：前 5 個交易日每分鐘累計 ───────────────────────────
@@ -261,16 +327,27 @@ export async function prepareMarketDaily(env, deps = {}) {
   const prevTwse = doc.prev5?.twse;
   const needPrev5 = !(prevTwse?.comparisonDays >= PREV_DAYS);
   const needWeights = !doc.weights?.pool?.length;
-  if (cal.closed === true || (!needPrev5 && !needWeights)) {
+  const needCodes = Object.keys(BREADTH_MARKETS).some((m) => !doc.breadthCodes?.[m]?.codes?.length);
+  if (cal.closed === true || (!needPrev5 && !needWeights && !needCodes)) {
     if (calendarChanged) await writeDaily(env, doc);
     return { ok: true, skipped: cal.closed === true ? "holiday" : "already_prepared", wrote: calendarChanged };
   }
   let changed = calendarChanged;
   const result = { ok: true, comparisonDays: prevTwse?.comparisonDays || 0, fetches: 0, error: null };
+  const fetchImpl = deps.fetchImpl || fetch;
+  // STOCK_DAY_ALL 權重和上市代號清單共用同一次下載。
+  const dayAll = needWeights || !doc.breadthCodes?.twse?.codes?.length
+    ? fetchJson(DAY_ALL_URL, { fetchImpl, timeoutMs: WEIGHTS_TIMEOUT_MS }).catch((e) => ({ error: errText(e) }))
+    : null;
   if (needWeights) {
-    const w = await prepareWeights(p.day, now, deps.fetchImpl || fetch);
+    const w = await prepareWeights(p.day, now, fetchImpl, dayAll);
     result.weights = w.error ? { error: w.error } : { basisDay: w.basisDay, top: w.pool.slice(0, WEIGHT_TOP).map((x) => x.code) };
     if (!w.error) { doc.weights = w; changed = true; }
+  }
+  if (needCodes) {
+    const codes = await prepareBreadthCodes(p.day, now, fetchImpl, dayAll, doc.breadthCodes);
+    result.breadthCodes = codes.summary;
+    if (codes.changed) { doc.breadthCodes = codes.value; changed = true; }
   }
   if (needPrev5) {
     const { block, fetches } = await collectPrev5(env, p.day, prevTwse, now, deps);
@@ -286,20 +363,42 @@ export async function prepareMarketDaily(env, deps = {}) {
 
 const WEIGHTS_TIMEOUT_MS = 15000;
 
-async function prepareWeights(today, now, fetchImpl) {
+async function prepareWeights(today, now, fetchImpl, dayAllTask) {
   try {
-    const [shares, dayAll] = await Promise.all([
-      fetchText(SHARES_URL, { fetchImpl, timeoutMs: WEIGHTS_TIMEOUT_MS }),
-      fetchJson(DAY_ALL_URL, { fetchImpl, timeoutMs: WEIGHTS_TIMEOUT_MS }),
-    ]);
+    const [shares, dayAll] = await Promise.all([fetchText(SHARES_URL, { fetchImpl, timeoutMs: WEIGHTS_TIMEOUT_MS }), dayAllTask]);
+    if (dayAll.error) return { error: dayAll.error };
     const w = computeWeights(shares.text, dayAll.json);
     if (w.error) return w;
-    // openapi 只有最近一個交易日，08:00 應該是前一交易日；太舊（openapi 停更）就不用。
-    if (w.basisDay >= today || w.basisDay < shiftDay(today, -WEIGHTS_MAX_AGE_DAYS)) return { error: `stock_day_all_date:${w.basisDay}` };
+    if (!isRecentBasis(w.basisDay, today)) return { error: `stock_day_all_date:${w.basisDay}` };
     return { source: "twse-openapi", fetchedAt: now.toISOString(), status: "ok", ...w };
   } catch (e) {
     return { error: errText(e) };
   }
+}
+
+// openapi 只有最近一個交易日，08:00 應該是前一交易日；太舊（openapi 停更）就不用。
+const isRecentBasis = (basisDay, today) => basisDay < today && basisDay >= shiftDay(today, -WEIGHTS_MAX_AGE_DAYS);
+
+/** 漲跌家數用的普通股代號：上市取 STOCK_DAY_ALL（跟權重同一份），上櫃取櫃買市值排行。缺哪個市場才抓哪個。 */
+async function prepareBreadthCodes(today, now, fetchImpl, dayAllTask, existing) {
+  const value = { ...(existing || {}) };
+  const summary = {};
+  let changed = false;
+  const sources = {
+    twse: { source: "twse-openapi-stock-day-all", codeKey: "Code", load: () => dayAllTask },
+    tpex: { source: "tpex-openapi-daily-market-value", codeKey: "SecuritiesCompanyCode", load: () => fetchJson(TPEX_CODES_URL, { fetchImpl, timeoutMs: WEIGHTS_TIMEOUT_MS }).catch((e) => ({ error: errText(e) })) },
+  };
+  for (const [market, src] of Object.entries(sources)) {
+    if (value[market]?.codes?.length) continue;
+    const got = await src.load();
+    const list = got.error ? got : breadthCodesFrom(got.json, src.codeKey);
+    if (!list.error && !isRecentBasis(list.basisDay, today)) list.error = `codes_date:${list.basisDay}`;
+    if (list.error) { summary[market] = { error: list.error }; continue; }
+    value[market] = { source: src.source, basisDay: list.basisDay, fetchedAt: now.toISOString(), codes: list.codes };
+    summary[market] = { basisDay: list.basisDay, count: list.codes.length };
+    changed = true;
+  }
+  return { value, summary, changed };
 }
 
 /** 盤前 08:30–08:59：前 5 日還不齊時每 10 分鐘補一次（只打 MI_5MINS）。 */
@@ -328,8 +427,8 @@ async function fetchTaifexClose(day, fetchImpl) {
 
 /**
  * 收盤後（14:00 與 15:00–19:30 每 30 分）：當日 MI_5MINS 還沒拿到就再試，拿到就寫一次，
- * 類股（MI_INDEX）與台指期（期交所日報）收盤值跟著同一次寫。MI_5MINS 到 19:30 都沒有時，
- * 最後一次把拿得到的類股與期貨寫進去。寫過就不再寫，一天最多一次。
+ * 類股（MI_INDEX）、台指期（期交所日報）與漲跌家數（MI_INDEX MS、櫃買 highlight）收盤值跟著同一次寫。
+ * MI_5MINS 到 19:30 都沒有時，最後一次把拿得到的寫進去。寫過就不再寫，一天最多一次。
  */
 export async function fillMarketClose(env, deps = {}) {
   const now = deps.now ? deps.now() : new Date();
@@ -387,10 +486,35 @@ export async function fillMarketClose(env, deps = {}) {
       };
     } else result.futuresError = tx.error || "not_published_yet";
   }
+  const breadth = await fetchBreadthClose(p.day, final.breadth, { fetchImpl, sleep, fetchedAt });
+  if (breadth.changed) final.breadth = breadth.value;
+  if (breadth.errors) result.breadthErrors = breadth.errors;
   if (!Object.keys(final).some((k) => final[k] !== doc.final?.[k])) return { ...result, filled: null, wrote: false };
   doc.final = final;
   await writeDaily(env, doc);
   return { ...result, wrote: true };
+}
+
+/** 收盤漲跌家數：上市 MI_INDEX MS（www.twse.com.tw，前面已有請求所以先間隔），上櫃 highlight。缺哪個才抓哪個。 */
+async function fetchBreadthClose(day, existing, { fetchImpl, sleep, fetchedAt }) {
+  const value = { ...(existing || {}) };
+  const errors = {};
+  let changed = false;
+  const asOf = new Date(`${day}T13:30:00+08:00`).toISOString();
+  const sources = {
+    twse: { source: "twse-mi-index-ms", url: MS_URL(day), parse: parseTwseBreadthClose, gap: TWSE_GAP_MS },
+    tpex: { source: "tpex-highlight", url: TPEX_HIGHLIGHT_URL(day), parse: parseTpexBreadthClose, gap: 0 },
+  };
+  for (const [market, src] of Object.entries(sources)) {
+    if (value[market]) continue;
+    if (src.gap) await sleep(src.gap);
+    let got;
+    try { got = src.parse((await fetchJson(src.url, { fetchImpl })).json, day); } catch (e) { got = { error: errText(e) }; }
+    if (got.error || got.noData) { errors[market] = got.error || "not_published_yet"; continue; }
+    value[market] = { source: src.source, asOf, fetchedAt, status: "ok", ...got };
+    changed = true;
+  }
+  return { value, changed, errors: Object.keys(errors).length ? errors : null };
 }
 
 // ── 讀取（MCP 工具；只讀 KV）──────────────────────────────────
@@ -554,6 +678,39 @@ function futuresBlock(block, day, daily, state, now, twse) {
   };
 }
 
+// 一輪 5 分鐘；連兩輪沒更新才算 stale。
+const BREADTH_STALE_AFTER_MS = 12 * 60 * 1000;
+const BREADTH_NOTE = "盤中是 MIS 個股報價分批統計（普通股：4 位數代號，上市約 11 批、上櫃約 9 批，每 5 分鐘一輪），windowStart～windowEnd 是這一輪最早與最晚的批次時間；漲停／跌停以 MIS 的漲跌停價判斷，也算在上漲／下跌裡。收盤後換成證交所 MI_INDEX 與櫃買中心公布的家數（finalized true）。";
+
+function breadthMarket(market, block, day, daily, state, now) {
+  const final = daily?.day === day ? daily.final?.breadth?.[market] : null;
+  const live = block?.[market] || null;
+  const open = state.session === "open" && day === state.today;
+  if (open && live) {
+    const old = now.getTime() - Date.parse(live.fetchedAt || "") > BREADTH_STALE_AFTER_MS;
+    return { ...live, status: live.status !== "unavailable" && old ? "stale" : live.status, day };
+  }
+  if (!open && final) return { ...final, status: "closed", day, expected: live?.expected ?? null, finalized: true };
+  if (!open && live?.status && live.status !== "unavailable") return { ...live, status: "partial", day, finalized: false, finalReason: FINAL_PENDING.breadth[market] };
+  return {
+    source: block?.source ?? null,
+    asOf: null,
+    fetchedAt: live?.fetchedAt ?? block?.fetchedAt ?? null,
+    status: open ? "unavailable" : "closed",
+    day,
+    reason: live?.reason || block?.reason || (block ? "first_round_in_progress" : "no_cached_data"),
+    ...(live?.failedBatches ? { failedBatches: live.failedBatches } : {}),
+  };
+}
+
+function breadthBlock(block, day, daily, state, now) {
+  return {
+    twse: breadthMarket("twse", block, day, daily, state, now),
+    tpex: breadthMarket("tpex", block, day, daily, state, now),
+    note: BREADTH_NOTE,
+  };
+}
+
 async function readContext(env, now) {
   const today = taipeiParts(now).day;
   const todayDaily = await readJson(env, DAILY_PREFIX + today);
@@ -592,6 +749,7 @@ export async function readMarketSnapshot(env, args = {}, now = new Date()) {
   if (sections.includes("sectors")) out.sectors = sectorsBlock(latest?.market?.sectors, day, daily, state, now);
   if (sections.includes("weights")) out.weights = weightsBlock(latest?.market?.weights, day, state, now);
   if (sections.includes("futures")) out.futures = futuresBlock(latest?.market?.futures, day, daily, state, now, latest?.market?.twse);
+  if (sections.includes("breadth")) out.breadth = breadthBlock(latest?.market?.breadth, day, daily, state, now);
   if (unsupported.length) out.unsupportedSections = unsupported;
   return out;
 }

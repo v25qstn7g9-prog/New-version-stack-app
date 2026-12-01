@@ -24,6 +24,7 @@ const MIS_FUTURES = fixture('mis-futures-side-20261201.json');
 const MI_INDEX = fixture('mi-index-ind-20261130-excerpt.json');
 const SHARES_TEXT = readFileSync(new URL('./fixtures/twse-t187ap03-L-excerpt.json', import.meta.url), 'utf8');
 const DAY_ALL = fixture('twse-stock-day-all-20261130-excerpt.json');
+const TPEX_CODES = fixture('tpex-daily-market-value-20261130-excerpt.json');
 const TAIFEX_CLOSE = readFileSync(new URL('./fixtures/taifex-tx-20261130-regular-excerpt.html', import.meta.url), 'utf8');
 const TAIFEX_INTRADAY = readFileSync(new URL('./fixtures/taifex-tx-20261201-intraday-excerpt.html', import.meta.url), 'utf8');
 const NO_DATA = { stat: '很抱歉，沒有符合條件的資料!' };
@@ -219,6 +220,7 @@ function mi5Server({ perDay = {}, openapi = null, lastModified = null } = {}) {
   const fetchImpl = async (url) => {
     if (url === SHARES_URL) return new Response(SHARES_TEXT);
     if (url === DAY_ALL_URL) return json(DAY_ALL);
+    if (url === TPEX_CODES_URL) return json(TPEX_CODES);
     calls.push(url);
     if (url.startsWith('https://openapi.twse.com.tw/')) {
       return openapi ? json(openapi, { headers: lastModified ? { 'last-modified': lastModified } : {} }) : new Response('down', { status: 503 });
@@ -232,6 +234,7 @@ function mi5Server({ perDay = {}, openapi = null, lastModified = null } = {}) {
 }
 const SHARES_URL = 'https://openapi.twse.com.tw/v1/opendata/t187ap03_L';
 const DAY_ALL_URL = 'https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL';
+const TPEX_CODES_URL = 'https://www.tpex.org.tw/openapi/v1/tpex_daily_market_value';
 const calendar = (closedDays = {}) => async (day) => (day in closedDays ? { closed: true, reason: closedDays[day], source: 'twse' } : OPEN);
 
 test('daily prep: walks back 5 trading days (holiday skipped via calendar), sequential with gaps, one KV write', async () => {
@@ -366,7 +369,7 @@ function cachedEnv({ marketBlock, daily, day = '2026-12-01' } = {}) {
 test('market_snapshot: state + index shape; cumValueMillion null intraday with a reason; partial with comparisonDays', async () => {
   const kv = cachedEnv();
   const out = await readMarketSnapshot({ health_kv: kv }, {}, tpe('2026-12-01T10:31:00'));
-  assert.deepEqual(out.sections, ['state', 'index', 'sectors', 'weights', 'futures']);
+  assert.deepEqual(out.sections, ['state', 'index', 'sectors', 'weights', 'futures', 'breadth']);
   assert.equal(out.state.session, 'open');
   assert.equal(out.state.status, 'ok');
   assert.equal(out.state.source, 'calendar-twse');
@@ -386,10 +389,10 @@ test('market_snapshot: state + index shape; cumValueMillion null intraday with a
   assert.equal(out.index.tpex.turnover.volumeRatio, null);
   assert.match(out.index.tpex.turnover.comparisonReason, /櫃買/);
 
-  const onlyState = await readMarketSnapshot({ health_kv: kv }, { sections: ['state', 'breadth'] }, tpe('2026-12-01T10:31:00'));
+  const onlyState = await readMarketSnapshot({ health_kv: kv }, { sections: ['state', 'flows'] }, tpe('2026-12-01T10:31:00'));
   assert.deepEqual(onlyState.sections, ['state']);
   assert.equal(onlyState.index, undefined);
-  assert.deepEqual(onlyState.unsupportedSections, ['breadth']);
+  assert.deepEqual(onlyState.unsupportedSections, ['flows']);
 });
 
 test('market_snapshot: stale during the session when the cache stops updating; closed after the close with the official value', async () => {
@@ -466,7 +469,7 @@ test('MCP: new tools are read-only, read KV only (no upstream fetch), and instru
     assert.equal(t.annotations.destructiveHint, false);
   }
   const init = await mcp({ health_kv: fakeKV() }, 'initialize', {});
-  assert.equal(init.serverInfo.version, '1.5.0');
+  assert.equal(init.serverInfo.version, '1.6.0');
   assert.match(init.instructions, /market_snapshot/);
   assert.match(init.instructions, /index_turnover/);
   assert.match(init.instructions, /stale/);
