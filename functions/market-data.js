@@ -82,14 +82,26 @@ export function marketState(now, holiday = { closed: null, reason: null }) {
   return { ...base, session, marketDay: true, holiday: null, settlementDay: p.day === settlementDate };
 }
 
-/** 讀取時才決定 status：盤中看時間，盤外一律 closed。stored 是收集時記下的 status。 */
-export function freshness(block, state, now) {
+/**
+ * 這個時段是不是「該有資料在跑」。行事曆不明（unknown）時看時鐘：落在時段內就當可能在跑，
+ * 讓 freshness 用時間判 ok／stale，不擅自宣告收盤。
+ */
+export function isLiveSession(state, now, session = "open") {
+  if (state?.session === session) return true;
+  if (state?.session !== "unknown") return false;
+  const m = taipeiParts(now).minuteOfDay;
+  return session === "pre_open" ? m >= PRE_OPEN && m < OPEN : m >= OPEN && m < CLOSE;
+}
+
+/** 讀取時才決定 status：時段內看時間，確定不在時段內才 closed。 */
+export function freshness(block, state, now, { session = "open", staleAfterMs = STALE_AFTER_MS } = {}) {
   if (!block) return null;
-  if (state?.session !== "open") return "closed";
+  if (!isLiveSession(state, now, session)) return "closed";
   if (block.status === "suspect") return "suspect";
   const asOf = Date.parse(block.asOf || "");
-  if (!Number.isFinite(asOf) || now.getTime() - asOf > STALE_AFTER_MS) return "stale";
-  return block.error ? "stale" : "ok";
+  if (!Number.isFinite(asOf) || now.getTime() - asOf > staleAfterMs) return "stale";
+  if (block.error) return "stale";
+  return block.status === "partial" ? "partial" : "ok";
 }
 
 const num = (v) => {
@@ -163,7 +175,12 @@ export function mergeMarketMinute(prev, parsed, fetchedAt, source = "twse-mis") 
     return { ...keep, source, fetchedAt: fetchedIso, status: "stale", error: parsed?.error || "fetch_failed", turnover };
   }
   const last = turnover[turnover.length - 1];
-  if (last && labelToMinute(last[0]) <= labelToMinute(parsed.time) && parsed.lots < last[1]) {
+  // 邊緣快取偶爾回較舊的一分鐘：不能讓舊價格蓋掉新的，也不能讓量序列跟 asOf 對不起來。
+  const keptAsOf = Date.parse(keep.asOf || "");
+  if ((Number.isFinite(keptAsOf) && Date.parse(parsed.asOf) < keptAsOf) || (last && labelToMinute(parsed.time) < labelToMinute(last[0]))) {
+    return { ...keep, source, fetchedAt: fetchedIso, status: "stale", error: "source_time_regressed", turnover };
+  }
+  if (last && parsed.lots < last[1]) {
     return { ...keep, source, fetchedAt: fetchedIso, status: "suspect", error: "cumulative_volume_decreased", turnover };
   }
   const point = [parsed.time, parsed.lots, parsed.trades];
@@ -172,6 +189,40 @@ export function mergeMarketMinute(prev, parsed, fetchedAt, source = "twse-mis") 
   next.sort((a, b) => labelToMinute(a[0]) - labelToMinute(b[0]));
   const { time, lots, trades, ...fields } = parsed;
   return { source, asOf: parsed.asOf, fetchedAt: fetchedIso, status: "ok", ...fields, turnover: next };
+}
+
+/**
+ * 盤前 08:30–08:59 的 MIS。只有「今天的資料、來源時間在 08:30–09:00、z 有值」才當試撮值；
+ * 只有昨收或還是前一交易日的資料就標 partial 並寫明原因，不拿昨收冒充試撮。
+ */
+export function parsePreOpenMis(json, today) {
+  const rows = Array.isArray(json?.msgArray) ? json.msgArray : [];
+  const out = {};
+  for (const [market, code] of Object.entries(MIS_CODES)) {
+    const row = rows.find((r) => r?.c === code);
+    if (!row) { out[market] = { error: "mis_missing_row" }; continue; }
+    const d = String(row.d || "");
+    const day = /^\d{8}$/.test(d) ? `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6)}` : null;
+    const tlong = Number(row.tlong);
+    const asOf = Number.isFinite(tlong) && tlong > 0 ? new Date(tlong).toISOString() : null;
+    if (day !== today) { out[market] = { asOf, status: "partial", reason: "mis_not_today", sourceDay: day, price: null, prevClose: null }; continue; }
+    const minute = asOf ? taipeiParts(new Date(tlong)).minuteOfDay : NaN;
+    const price = num(row.z);
+    const prevClose = num(row.y);
+    if (price == null || !(minute >= PRE_OPEN && minute < OPEN)) {
+      out[market] = { asOf, status: "partial", reason: price == null ? "no_trial_price" : "not_pre_open_time", price: null, prevClose };
+      continue;
+    }
+    out[market] = {
+      asOf,
+      status: "ok",
+      price,
+      prevClose,
+      change: prevClose != null ? round2(price - prevClose) : null,
+      changePct: prevClose ? round2(((price - prevClose) / prevClose) * 100) : null,
+    };
+  }
+  return out;
 }
 
 // ── 證交所 MI_5MINS（每 5 秒委託成交統計）──────────────────────
@@ -262,26 +313,44 @@ export function turnoverComparison(cumLots, label, days) {
 // t19、t32、t33 目前 MIS 回空白列，留著是因為代碼不存在時 MIS 只會略過，不必維護名單。
 export const SECTOR_CODES = Array.from({ length: 33 }, (_, i) => `t${String(i + 1).padStart(2, "0")}`);
 
-/** MIS 回應 → { items: [{ code, name, ...指數欄位 }] } 或 { error }；名稱以 MIS 的 n 為準。 */
+/**
+ * MIS 回應 → { items: [{ code, name, ...指數欄位 }], errors: { 代碼: error } } 或 { error }；名稱以 MIS 的 n 為準。
+ * 整批都不是今天或一列都沒有才算整區失敗；個別類股的問題放 errors，合併時保留該類股舊值。
+ */
 export function parseMisSectors(json, today) {
   const rows = Array.isArray(json?.msgArray) ? json.msgArray : [];
   const items = [];
+  const errors = {};
   let notToday = null;
   for (const row of rows) {
     if (!SECTOR_CODES.includes(row?.c)) continue;
     const fields = parseMisIndexRow(row, today);
-    if (fields.error) { if (fields.error === "mis_not_today") notToday = fields.sourceDay; continue; }
-    items.push({ code: row.c, name: String(row.n || row.c), ...fields });
+    if (fields.error) {
+      errors[row.c] = fields.error;
+      if (fields.error === "mis_not_today") notToday = fields.sourceDay;
+      continue;
+    }
+    const { time, ...rest } = fields;
+    items.push({ code: row.c, name: String(row.n || row.c), ...rest });
   }
   if (!items.length) return notToday ? { error: "mis_not_today", sourceDay: notToday } : { error: "mis_missing_row" };
-  return { items };
+  return { items, errors };
 }
 
+/**
+ * 類股按代碼合併。這一分鐘沒回、解析失敗或來源時間倒退的類股保留上一筆並附 error；
+ * 逐檔 asOf 留著，讀取時逐檔判斷 freshness 再彙總。
+ */
 export function mergeSectors(prev, parsed, fetchedAt, source = "twse-mis") {
   const fetchedIso = fetchedAt.toISOString();
   const keep = prev && typeof prev === "object" ? prev : { items: [] };
   if (!parsed || parsed.error) return { ...keep, source, fetchedAt: fetchedIso, status: "stale", error: parsed?.error || "fetch_failed" };
-  const items = parsed.items.map(({ time, ...item }) => item);
+  const byCode = new Map((keep.items || []).map((it) => [it.code, { ...it, error: parsed.errors?.[it.code] || "mis_missing_row" }]));
+  for (const it of parsed.items) {
+    const old = byCode.get(it.code);
+    byCode.set(it.code, old?.asOf && it.asOf < old.asOf ? { ...old, error: "source_time_regressed" } : it);
+  }
+  const items = [...byCode.values()].sort((a, b) => a.code.localeCompare(b.code));
   const asOf = items.reduce((max, it) => (it.asOf > max ? it.asOf : max), "");
   return { source, asOf, fetchedAt: fetchedIso, status: "ok", items };
 }
@@ -376,42 +445,51 @@ export function parseMisStocks(json, today, codes) {
 
 /**
  * 貢獻點數 ≈ 加權指數昨收 × 權重 × 個股漲跌幅（估算，非證交所公布）。
- * basis 是當天 market-daily 的 weights；twse 是同一批 MIS 的大盤。
+ * basis 是當天 market-daily 的 weights；twse 是這一分鐘併好的大盤，status 不是 ok（本分鐘沒抓到、
+ * 時間倒退）就不重算，整塊保留上一次的估算並標 stale，免得舊指數漲跌配新個股價。
+ * 個股這一分鐘沒有可用成交價時保留該股上一次的值並附 error。
  */
 export function mergeWeights(prev, parsed, twse, fetchedAt, source = "twse-mis") {
   const fetchedIso = fetchedAt.toISOString();
-  const keep = prev && typeof prev === "object" ? prev : { items: [] };
+  const keep = prev && typeof prev === "object" ? prev : { method: "estimate", items: [] };
   if (!parsed || parsed.error) return { ...keep, source, fetchedAt: fetchedIso, status: "stale", error: parsed?.error || "fetch_failed" };
   if (!parsed.basis?.pool?.length) return { source, method: "estimate", fetchedAt: fetchedIso, status: "partial", reason: "weights_not_prepared", items: [] };
-  const indexPrev = twse?.prevClose ?? null;
-  let asOf = "";
+  if (twse?.status !== "ok" || !(twse.prevClose > 0)) {
+    return { ...keep, source, fetchedAt: fetchedIso, status: "stale", error: `index_${twse?.error || "unavailable"}` };
+  }
+  const indexPrev = twse.prevClose;
+  const before = new Map((keep.items || []).map((it) => [it.code, it]));
   const items = parsed.basis.pool.slice(0, WEIGHT_TOP).map(({ code, name, weight }) => {
     const q = parsed.stocks?.[code];
-    const ok = q?.price > 0 && q?.prevClose > 0;
-    if (ok && q.asOf > asOf) asOf = q.asOf;
-    const pct = ok ? (q.price - q.prevClose) / q.prevClose : null;
+    const old = before.get(code);
+    let quote;
+    if (q?.price > 0 && q?.prevClose > 0) quote = { price: q.price, prevClose: q.prevClose, asOf: q.asOf };
+    else if (old?.price > 0) quote = { price: old.price, prevClose: old.prevClose, asOf: old.asOf, error: q ? "no_trade_price" : "mis_missing_row" };
+    else quote = { price: null, prevClose: q?.prevClose ?? null, asOf: q?.asOf ?? null, error: q ? "no_trade_price" : "mis_missing_row" };
+    const pct = quote.price > 0 && quote.prevClose > 0 ? (quote.price - quote.prevClose) / quote.prevClose : null;
     return {
       code, name,
       weightPct: Math.round(weight * 1e5) / 1e3,
-      price: ok ? q.price : null,
-      prevClose: q?.prevClose ?? null,
+      ...quote,
       changePct: pct == null ? null : round2(pct * 100),
-      points: pct == null || indexPrev == null ? null : round2(indexPrev * weight * pct),
+      points: pct == null ? null : round2(indexPrev * weight * pct),
     };
   });
   const priced = items.filter((it) => it.points != null);
   const top = priced.length ? round2(priced.reduce((s, it) => s + it.points, 0)) : null;
   const tsmc = items.find((it) => it.code === TSMC)?.points ?? null;
-  const indexChange = twse?.change ?? null;
+  const indexChange = twse.change ?? null;
+  const asOf = items.reduce((max, it) => (!it.error && it.asOf > max ? it.asOf : max), "");
   return {
     source,
     method: "estimate",
     basisDay: parsed.basis.basisDay,
-    asOf: asOf || twse?.asOf || null,
+    asOf: asOf || twse.asOf,
     fetchedAt: fetchedIso,
-    status: priced.length === items.length && indexPrev != null ? "ok" : "partial",
+    status: "ok",
     indexPrevClose: indexPrev,
     indexChange,
+    indexAsOf: twse.asOf,
     items,
     topPoints: top,
     othersPoints: top != null && indexChange != null && priced.length === items.length ? round2(indexChange - top) : null,
@@ -465,19 +543,31 @@ export const basisOf = (futuresPrice, indexPrice) => {
   return { basis, basisPct: round2((basis / indexPrice) * 100) };
 };
 
-/** 基差只用同一分鐘的大盤；大盤這一分鐘沒抓到就不算，避免拿舊指數配新期貨。 */
-export function mergeFutures(prev, parsed, twseThisMinute, fetchedAt, source = "twse-mis-futures") {
+const sameTaipeiMinute = (a, b) => {
+  const ta = Date.parse(a || ""), tb = Date.parse(b || "");
+  return Number.isFinite(ta) && Number.isFinite(tb) && Math.floor((ta + 8 * 3600000) / 60000) === Math.floor((tb + 8 * 3600000) / 60000);
+};
+
+/**
+ * 基差只用同一分鐘（台北日期＋分鐘）的大盤；twse 是這一分鐘併好的大盤，status 不是 ok
+ * 或來源時間不在同一分鐘就不算，附 basisReason，避免拿舊指數配新期貨。
+ */
+export function mergeFutures(prev, parsed, twse, fetchedAt, source = "twse-mis-futures") {
   const fetchedIso = fetchedAt.toISOString();
   const keep = prev && typeof prev === "object" ? prev : {};
   if (!parsed || parsed.error) return { ...keep, source, fetchedAt: fetchedIso, status: "stale", error: parsed?.error || "fetch_failed" };
-  const indexOk = twseThisMinute && !twseThisMinute.error;
+  let basisReason = null;
+  if (twse?.status !== "ok") basisReason = `index_${twse?.error || "unavailable"}`;
+  else if (!sameTaipeiMinute(parsed.asOf, twse.asOf)) basisReason = "index_time_mismatch";
+  const indexPrice = basisReason ? null : twse.price;
   return {
     source,
     fetchedAt: fetchedIso,
     status: "ok",
     ...parsed,
-    indexPrice: indexOk ? twseThisMinute.price : null,
-    indexAsOf: indexOk ? twseThisMinute.asOf : null,
-    ...basisOf(parsed.price, indexOk ? twseThisMinute.price : null),
+    indexPrice,
+    indexAsOf: twse?.asOf ?? null,
+    ...basisOf(parsed.price, indexPrice),
+    basisReason,
   };
 }

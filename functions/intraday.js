@@ -325,11 +325,15 @@ export async function recordIntradayMinute(env, deps = {}) {
     return !d || d.day !== start.day || typeof d.bars !== "object" ? { v: 1, day: start.day, bars: {} } : d;
   };
   if (!Object.keys(bars).length) {
-    // 這一分鐘完全沒有可用報價：盤中仍要記品質（連續失敗也要警示）。
-    if (checkQuality) {
+    // 這一分鐘完全沒有可用報價：盤中仍要記品質（連續失敗也要警示）；
+    // 開盤前幾分鐘與收盤集合競價時個股常沒有成交價，但大盤 MIS 有新值也要存。
+    const market = await marketTask;
+    // weights 只是同一批 MIS 的衍生，不單獨算「有新值」。
+    const marketFresh = ["twse", "tpex", "sectors", "futures"].some((k) => market?.[k] && !market[k].error);
+    if (checkQuality || marketFresh) {
       const doc = await readDoc();
       await applyQuality(doc);
-      doc.market = mergeMarket(doc.market, await marketTask, now);
+      doc.market = mergeMarket(doc.market, market, now);
       await env.health_kv.put(key, JSON.stringify(doc), { expirationTtl: TTL_SECONDS });
     }
     return { ok: true, skipped: "no_fresh_quotes" };
