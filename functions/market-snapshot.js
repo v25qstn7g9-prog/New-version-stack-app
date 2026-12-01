@@ -434,7 +434,13 @@ async function collectPrev5(env, today, existing, now, deps) {
   }
   const kvFloor = shiftDay(today, -KV_LOOKBACK_DAYS);
   const known = await knownDaysFromKv(env, candidates.filter((d) => d >= kvFloor));
-  for (const d of existing?.days || []) if (completeMinutes(d?.minutes)) known.set(d.day, d.minutes);
+  // 同一天稍早改用 OpenAPI 備援的日子，重算時要留著來源與當時 rwd 的失敗，不然下一次寫入就把它洗掉。
+  const fallbackMeta = new Map();
+  for (const d of existing?.days || []) {
+    if (!completeMinutes(d?.minutes)) continue;
+    known.set(d.day, d.minutes);
+    if (d.fallbackFrom) fallbackMeta.set(d.day, { source: d.source, fallbackFrom: d.fallbackFrom });
+  }
   // 同一天稍早已確認沒資料的不再重打，免得每次都吃掉抓取額度。
   const knownMissing = new Set(existing?.missingDays || []);
   const knownNoData = new Set(existing?.noDataDays || []);
@@ -448,7 +454,7 @@ async function collectPrev5(env, today, existing, now, deps) {
   const fillSlots = async () => {
     while (slots.length < PREV_DAYS && next < candidates.length) {
       const day = candidates[next++];
-      if (known.has(day)) slots.push({ day, minutes: known.get(day) });
+      if (known.has(day)) slots.push({ day, minutes: known.get(day), ...fallbackMeta.get(day) });
       else if (knownMissing.has(day)) slots.push({ day, missing: true });
       else {
         const cal = await deps.runCalendar(day);
@@ -474,8 +480,11 @@ async function collectPrev5(env, today, existing, now, deps) {
     fetches++;
     let got = completeOrError(await fetchMi5(slot.day, fetchImpl));
     if (got.error && slot.latest) {
+      // 備援成功也要留下 rwd 為什麼失敗與時間；備援也失敗時兩個原因都記。
       const fallback = completeOrError(await fetchMi5OpenApi(slot.day, now, fetchImpl));
-      if (fallback.minutes) got = { ...fallback, source: "twse-mi5mins-openapi" };
+      got = fallback.minutes
+        ? { ...fallback, source: "twse-mi5mins-openapi", fallbackFrom: { error: got.error, fetchedAt: now.toISOString() } }
+        : { error: `${got.error}；OpenAPI 備援 ${fallback.error || "no_data"}` };
     }
     if (got.noData) {
       // 行事曆確認開市卻沒資料：留缺口，不往前拿第六天補。行事曆不明：當作非交易日，範圍往前補一天。
@@ -486,9 +495,12 @@ async function collectPrev5(env, today, existing, now, deps) {
     if (got.error) { error = `${slot.day} ${got.error}`; continue; }
     slot.minutes = got.minutes;
     if (got.source) slot.source = got.source;
+    if (got.fallbackFrom) slot.fallbackFrom = got.fallbackFrom;
   }
 
-  const days = slots.filter((s) => s.minutes).map(({ day, minutes, source }) => ({ day, minutes, ...(source ? { source } : {}) }));
+  const days = slots.filter((s) => s.minutes).map(({ day, minutes, source, fallbackFrom }) => ({
+    day, minutes, ...(source ? { source } : {}), ...(fallbackFrom ? { fallbackFrom } : {}),
+  }));
   const missingDays = slots.filter((s) => s.missing).map((s) => s.day);
   const block = {
     source: MI5_SOURCE,
@@ -967,6 +979,8 @@ function holidayFromDaily(daily, day) {
 const MARKETS = ["twse", "tpex"];
 const hasQuote = (block) => Number.isFinite(Date.parse(block?.asOf || ""));
 
+const fetchFailure = (b) => (b?.error ? { error: b.error, fetchedAt: b.fetchedAt || null } : null);
+
 // 每一區「有值」與「收盤定案」的判斷；權重沒有收盤來源。
 const LOOKUP = {
   twse: { has: hasQuote, final: (d) => usableFinal(d, "twse") },
@@ -976,6 +990,9 @@ const LOOKUP = {
   futures: { has: (b) => b?.price > 0, final: (d) => hasFinalValue("futures", d?.final?.futures) },
 };
 const LOOKUP_KEYS = Object.keys(LOOKUP);
+
+// 收盤補抓只留下失敗原因、沒有值（例如 502）：這一天沒有資料，但失敗本身要讓讀取端看得到。
+const closeFillFailure = (daily, key) => (daily?.final?.[key] && !LOOKUP[key].final(daily) ? fetchFailure(daily.final[key]) : null);
 
 /**
  * 今天盤中還沒有值（09:00 前根本還沒有 intraday）時，台指期改看盤前寫在 market-daily 的 preOpen.futures。
@@ -994,14 +1011,16 @@ function withPreOpenCache(k, block, todayDaily, today) {
 
 /**
  * 每一區各自往回找最近一次有值的區塊。當天第一次 MIS 就失敗時，intraday 裡只有 { error }，
- * 不能擋住前一交易日的值；這時帶回前一交易日的值，並附上較新那次失敗（failure）。
+ * 不能擋住前一交易日的值；這時帶回前一交易日的值，並附上跳過的日子裡最新的失敗：
+ * failures.mis 是 MIS，failures.closeFill 是收盤補抓（final 只有錯誤、沒有值）。
  * intraday:<day> 只留 36 小時；過期後退到 market-daily 收盤補的 final（留 10 天），連假後也找得到最後一個交易日。
  * 今天的區塊沒有值也沒有 error（例如權重還沒算好只有 reason）時另外帶回 pending，讓讀取端說明原因。
  */
 async function latestMarkets(env, today, todayDaily, todayIntraday, todayError = null) {
   const found = {};
   // 今天的 intraday 暫時讀不到：每一區都帶這次失敗，退回的舊值才會標 stale 並說明原因。
-  const failure = todayError ? Object.fromEntries(LOOKUP_KEYS.map((k) => [k, { error: todayError, fetchedAt: null }])) : {};
+  const todayFailure = todayError ? { error: todayError, fetchedAt: null } : null;
+  const failures = Object.fromEntries(LOOKUP_KEYS.map((k) => [k, { mis: todayFailure, closeFill: null }]));
   const pending = {};
   const intradays = new Map([[today, todayIntraday]]);
   const dailies = new Map([[today, todayDaily]]);
@@ -1018,21 +1037,26 @@ async function latestMarkets(env, today, todayDaily, todayIntraday, todayError =
       if (found[k]) continue;
       const block = day === today ? withPreOpenCache(k, market?.[k], todayDaily, today) : market?.[k];
       if (LOOKUP[k].has(block)) found[k] = { day, block };
-      else if (block?.error && !failure[k]) failure[k] = { error: block.error, fetchedAt: block.fetchedAt || null };
+      else if (block?.error) failures[k].mis ||= fetchFailure(block);
       else if (block && day === today && !MARKETS.includes(k)) pending[k] = block;
     }
     if (LOOKUP_KEYS.every((k) => found[k])) break;
     const daily = await dailyOf(day);
-    for (const k of LOOKUP_KEYS) if (!found[k] && LOOKUP[k].final(daily)) found[k] = { day, block: null };
+    for (const k of LOOKUP_KEYS) {
+      if (found[k]) continue;
+      if (LOOKUP[k].final(daily)) found[k] = { day, block: null };
+      else failures[k].closeFill ||= closeFillFailure(daily, k);
+    }
   }
   const out = {};
   for (const k of LOOKUP_KEYS) {
-    const f = failure[k] || null;
-    if (!found[k]) { out[k] = { day: pending[k] ? today : null, block: pending[k] || null, daily: null, failure: f }; continue; }
-    out[k] = { ...found[k], daily: await dailyOf(found[k].day), failure: f };
+    if (!found[k]) { out[k] = { day: pending[k] ? today : null, block: pending[k] || null, daily: null, failures: failures[k] }; continue; }
+    out[k] = { ...found[k], daily: await dailyOf(found[k].day), failures: failures[k] };
   }
   return out;
 }
+
+const NO_DATA_TODAY = { error: "no_data_today", fetchedAt: null };
 
 /**
  * 退回前一交易日的資料時：stale 只在該區塊自己的時段內判定，時段外一律 closed（收盤後沒更新是正常的）。
@@ -1040,12 +1064,13 @@ async function latestMarkets(env, today, todayDaily, todayIntraday, todayError =
  * 沒有就是 no_data_today；資料日期看 day 欄位。開盤前前一日本來就是最新值，不帶 no_data_today。
  * 行事曆不明時分不出休市還是沒抓到，只附今天抓取失敗的原因。
  * session 照各區塊自己的時段：股票／指數 "open"（09:00 起）、台指期看 futuresSession（08:45 起）。
- * 回傳 { status, error }。
+ * order 是失敗原因的先後（成交量先看 MIS 再看收盤補抓；指數不取自收盤報表，只看 MIS）。
+ * 回傳 { status, primary }，primary 為 { error, fetchedAt } 或 null。
  */
-function pastDayStatus(state, now, failure, session = "open") {
-  let error = failure?.error || null;
-  if (state.marketDay === true && taipeiParts(now).minuteOfDay >= sessionOpenMinute(session)) error ||= "no_data_today";
-  return { status: isLiveSession(state, now, session) ? "stale" : "closed", error };
+function pastDayStatus(state, now, order, session = "open") {
+  let primary = (order || []).find(Boolean) || null;
+  if (state.marketDay === true && taipeiParts(now).minuteOfDay >= sessionOpenMinute(session)) primary ||= NO_DATA_TODAY;
+  return { status: isLiveSession(state, now, session) ? "stale" : "closed", primary };
 }
 
 /**
@@ -1068,17 +1093,36 @@ function combineStatus(base, comparisonDays, prev = null) {
   return prev5Unsettled(prev, comparisonDays) ? "partial" : "ok";
 }
 
+const fallbackDays = (prev) => (prev?.days || []).filter((d) => d.fallbackFrom);
+
 function comparisonReason(marketKey, prev, days) {
   if (marketKey === "tpex") return TPEX_PREV5.reason;
   if (!prev) return "前 5 日同時間資料還沒準備好（每天 08:00 由排程向證交所 MI_5MINS 取得）。";
-  if (!prev5Unsettled(prev, days)) return null;
+  // 改用 OpenAPI 備援的日子資料本身完整，但 rwd 那次失敗要說出來。
+  const fallbackNote = fallbackDays(prev).map((d) => `${d.day} 證交所報表抓取失敗（${d.fallbackFrom.error}），改用 OpenAPI 備援`).join("；");
+  if (!prev5Unsettled(prev, days)) return fallbackNote ? `前 5 日同時間已齊（${fallbackNote}）。` : null;
   const notes = [
     prev.error,
+    fallbackNote || null,
     prev.missingDays?.length ? `${prev.missingDays.join("、")} 證交所沒有資料` : null,
     prev.noDataDays?.length ? `行事曆未確認，${prev.noDataDays.join("、")} 因證交所沒有資料先當非交易日跳過，比較日期範圍未確認` : null,
   ].filter(Boolean);
   const head = days < PREV_DAYS ? `前 5 日同時間只有 ${days} 天可比` : "前 5 日同時間的比較基礎未定案";
   return `${head}${notes.length ? `（${notes.join("；")}）` : ""}。`;
+}
+
+/**
+ * comparisonReason 裡有抓取失敗時，那次抓取的時間：前 5 日區塊的 error 是那次整理的 fetchedAt，
+ * 備援日各自記了 rwd 失敗的時間；取最新的一個。沒有抓取失敗就不帶。
+ */
+function comparisonFields(marketKey, prev, days) {
+  const reason = comparisonReason(marketKey, prev, days);
+  if (marketKey !== "twse" || !prev) return { comparisonReason: reason };
+  const times = [
+    ...(prev.error && prev5Unsettled(prev, days) ? [prev.fetchedAt] : []),
+    ...fallbackDays(prev).map((d) => d.fallbackFrom.fetchedAt),
+  ].filter(Boolean).sort();
+  return { comparisonReason: reason, ...(times.length ? { comparisonErrorAt: times[times.length - 1] } : {}) };
 }
 
 /**
@@ -1088,32 +1132,46 @@ function comparisonReason(marketKey, prev, days) {
 function closeFillStatus(daily, day, marketKey, state, now) {
   const raw = daily?.day === day ? daily.final?.[marketKey] : null;
   if (!raw?.error || (day === state.today && isLiveSession(state, now))) return null;
-  return { status: "partial", error: raw.error };
+  return { status: "partial", error: raw.error, fetchedAt: raw.fetchedAt || null };
 }
 
 /**
- * 同一塊資料可能同時有三種原因：今天為什麼沒資料（或今天抓取失敗）、那天收盤報表不完整、
- * 那天最後一次 MIS 抓取失敗。error 放最主要的一個，其餘各自列在 closeFillError／lastFetchError，不互相蓋掉。
+ * 同一塊資料可能同時有三種原因：主因（今天為什麼沒資料或今天抓取失敗）、收盤報表（補抓失敗或不完整）、
+ * 最後一次 MIS 抓取失敗。每個參數是 { error, fetchedAt } 或 null；主因放 error，其餘各自列在
+ * closeFillError／lastFetchError，抓取時間在對應的 errorAt／closeFillErrorAt／lastFetchErrorAt，不互相蓋掉。
+ * 同一次抓取（原因與時間都相同）只列一次；不同來源剛好同一個錯誤碼（如都是 http_502）照樣分開列。
  */
-function errorFields(error, closeFillError, lastFetchError) {
-  return {
-    ...(error ? { error } : {}),
-    ...(closeFillError && closeFillError !== error ? { closeFillError } : {}),
-    ...(lastFetchError && lastFetchError !== error ? { lastFetchError } : {}),
+const sameFailure = (a, b) => Boolean(a && b) && a.error === b.error && (a.fetchedAt || null) === (b.fetchedAt || null);
+function errorFields(primary, closeFill, lastFetch) {
+  const out = {};
+  const put = (key, f) => {
+    if (!f?.error) return;
+    out[key] = f.error;
+    if (f.fetchedAt) out[`${key}At`] = f.fetchedAt;
   };
+  put("error", primary);
+  if (!sameFailure(closeFill, primary)) put("closeFillError", closeFill);
+  if (!sameFailure(lastFetch, primary)) put("lastFetchError", lastFetch);
+  return out;
 }
 
 // 時間判斷出 closed 時，報表不完整要改成 partial；stale／suspect 本身已經不是 closed，保留。
 const withCloseFill = (timeBase, closeFill) => (closeFill && timeBase === "closed" ? closeFill.status : timeBase);
 
-function turnoverSummary(marketKey, block, day, daily, state, now, failure = null) {
-  const { final } = pickTurnover(daily, day, marketKey, block);
+function turnoverSummary(marketKey, block, day, daily, state, now, failures = null) {
+  const { final, complete } = pickTurnover(daily, day, marketKey, block);
   const closeFill = closeFillStatus(daily, day, marketKey, state, now);
-  const past = day !== state.today ? pastDayStatus(state, now, failure) : null;
+  const past = day !== state.today ? pastDayStatus(state, now, [failures?.mis, failures?.closeFill]) : null;
   const timeBase = past ? past.status : final ? "closed" : freshness(block, state, now);
-  // 退回前一日時 error 說的是今天為什麼沒資料；今天的資料則照舊看抓取失敗。
-  const dayError = past ? past.error : failure?.error || null;
   const base = withCloseFill(timeBase, closeFill);
+  // 退回前一日時主因說的是今天為什麼沒資料；今天的資料則照舊看抓取失敗。
+  // 今天的收盤補抓失敗沒當主因時優先佔 closeFillError（今天的失敗一定要看得到），否則放資料那天的報表原因。
+  const blockFailure = fetchFailure(block);
+  const primary = (past ? past.primary : failures?.mis) || (!final && blockFailure) || closeFill;
+  const todayFill = past && failures?.closeFill && !sameFailure(failures.closeFill, primary) ? failures.closeFill : null;
+  const fill = todayFill || closeFill;
+  // 報表完整才蓋過 MIS；報表不完整或沒用報表時，MIS 最後一次失敗仍要列出。
+  const lastFetch = complete ? null : blockFailure;
   const last = block?.turnover?.[block.turnover.length - 1] || null;
   const cum = final
     ? { source: final.source, asOf: final.asOf, fetchedAt: final.fetchedAt, label: final.minutes[final.minutes.length - 1][0], lots: final.cumLots, trades: final.cumTrades, value: final.cumValueMillion }
@@ -1130,7 +1188,7 @@ function turnoverSummary(marketKey, block, day, daily, state, now, failure = nul
     // 資料所屬交易日；退回前一日時和今天不同，搭配 error（如 no_data_today）看，不會被當成今天的收盤。
     day,
     status: combineStatus(base, cmp.comparisonDays, prev),
-    ...errorFields(dayError || (!final && block?.error) || closeFill?.error, closeFill?.error, !final ? block?.error : null),
+    ...errorFields(primary, fill, lastFetch),
     cumLots: cum.lots,
     cumTrades: cum.trades,
     cumValueMillion: cum.value,
@@ -1138,34 +1196,40 @@ function turnoverSummary(marketKey, block, day, daily, state, now, failure = nul
     comparisonMinute: cum.label,
     ...cmp,
   };
-  out.comparisonReason = comparisonReason(marketKey, prev, cmp.comparisonDays);
+  Object.assign(out, comparisonFields(marketKey, prev, cmp.comparisonDays));
   return out;
 }
 
-function indexBlock(marketKey, { day, block, daily, failure }, state, now) {
+/**
+ * 指數不取自收盤報表，主因只看 MIS；今天的收盤補抓失敗另列 closeFillError（只在退回前一日、
+ * 或今天什麼都沒有時：今天有資料時報表原因由 turnover 自己揭露）。
+ */
+function indexBlock(marketKey, { day, block, daily, failures }, state, now) {
+  const mis = failures?.mis || null;
   if (!block) {
     // 今天只剩收盤報表（指數那份過期或沒抓到）：盤中才 stale，盤外 closed；失敗原因照附。
     const st = day === state.today
-      ? { status: isLiveSession(state, now) ? "stale" : "closed", error: failure?.error || null }
-      : pastDayStatus(state, now, failure);
+      ? { status: isLiveSession(state, now) ? "stale" : "closed", primary: mis }
+      : pastDayStatus(state, now, [mis]);
     return {
-      source: null, asOf: null, fetchedAt: null,
+      source: null, asOf: null, fetchedAt: st.primary?.fetchedAt || null,
       status: st.status,
-      ...(st.error ? { error: st.error } : {}),
+      ...errorFields(st.primary, day === state.today ? null : failures?.closeFill, null),
       day,
       reason: day ? "index_cache_expired" : "no_cached_data",
-      turnover: day ? turnoverSummary(marketKey, null, day, daily, state, now, failure) : null,
+      turnover: day ? turnoverSummary(marketKey, null, day, daily, state, now, failures) : null,
     };
   }
-  const past = day === state.today ? null : pastDayStatus(state, now, failure);
+  const past = day === state.today ? null : pastDayStatus(state, now, [mis]);
   const status = past ? withPartialBlock(past.status, block) : blockStatus(block, state, now);
-  const error = past ? past.error || block.error : failure?.error || block.error;
+  const blockFailure = fetchFailure(block);
+  const primary = (past ? past.primary : mis) || blockFailure;
   return {
     source: block.source,
     asOf: block.asOf || null,
-    fetchedAt: failure?.fetchedAt || block.fetchedAt || null,
+    fetchedAt: mis?.fetchedAt || block.fetchedAt || null,
     status,
-    ...errorFields(error, null, block.error),
+    ...errorFields(primary, past ? failures?.closeFill : null, blockFailure),
     ...(block.missing?.length ? { missing: block.missing } : {}),
     day,
     price: block.price ?? null,
@@ -1175,7 +1239,7 @@ function indexBlock(marketKey, { day, block, daily, failure }, state, now) {
     open: block.open ?? null,
     high: block.high ?? null,
     low: block.low ?? null,
-    turnover: turnoverSummary(marketKey, block, day, daily, state, now, failure),
+    turnover: turnoverSummary(marketKey, block, day, daily, state, now, failures),
   };
 }
 
@@ -1226,9 +1290,11 @@ function rollupItems(blockStatus, items, state, now, itemErrors = null) {
  * 但 error（今天的失敗原因或 no_data_today）照附，搭配 day 看得出不是今天的收盤。
  * 前一交易日的收盤定案仍標 finalized: true（那天的值確實定案）。
  */
-function asOfToday(out, { day, failure }, state, now, session = "open") {
+function asOfToday(out, { day, failures }, state, now, session = "open") {
   if (day === state.today) return out;
-  const { status, error } = pastDayStatus(state, now, failure, session);
+  const { status, primary } = pastDayStatus(state, now, [failures?.mis], session);
+  const error = primary?.error || null;
+  const failure = primary;
   if (status !== "stale") return error && !out.error ? { ...out, error } : out;
   const { staleCodes, ...rest } = out;
   return {
@@ -1512,8 +1578,8 @@ export async function readTaiexTurnover(env, now = new Date()) {
   if (!env?.health_kv) return { turnover: null, reason: "no_kv" };
   try {
     const { state, markets } = await readContext(env, now);
-    const { day, block, daily, failure } = markets.twse;
-    const turnover = day ? turnoverSummary("twse", block, day, daily, state, now, failure) : null;
+    const { day, block, daily, failures } = markets.twse;
+    const turnover = day ? turnoverSummary("twse", block, day, daily, state, now, failures) : null;
     return turnover ? { turnover, reason: null } : { turnover: null, reason: "no_cached_turnover" };
   } catch (e) {
     return { turnover: null, reason: `turnover_read_failed: ${errText(e)}` };
@@ -1540,18 +1606,23 @@ export async function readIndexTurnover(env, args = {}, now = new Date()) {
   const block = intraday?.market?.[market] || null;
   const { final, complete } = pickTurnover(daily, day, market, block);
   const closeFill = closeFillStatus(daily, day, market, state, now);
+  const blockFailure = fetchFailure(block);
 
   // 收盤後完整的 MI_5MINS 是定案值，有就優先，量比、預估與 close 欄位才會一致；不完整時只在它比 MIS 新才用。
   const fromFinal = Boolean(final);
   const rows = fromFinal ? final.minutes.map(([t, lots, trades]) => [t, lots, trades]) : block?.turnover?.length ? block.turnover : null;
   const src = fromFinal ? final : block;
   if (!rows) {
+    // 沒有序列也要說為什麼：MIS 失敗為主因，收盤補抓失敗（盤中也照列，那是已發生的失敗）另列。
+    const fill = daily?.day === day ? fetchFailure(daily.final?.[market]) : null;
+    const primary = (intradayError ? { error: intradayError, fetchedAt: null } : null) || blockFailure || fill;
     return {
       ok: true,
       found: false,
       day,
       market,
-      ...(intradayError ? { error: intradayError } : block?.error ? { error: block.error, fetchedAt: block.fetchedAt || null } : {}),
+      ...(primary ? { fetchedAt: primary.fetchedAt } : {}),
+      ...errorFields(primary, fill, blockFailure),
       reason: intradayError ? "盤中成交量快取這次讀不到（KV 暫時失敗），稍後再查。" : day === today
         ? "今天還沒有盤中成交量紀錄（可能尚未開盤、休市，或排程還沒寫入）。"
         : "這一天沒有成交量紀錄（盤中序列只留約 36 小時；上市收盤後的 MI_5MINS 約留 10 天）。",
@@ -1584,7 +1655,7 @@ export async function readIndexTurnover(env, args = {}, now = new Date()) {
     asOf: src.asOf || null,
     fetchedAt: src.fetchedAt || null,
     status: combineStatus(base, cmp.comparisonDays, prev),
-    ...errorFields((!fromFinal && block.error) || closeFill?.error, closeFill?.error, !fromFinal ? block.error : null),
+    ...errorFields((!fromFinal && blockFailure) || closeFill, closeFill, complete ? null : blockFailure),
     columns: SERIES_COLUMNS,
     series,
     prev5: prevDays.map((d) => {
@@ -1595,7 +1666,7 @@ export async function readIndexTurnover(env, args = {}, now = new Date()) {
     volumeRatio: cmp.volumeRatio,
     projectedLots: cmp.projectedLots,
     close: complete ? { source: final.source, asOf: final.asOf, cumLots: final.cumLots, cumTrades: final.cumTrades, cumValueMillion: final.cumValueMillion } : null,
-    comparisonReason: comparisonReason(market, prev, cmp.comparisonDays),
+    ...comparisonFields(market, prev, cmp.comparisonDays),
     note: "time 是累計到該分鐘為止；lots 單位是張（交易單位），金額單位百萬元。盤中 MIS 沒有成交金額。資料只供個人使用，不得轉散布。",
   };
 }
