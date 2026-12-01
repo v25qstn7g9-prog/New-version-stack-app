@@ -17,7 +17,7 @@
 import { marketClosedStatus } from "./market-calendar.js";
 import {
   taipeiParts, labelToMinute, minuteToLabel, marketState, freshness, isLiveSession, parseMisIndices, parsePreOpenMis,
-  mergeMarketMinute, parseMi5Rwd, parseMi5OpenApi, rowAt, turnoverComparison, MIS_CHANNELS,
+  mergeMarketMinute, parseMi5Rwd, parseMi5OpenApi, minuteLookup, turnoverComparison, MIS_CHANNELS,
 } from "./market-data.js";
 
 // worker.js 用字串比對分派；wrangler.jsonc 兩處 triggers 必須完全一樣。
@@ -265,6 +265,11 @@ function mergePreOpenMarket(prev, parsed, fetchedAt) {
   if (!parsed || parsed.error) {
     return { ...(prev || {}), source: "twse-mis", fetchedAt, status: "stale", error: parsed?.error || "fetch_failed" };
   }
+  // 邊緣快取偶爾回前一交易日或較早的一分鐘，不能蓋掉已拿到的試撮值。
+  const prevAsOf = Date.parse(prev?.asOf || "");
+  if (Number.isFinite(prevAsOf) && !(Date.parse(parsed.asOf || "") >= prevAsOf)) {
+    return { ...prev, source: "twse-mis", fetchedAt, status: "stale", error: "source_time_regressed" };
+  }
   return { source: "twse-mis", fetchedAt, ...parsed };
 }
 
@@ -356,6 +361,9 @@ async function latestMarketDay(env, today, todayDaily) {
   return null;
 }
 
+// 退回前一交易日的資料：盤中就是過期，其他時段是正常的收盤值。
+const pastDayStatus = (state, now) => (isLiveSession(state, now) ? "stale" : "closed");
+
 // closed／stale／suspect 優先；比較天數不足另由 comparisonDays／comparisonReason 表達。
 function combineStatus(base, comparisonDays) {
   if (base !== "ok") return base;
@@ -371,7 +379,7 @@ function comparisonReason(marketKey, prev, days) {
 
 function turnoverSummary(marketKey, block, day, daily, state, now) {
   const final = daily?.day === day ? daily.final?.[marketKey] : null;
-  const base = final || day !== state.today ? "closed" : freshness(block, state, now);
+  const base = day !== state.today ? pastDayStatus(state, now) : final ? "closed" : freshness(block, state, now);
   const last = block?.turnover?.[block.turnover.length - 1] || null;
   const cum = final
     ? { source: final.source, asOf: final.asOf, fetchedAt: final.fetchedAt, label: final.minutes[final.minutes.length - 1][0], lots: final.cumLots, trades: final.cumTrades, value: final.cumValueMillion }
@@ -386,6 +394,7 @@ function turnoverSummary(marketKey, block, day, daily, state, now) {
     asOf: cum.asOf,
     fetchedAt: cum.fetchedAt,
     status: combineStatus(base, cmp.comparisonDays),
+    ...(!final && block.error ? { error: block.error } : {}),
     cumLots: cum.lots,
     cumTrades: cum.trades,
     cumValueMillion: cum.value,
@@ -401,13 +410,13 @@ function indexBlock(marketKey, block, day, daily, state, now) {
   if (!block) {
     return {
       source: null, asOf: null, fetchedAt: null,
-      status: isLiveSession(state, now) ? "stale" : "closed",
+      status: pastDayStatus(state, now),
       day,
       reason: day ? "index_cache_expired" : "no_cached_data",
       turnover: day ? turnoverSummary(marketKey, null, day, daily, state, now) : null,
     };
   }
-  const status = day === state.today ? freshness(block, state, now) : "closed";
+  const status = day === state.today ? freshness(block, state, now) : pastDayStatus(state, now);
   return {
     source: block.source,
     asOf: block.asOf || null,
@@ -519,10 +528,13 @@ export async function readIndexTurnover(env, args = {}, now = new Date()) {
   }
 
   const prevDays = market === "twse" && daily?.day === day ? daily.prev5?.twse?.days || [] : [];
+  // 270 分鐘 × 5 天，逐列線性掃描會在 Worker 上吃掉十幾 ms CPU；每天先建一次查表。
+  const lookups = prevDays.map((d) => minuteLookup(d.minutes));
   const series = rows
     .filter((r, i) => interval === 1 || i === rows.length - 1 || (labelToMinute(r[0]) - 9 * 60) % interval === 0)
     .map(([t, lots, trades]) => {
-      const same = prevDays.map((d) => rowAt(d.minutes, t)?.[1]).filter((x) => x > 0);
+      const minute = labelToMinute(t);
+      const same = lookups.map((at) => at(minute)?.[1]).filter((x) => x > 0);
       const avg = same.length ? Math.round(same.reduce((s, x) => s + x, 0) / same.length) : null;
       return [t, lots, trades, avg, avg ? Math.round((lots / avg) * 100) / 100 : null];
     });
@@ -539,6 +551,7 @@ export async function readIndexTurnover(env, args = {}, now = new Date()) {
     asOf: src.asOf || null,
     fetchedAt: src.fetchedAt || null,
     status: combineStatus(base, cmp.comparisonDays),
+    ...(!fromFinal && block.error ? { error: block.error } : {}),
     columns: SERIES_COLUMNS,
     series,
     prev5: prevDays.map((d) => {

@@ -262,16 +262,24 @@ export function parseMi5OpenApi(json) {
   return minutes.length ? { minutes } : { noData: true };
 }
 
-/** 到 label 為止最後一列（label 之前沒有列就回 null）。 */
-export function rowAt(minutes, label) {
-  const target = labelToMinute(label);
-  let hit = null;
-  for (const row of minutes || []) {
-    if (labelToMinute(row[0]) > target) break;
-    hit = row;
-  }
-  return hit;
+/** 依時間排序的分鐘列 → (minuteOfDay) => 到那一分鐘為止最後一列，沒有就 null。時間只解析一次、查詢用二分搜尋。 */
+export function minuteLookup(minutes) {
+  const rows = minutes || [];
+  const keys = rows.map((r) => labelToMinute(r[0]));
+  return (target) => {
+    let lo = 0;
+    let hi = keys.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (keys[mid] <= target) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo ? rows[lo - 1] : null;
+  };
 }
+
+/** 到 label 為止最後一列（label 之前沒有列就回 null）。 */
+export const rowAt = (minutes, label) => minuteLookup(minutes)(labelToMinute(label));
 
 /**
  * 量比與全日預估。days = [{ day, minutes }]（前 N 個交易日）。

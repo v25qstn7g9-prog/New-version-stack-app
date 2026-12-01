@@ -326,16 +326,18 @@ export async function recordIntradayMinute(env, deps = {}) {
   };
   if (!Object.keys(bars).length) {
     // 這一分鐘完全沒有可用報價：盤中仍要記品質（連續失敗也要警示）；
-    // 開盤前幾分鐘與收盤集合競價時個股常沒有成交價，但大盤 MIS 有新值也要存。
+    // 開盤前幾分鐘與收盤集合競價時個股常沒有成交價，但大盤 MIS 有新值要存，
+    // 已有大盤快取時失敗也要存，讀取端才看得到 stale 與原因。仍是這一分鐘唯一一次寫入。
     const market = await marketTask;
     const marketFresh = Object.values(market || {}).some((m) => m && !m.error);
-    if (checkQuality || marketFresh) {
-      const doc = await readDoc();
+    const marketError = market?.twse?.error || market?.tpex?.error || null;
+    const doc = await readDoc();
+    if (checkQuality || marketFresh || doc.market) {
       await applyQuality(doc);
       doc.market = mergeMarket(doc.market, market, now);
       await env.health_kv.put(key, JSON.stringify(doc), { expirationTtl: TTL_SECONDS });
     }
-    return { ok: true, skipped: "no_fresh_quotes" };
+    return { ok: true, skipped: "no_fresh_quotes", ...(marketError ? { marketError } : {}) };
   }
 
   const doc = await readDoc();
