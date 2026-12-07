@@ -35,7 +35,7 @@ html.za-clean [data-forma-theme="portfolio"] .forma-alloc-v{font-size:15px!impor
 html.za-clean [data-forma-theme="portfolio"] .forma-holding-key b{font-size:14px!important;line-height:20px!important;font-weight:600!important}
 html.za-clean .live-q-sym,html.za-clean .live-q-price,html.za-clean .live-q-chg{font-size:14px!important;font-weight:600!important;line-height:1.35!important}
 
-html.za-clean .premium-main :is(button,[role="button"]){min-height:44px!important}
+html.za-clean .premium-main :is(button,[role="button"]){min-height:44px!important;min-width:40px}
 html.za-clean .premium-main button:has(>svg:only-child){min-width:40px!important;flex-shrink:0;display:inline-flex;align-items:center;justify-content:center}
 html.za-clean .premium-main :is([class~="text-[8px]"],[class~="text-[9px]"],[class~="text-[10px]"],[class~="text-[11px]"],.text-xs){font-size:14px!important;line-height:1.45!important}
 html.za-clean .premium-main :is([class~="text-[12px]"],.text-sm){font-size:15px!important;line-height:1.45!important}

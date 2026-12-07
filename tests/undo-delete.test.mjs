@@ -61,10 +61,10 @@ test("undo after other edits keeps those edits and still puts the record back", 
   assert.equal(st.value.length, 4, "unknown id: nothing deleted, nothing restored");
 });
 
-test("toast sits above the tab bar, clear of the AI button, 44px undo button, reduced motion respected", () => {
+test("toast sits above the tab bar, clear of the AI button, 44px undo button, appears without animation", () => {
   assert.match(css, /\.forma-undo-toast\{position:fixed;left:12px;right:80px;bottom:calc\(78px/);
   assert.match(css, /\.forma-undo-btn\{[^}]*min-height:44px/);
-  assert.match(css, /@media \(prefers-reduced-motion:no-preference\)\{\.forma-undo-toast\{animation/);
+  assert.doesNotMatch(css, /forma-undo-in|\.forma-undo-toast\{[^}]*animation/);
 });
 
 test("openBackup is one shared function (header, first-run guide, dashboard, corrupt-load banner, save-fail banner)", () => {

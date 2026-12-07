@@ -3672,7 +3672,7 @@ function NewsCarousel({ holdings }) {
 
   return (
     <div data-no-page-swipe="true"
-      className="rounded-xl px-3 py-2 flex items-center gap-2 min-w-0"
+      className="rounded-xl px-3 py-2 flex flex-wrap sm:flex-nowrap items-center gap-x-2 min-w-0"
       style={{ background: COLORS.panel, border: `1px solid ${COLORS.panelBorder}` }}
       onTouchStart={onTouchStart} onTouchEnd={onTouchEnd}>
       <div className="flex items-center gap-1 flex-shrink-0 whitespace-nowrap text-[11px] font-bold" style={{ color: COLORS.gold }}>
@@ -3680,13 +3680,13 @@ function NewsCarousel({ holdings }) {
       </div>
 
       <a href={item.link} target="_blank" rel="noreferrer"
-        className="forma-news-link min-w-0 flex-1 flex items-center gap-1.5">
+        className="forma-news-link order-last sm:order-none basis-full sm:basis-0 min-w-0 flex-1 flex items-center gap-1.5">
         <span className="text-[10px] font-black mono flex-shrink-0" style={{ color: COLORS.gold }}>{item.symbol}</span>
         <span className="text-[11px] truncate" style={{ color: COLORS.text }}>{item.title}</span>
       </a>
 
       {newsList.length > 1 && (
-        <div className="flex items-center gap-0.5 flex-shrink-0">
+        <div className="ml-auto sm:ml-0 flex items-center gap-0.5 flex-shrink-0">
           <button aria-label={uiText("上一則")} onClick={() => goTo(idx - 1)} style={{ color: COLORS.sub }}><ChevronLeft size={13} /></button>
           <span className="text-[9px] mono w-7 text-center" style={{ color: COLORS.sub, minWidth: "5ch" }}>{idx + 1}/{newsList.length}</span>
           <button aria-label={uiText("下一則")} onClick={() => goTo(idx + 1)} style={{ color: COLORS.sub }}><ChevronRight size={13} /></button>
