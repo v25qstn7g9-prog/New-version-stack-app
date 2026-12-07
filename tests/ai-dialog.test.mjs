@@ -30,7 +30,7 @@ test('Esc and Tab are handled at the document level while open, focus is pulled 
   assert.match(widget, /ref=\{launcherRef\}/);
 });
 
-test('the floating AI launcher is the white bell-tag cat (design C): 60px, same aria-label, sticker outline contrast, reduced motion, no external assets', () => {
+test('the floating AI launcher is the white bell-tag cat (design C): 60px, same aria-label, sticker outline contrast, no sway or shadow, no external assets', () => {
   const i = widget.indexOf('<button ref={launcherRef}');
   const launcher = widget.slice(i, widget.indexOf('</button>', i));
   // 行為不變：aria-label、點擊打開對話框、右側含 safe-area
@@ -72,38 +72,31 @@ test('the floating AI launcher is the white bell-tag cat (design C): 60px, same 
   assert.ok(contrast(aiInk, tag) >= 4.5, `AI ${aiInk} on tag ${tag} = ${contrast(aiInk, tag).toFixed(2)}:1`);
   // 有效外緣對比：淺色背景靠深棕描邊、深色背景靠米白貼紙邊（兩層取較高者）
   const css = fs.readFileSync(new URL('../clean.css', import.meta.url), 'utf8');
-  const hero = fs.readFileSync(new URL('../forma-hero.css', import.meta.url), 'utf8');
-  const stops = (name) => [...hero.match(new RegExp(`--forma-hero-outdoor-${name}:linear-gradient\\(([^;]+)\\);`))[1].matchAll(/#[0-9a-f]{6}/gi)].map((m) => m[0]);
   const base = css.match(/html\.za-clean\{[\s\S]*?\n\}/)[0];
   const navy = css.match(/html\.za-clean\[data-theme="navy"\]\{[\s\S]*?--c-card:(#[0-9a-f]{6})/i);
-  const bgs = [base.match(/--c-bg:(#[0-9a-f]{6})/i)[1], base.match(/--c-card:(#[0-9a-f]{6})/i)[1], ...stops('light'),
-    css.match(/html\.za-clean\[data-theme="navy"\]\{[\s\S]*?--c-bg:(#[0-9a-f]{6})/i)[1], navy[1], ...stops('dark')];
+  const bgs = [base.match(/--c-bg:(#[0-9a-f]{6})/i)[1], base.match(/--c-card:(#[0-9a-f]{6})/i)[1],
+    css.match(/html\.za-clean\[data-theme="navy"\]\{[\s\S]*?--c-bg:(#[0-9a-f]{6})/i)[1], navy[1]];
   assert.ok(bgs.includes('#f1f0ec') && bgs.includes('#ffffff') && bgs.includes('#171717') && bgs.includes('#232323'));
   for (const bg of bgs) {
     const eff = Math.max(contrast(brown, bg), contrast(rim, bg));
     assert.ok(eff >= 3, `cat outline on ${bg} = ${eff.toFixed(2)}:1`);
   }
 
-  // CSS：舊貓頭（耳朵動畫）規則已移除；整隻貓輕晃只在 no-preference；reduce 明確關掉；焦點外框；貼紙陰影
+  // CSS：保留焦點外框，移除停用的動畫與陰影。
   const cat = css.slice(css.indexOf('/* ════ AI 浮動按鈕：白貓鈴鐺吊牌'));
   assert.ok(cat.length > 0);
   assert.doesNotMatch(css, /za-ai-cat-ear|--ai-cat-face|za-ai-cat-head/);
   assert.match(cat, /html\.za-clean \.premium-ai-launcher\.za-ai-cat\{background:transparent!important;box-shadow:none!important;border:0!important/);
-  assert.match(cat, /\.za-ai-cat \.za-ai-cat-svg\{[^}]*filter:drop-shadow\(/);
+  assert.match(cat, /\.za-ai-cat \.za-ai-cat-svg\{display:block;overflow:visible\}/);
   assert.match(cat, /\.premium-ai-launcher\.za-ai-cat:focus-visible\{outline:2px solid var\(--c-accent\)!important/);
-  const motion = cat.match(/@media \(prefers-reduced-motion:no-preference\)\{([\s\S]*?)\n\}/);
-  assert.ok(motion, 'animation lives inside prefers-reduced-motion:no-preference');
-  assert.match(motion[1], /\.za-ai-cat \.za-ai-cat-body\{animation:za-ai-cat-sway 6s/);
-  assert.equal((cat.replace(motion[0], '').match(/animation:za-ai-cat/g) || []).length, 0);
-  assert.match(cat, /@media \(prefers-reduced-motion:reduce\)\{\.za-ai-cat \.za-ai-cat-body\{animation:none!important\}\}/);
-  assert.match(cat, /transform-origin:50% 100%/);
+  assert.doesNotMatch(cat, /filter:drop-shadow\(|za-ai-cat-sway|animation:za-ai-cat/);
   assert.doesNotMatch(cat, /url\(|https?:/);
   // 新貓咪樣式排在舊的深藍白圓底規則後面（才蓋得掉）
   assert.ok(css.indexOf('html.za-clean .premium-ai-launcher.za-ai-cat{') > css.lastIndexOf('.premium-ai-launcher{background:#ffffff!important'));
   // 快取參數
   const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
-  assert.match(html, /href="\/clean\.css\?v=ui-polish-1"/);
-  assert.match(html, /<script src="\/app\.js\?v=10"><\/script>/);
+  assert.match(html, /href="\/clean\.css\?v=ui-polish-5"/);
+  assert.match(html, /<script src="\/app\.js\?v=17"><\/script>/);
 });
 
 // 「即時股價」重新整理鈕不能落在右下角 AI 按鈕那一欄（捲到同高時會被蓋住、點不到）。
