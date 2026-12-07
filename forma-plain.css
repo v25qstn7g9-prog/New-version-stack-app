@@ -1,4 +1,4 @@
-html.za-clean body{font-size:14px;line-height:1.45}
+html.za-clean body{font-size:16px;line-height:1.55}
 
 html.za-clean [data-forma-theme="portfolio"] .premium-dashboard>.premium-asset-hero{
   background:var(--c-card)!important;
@@ -33,19 +33,20 @@ html.za-clean [data-forma-theme="portfolio"] .premium-header h1{font-size:15px!i
 html.za-clean [data-forma-theme="portfolio"] .forma-asset-total{
   font-size:16px!important;line-height:1.4!important;font-weight:700!important;letter-spacing:0!important;margin-top:4px!important;
 }
-html.za-clean [data-forma-theme="portfolio"] .forma-hero-change{margin-top:6px!important;padding:0!important;font-size:13px!important;font-weight:600!important}
+html.za-clean [data-forma-theme="portfolio"] .forma-hero-change{margin-top:6px!important;padding:0!important;font-size:14px!important;font-weight:600!important}
 html.za-clean [data-forma-theme="portfolio"] .forma-asset-breakdown{margin-top:8px!important;padding-top:8px;border-top:1px solid var(--c-line)!important}
 html.za-clean [data-forma-theme="portfolio"] .forma-alloc-v{font-size:15px!important;line-height:21px!important;font-weight:600!important}
 html.za-clean [data-forma-theme="portfolio"] .forma-holding-key b{font-size:14px!important;line-height:20px!important;font-weight:600!important}
 html.za-clean .live-q-sym,html.za-clean .live-q-price,html.za-clean .live-q-chg{font-size:14px!important;font-weight:600!important;line-height:1.35!important}
 
 html.za-clean .premium-main :is(button,[role="button"]){min-height:44px!important}
-html.za-clean .premium-main :is([class~="text-[8px]"],[class~="text-[9px]"],[class~="text-[10px]"],[class~="text-[11px]"],.text-xs){font-size:12px!important;line-height:1.45!important}
-html.za-clean .premium-main :is([class~="text-[12px]"],.text-sm){font-size:13.5px!important;line-height:1.45!important}
-html.za-clean .premium-main .text-base{font-size:14px!important;line-height:1.45!important}
-html.za-clean .premium-main .text-lg{font-size:14px!important;line-height:1.45!important}
-html.za-clean [data-forma-theme="portfolio"] .premium-panel>.premium-panel-title{font-size:13px!important;line-height:1.4!important;font-weight:600!important;margin-bottom:8px!important;letter-spacing:0!important}
-html.za-clean [data-forma-theme="portfolio"] .premium-field-label{font-size:12px!important;line-height:1.4!important;margin-bottom:3px!important}
+html.za-clean .premium-main button:has(>svg:only-child){min-width:40px!important;flex-shrink:0;display:inline-flex;align-items:center;justify-content:center}
+html.za-clean .premium-main :is([class~="text-[8px]"],[class~="text-[9px]"],[class~="text-[10px]"],[class~="text-[11px]"],.text-xs){font-size:14px!important;line-height:1.45!important}
+html.za-clean .premium-main :is([class~="text-[12px]"],.text-sm){font-size:15px!important;line-height:1.45!important}
+html.za-clean .premium-main .text-base{font-size:16px!important;line-height:1.45!important}
+html.za-clean .premium-main .text-lg{font-size:16px!important;line-height:1.45!important}
+html.za-clean [data-forma-theme="portfolio"] .premium-panel>.premium-panel-title{font-size:14px!important;line-height:1.4!important;font-weight:600!important;margin-bottom:8px!important;letter-spacing:0!important}
+html.za-clean [data-forma-theme="portfolio"] .premium-field-label{font-size:14px!important;line-height:1.4!important;margin-bottom:3px!important}
 
 html.za-clean [data-forma-theme="portfolio"] .forma-asset-breakdown,
 html.za-clean [data-forma-theme="portfolio"] .forma-asset-breakdown span,
@@ -55,10 +56,10 @@ html.za-clean [data-forma-theme="portfolio"] .live-quote-grid [data-live-amount]
 html.za-clean [data-forma-theme="portfolio"] .live-quote-stats>div,
 html.za-clean [data-forma-theme="portfolio"] :is(.holding-cost-summary,.holding-trade-average),
 html.za-clean [data-forma-theme="portfolio"] .forma-holding-key-lab,
-html.za-clean [data-forma-theme="portfolio"] .forma-alloc-leg li{font-size:11px!important;line-height:17px!important}
+html.za-clean [data-forma-theme="portfolio"] .forma-alloc-leg li{font-size:14px!important;line-height:1.5!important}
 
 html.za-clean [data-forma-theme="portfolio"] .premium-main :is(input:not([type=checkbox]):not([type=radio]):not([type=file]):not([type=range]),select,textarea){
-  font-size:16px!important;min-height:44px;border-radius:6px!important;
+  font-size:17px!important;min-height:44px;border-radius:6px!important;
 }
 
 html.za-clean [data-forma-theme="portfolio"] .premium-main{

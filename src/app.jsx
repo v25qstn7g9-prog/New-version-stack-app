@@ -314,7 +314,7 @@ const UI_EN = {
   "* 抓不到即時報價，暫時用持有成本計算佔比": "* No live quote — using cost basis for allocation",
   "會跳到「每日紀錄」並自動填好台股市值，可直接儲存": "This jumps to Daily Record with the TW value filled in, ready to save.",
   "目前報價只有部分成功或混有快取價格，為避免把不完整市值寫進每日紀錄，請先重新抓到全部持股報價。": "Some quotes failed or are cached. To avoid saving an incomplete value to Daily Record, refresh until every holding has a live quote.",
-  "JSON 可完整備份與還原；Excel 供檢視歷史紀錄。": "JSON backs up and restores the app; Excel exports history.",
+  "JSON 可完整備份與還原；Excel 供檢視歷史紀錄。重要修改後建議兩種都留一份。": "JSON restores the app; Excel exports history. Keep both after important changes.",
   "偏多": "Bullish",
   "偏空": "Bearish",
   "盤整": "Mixed",
@@ -508,7 +508,6 @@ const UI_EN = {
   "✅ 已記錄": "Recorded",
   "今天的紀錄": "Today's Record",
   "累積報酬": "Total Return",
-  "讓資產安排，更有條理": "Bringing order to your assets",
   "目標進度": "Goal Progress",
   "在高點": "At high",
   "回撤": "Drawdown",
@@ -3676,7 +3675,7 @@ function NewsCarousel({ holdings }) {
       className="rounded-xl px-3 py-2 flex items-center gap-2 min-w-0"
       style={{ background: COLORS.panel, border: `1px solid ${COLORS.panelBorder}` }}
       onTouchStart={onTouchStart} onTouchEnd={onTouchEnd}>
-      <div className="flex items-center gap-1 flex-shrink-0 text-[11px] font-bold" style={{ color: COLORS.gold }}>
+      <div className="flex items-center gap-1 flex-shrink-0 text-[11px] font-bold" style={{ color: COLORS.gold, maxWidth: "25%" }}>
         <Newspaper size={12} /> <UiLabel zh="持股快訊" />
       </div>
 
@@ -3689,7 +3688,7 @@ function NewsCarousel({ holdings }) {
       {newsList.length > 1 && (
         <div className="flex items-center gap-0.5 flex-shrink-0">
           <button aria-label={uiText("上一則")} onClick={() => goTo(idx - 1)} style={{ color: COLORS.sub }}><ChevronLeft size={13} /></button>
-          <span className="text-[9px] mono w-7 text-center" style={{ color: COLORS.sub }}>{idx + 1}/{newsList.length}</span>
+          <span className="text-[9px] mono w-7 text-center" style={{ color: COLORS.sub, minWidth: "5ch" }}>{idx + 1}/{newsList.length}</span>
           <button aria-label={uiText("下一則")} onClick={() => goTo(idx + 1)} style={{ color: COLORS.sub }}><ChevronRight size={13} /></button>
         </div>
       )}
@@ -7792,7 +7791,7 @@ function Dashboard({ totalToday, currentTwValue, currentUsValue, dailyChange, da
                     cursor={{ stroke: COLORS.sub, strokeDasharray: "3 3" }}
                     formatter={(v) => [`NT$ ${nf(v)}`, uiText("總資產")]} />
                   {showGoal && goal?.targetAmount > 0 && <ReferenceLine y={goal.targetAmount} stroke={COLORS.gold} strokeDasharray="4 4" />}
-                  <Area type="monotone" dataKey="total" stroke={COLORS.gold} strokeWidth={1.75} fill="none"
+                  <Area isAnimationActive={false} type="monotone" dataKey="total" stroke={COLORS.gold} strokeWidth={1.75} fill="none"
                     dot={false} activeDot={{ r: 3.5, fill: COLORS.gold, stroke: COLORS.panel, strokeWidth: 1.5 }} />
                 </AreaChart>
               </ResponsiveContainer>
@@ -8696,7 +8695,7 @@ function HoldingsPanel({ trades = [], holdings, allHoldings = holdings, setHoldi
               <div className="forma-alloc-donut" aria-hidden="true">
                 <ResponsiveContainer width="100%" height="100%">
                   <PieChart>
-                    <Pie data={allocationData} dataKey="value" nameKey="symbol" innerRadius={30} outerRadius={45} paddingAngle={2} isAnimationActive={!prefersReducedMotion()}>
+                    <Pie data={allocationData} dataKey="value" nameKey="symbol" innerRadius={30} outerRadius={45} paddingAngle={2} isAnimationActive={false}>
                       {allocationData.map((_, i) => (
                         <Cell key={i} fill={ALLOC_COLORS[i % ALLOC_COLORS.length]} stroke={COLORS.bg} />
                       ))}
@@ -8742,7 +8741,7 @@ function HoldingsPanel({ trades = [], holdings, allHoldings = holdings, setHoldi
             <div style={{ height: 180 }}>
               <ResponsiveContainer width="100%" height="100%">
                 <PieChart>
-                  <Pie data={allocationData} dataKey="value" nameKey="symbol"
+                  <Pie isAnimationActive={false} data={allocationData} dataKey="value" nameKey="symbol"
                     innerRadius={40} outerRadius={70} paddingAngle={2}>
                     {allocationData.map((_, i) => (
                       <Cell key={i} fill={ALLOC_COLORS[i % ALLOC_COLORS.length]} stroke={COLORS.bg} />
@@ -9336,7 +9335,7 @@ function DividendHistoryChart({ dividends }) {
                 formatter={(value) => <span style={{ color: COLORS.sub }}>{value}</span>} />
             )}
             {seriesKeys.map((key, i) => (
-              <Bar key={key} dataKey={key} stackId={isAll ? "a" : undefined}
+              <Bar isAnimationActive={false} key={key} dataKey={key} stackId={isAll ? "a" : undefined}
                 fill={colorForSymbol(isAll ? key : filter, symbols)}
                 activeBar={false}
                 radius={i === seriesKeys.length - 1 ? [4, 4, 0, 0] : [0, 0, 0, 0]} />
@@ -9686,7 +9685,7 @@ function PlanPanel({ advanced = false, setAdvancedMode, planItems, setPlanItems,
             </span>
           </div>
           <div className="text-[11px] leading-5 mt-2" style={{ color: COLORS.sub }}>
-            <UiLabel className="forma-note block" zh="JSON 可完整備份與還原；Excel 供檢視歷史紀錄。" />
+            <UiLabel className="forma-note block" zh="JSON 可完整備份與還原；Excel 供檢視歷史紀錄。重要修改後建議兩種都留一份。" />
           </div>
         </div>
         <div className="grid grid-cols-3 gap-2 mt-3">
