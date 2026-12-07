@@ -84,7 +84,7 @@ test('auto daily record (app): server pickup and same-day fallback never overwri
 
 test('daily tab labels auto records and saving turns them into manual ones', () => {
   const daily = slice('DailyPanel');
-  assert.match(daily, /sameDayRecord\.source === "auto" \? "🤖 自動記錄" : "✅ 已記錄"/);
+  assert.match(daily, /sameDayRecord\.source === "auto" \? "自動記錄" : "已記錄"/);
   // add() 重新建立整筆紀錄，不帶 source → 手動儲存後就是手動紀錄
   const add = daily.slice(daily.indexOf('const add = () => {'), daily.indexOf('const remove ='));
   assert.doesNotMatch(add, /source/);

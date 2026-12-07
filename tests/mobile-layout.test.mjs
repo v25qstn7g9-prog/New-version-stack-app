@@ -175,15 +175,14 @@ test("兩字分頁：完整名稱留在 aria-label；6／7 個等寬、最小 44
   assert.match(mobileCss, /\.premium-tabbar\{padding-bottom:env\(safe-area-inset-bottom,0px\)!important/);
 });
 
-test("貓貼紙貼著分頁列右上：右邊距 max(10px, 安全區＋10px)、底部在分頁列上方 4px；60×60、輕晃規則不變、不做捲動縮小", () => {
+test("貓貼紙貼著分頁列右上：右邊距 max(10px, 安全區＋10px)、底部在分頁列上方 4px；60×60、不輕晃、不做捲動縮小", () => {
   const cat = ruleBody('html.za-clean [data-forma-theme="portfolio"] .premium-ai-launcher.za-ai-cat');
   assert.match(cat, /right:max\(10px,calc\(env\(safe-area-inset-right,0px\) \+ 10px\)\)!important/);
   assert.match(cat, /bottom:calc\(var\(--forma-m-tab\) \+ env\(safe-area-inset-bottom,0px\) \+ 4px\)!important/);
   assert.match(mobileCss, /--forma-m-tab:58px/);
   // 內容結尾留約 84px
   assert.match(mobileCss, /\.premium-main\{padding-top:4px!important;padding-bottom:calc\(var\(--forma-m-tab\) \+ 84px \+ env\(safe-area-inset-bottom,0px\)\)!important\}/);
-  // 造型與動畫沿用設計 C（ai-dialog.test.mjs 另有完整檢查）；這輪沒有加捲動監聽或縮放
-  assert.match(css, /@media \(prefers-reduced-motion:reduce\)\{\.za-ai-cat \.za-ai-cat-body\{animation:none!important\}\}/);
+  assert.doesNotMatch(css, /za-ai-cat-sway/);
   const widget = fn("AiChatWidget");
   assert.match(widget, /width: 60, height: 60/);
   assert.doesNotMatch(widget + fn("AlertStrip") + fn("ComposerFold"), /addEventListener\("scroll"/);

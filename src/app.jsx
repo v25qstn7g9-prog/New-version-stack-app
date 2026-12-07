@@ -248,7 +248,7 @@ const UI_EN = {
   "已達成": "Completed",
   "預計": "Est.",
   "持股新聞": "Holding News",
-  "持股快訊": "Holding News Ticker",
+  "快訊": "News",
   "查看新聞": "View News",
   "持股總市值": "Total Holdings Value",
   "台股＋美股合計": "TW + US Combined",
@@ -314,7 +314,7 @@ const UI_EN = {
   "* 抓不到即時報價，暫時用持有成本計算佔比": "* No live quote — using cost basis for allocation",
   "會跳到「每日紀錄」並自動填好台股市值，可直接儲存": "This jumps to Daily Record with the TW value filled in, ready to save.",
   "目前報價只有部分成功或混有快取價格，為避免把不完整市值寫進每日紀錄，請先重新抓到全部持股報價。": "Some quotes failed or are cached. To avoid saving an incomplete value to Daily Record, refresh until every holding has a live quote.",
-  "JSON 可完整備份與還原；Excel 供檢視歷史紀錄。重要修改後建議兩種都留一份。": "JSON restores the app; Excel exports history. Keep both after important changes.",
+  "JSON 用來完整備份／還原 App；Excel 用來保存、檢視與分析投資歷史。重要修改後建議兩種都留一份。": "JSON is a full App backup/restore; Excel is for keeping, viewing and analyzing your history. Keep both after important changes.",
   "偏多": "Bullish",
   "偏空": "Bearish",
   "盤整": "Mixed",
@@ -486,7 +486,7 @@ const UI_EN = {
   "高": "High",
   "這筆是收盤後自動記的（美股以最近報價換算）；有不同就直接改，按「更新」後會變成你的手動紀錄。": "Recorded automatically at the close (US carried over); edit and press Update to make it your manual record.",
   "自動": "Auto",
-  "🤖 自動記錄": "Auto-recorded",
+  "自動記錄": "Auto-recorded",
   "這天已經存過，下面是已儲存的數字；要修改就直接改，再按「更新」。": "Already saved for this date; edit the numbers and press Update.",
   "佔比": "Weight",
   "這筆賣出入帳": "Sell proceeds",
@@ -504,8 +504,8 @@ const UI_EN = {
   "抓取中…": "Loading…",
   "重新抓報價": "Refresh quotes",
   "補記其他日期": "Record another date",
-  "⏳ 還沒記錄": "Not recorded",
-  "✅ 已記錄": "Recorded",
+  "還沒記錄": "Not recorded",
+  "已記錄": "Recorded",
   "今天的紀錄": "Today's Record",
   "累積報酬": "Total Return",
   "目標進度": "Goal Progress",
@@ -3675,8 +3675,8 @@ function NewsCarousel({ holdings }) {
       className="rounded-xl px-3 py-2 flex items-center gap-2 min-w-0"
       style={{ background: COLORS.panel, border: `1px solid ${COLORS.panelBorder}` }}
       onTouchStart={onTouchStart} onTouchEnd={onTouchEnd}>
-      <div className="flex items-center gap-1 flex-shrink-0 text-[11px] font-bold" style={{ color: COLORS.gold, maxWidth: "25%" }}>
-        <Newspaper size={12} /> <UiLabel zh="持股快訊" />
+      <div className="flex items-center gap-1 flex-shrink-0 whitespace-nowrap text-[11px] font-bold" style={{ color: COLORS.gold }}>
+        <Newspaper size={12} /> <UiLabel zh="快訊" />
       </div>
 
       <a href={item.link} target="_blank" rel="noreferrer"
@@ -6666,15 +6666,20 @@ function PortfolioPerformanceCard({
       boxShadow:"none",
     }}>
       <div className="flex items-baseline justify-between gap-3 mb-2">
-        <div className="text-sm font-semibold" style={{ color: COLORS.gold }}>
-          {UI_SHOW_ENGLISH ? "Performance & Risk" : "績效與風險"}
+        <div className="min-w-0 flex-1">
+          <div className="text-sm font-semibold" style={{ color: COLORS.gold }}>
+            {UI_SHOW_ENGLISH ? "Performance & Portfolio Health" : "投資績效・體質"}
+          </div>
+          <div className="text-[11px] mt-0.5" style={{ color: COLORS.sub }}>
+            {UI_SHOW_ENGLISH ? "Return and risk in one place" : "總報酬與風險指標整合"}
+          </div>
         </div>
         <div className="text-[11px] mono text-right" style={{ color: COLORS.sub }}>
           {m.observations > 0 ? (UI_SHOW_ENGLISH ? `${m.observations} return intervals` : `${m.observations} 段報酬資料`) : ""}
         </div>
       </div>
 
-      <div className="forma-kv-list">
+      <div>
         <div className="flex items-baseline justify-between gap-2 py-1.5">
           <span className="min-w-0 flex-1 text-[12px]" style={{ color: COLORS.sub }}><UiLabel zh={hasUsAssets ? "合併總報酬" : "粗估總報酬"} /></span>
           <span className="text-sm font-semibold mono shrink-0 whitespace-nowrap text-right" style={{ color: totalTone }}>
@@ -8207,7 +8212,7 @@ function DailyPanel({ records, setRecords, prefill, form, setForm, autoFrom, set
             style={sameDayRecord
               ? { color: COLORS.gold, background: "transparent" }
               : { color: COLORS.sub, background: COLORS.bg, border: `1px solid ${COLORS.panelBorder}` }}>
-            <UiLabel zh={sameDayRecord ? (sameDayRecord.source === "auto" ? "🤖 自動記錄" : "✅ 已記錄") : "⏳ 還沒記錄"} inline />
+            <UiLabel zh={sameDayRecord ? (sameDayRecord.source === "auto" ? "自動記錄" : "已記錄") : "還沒記錄"} inline />
           </span>
         </div>
         <div className="daily-fixed-values grid grid-cols-2 gap-2">
@@ -8383,17 +8388,17 @@ function PeriodStat({ label, stat, emptyText, bare = false }) {
     <div className={bare ? "forma-pstat" : "forma-pstat forma-subcard"} data-period-stat
       style={bare ? null : { borderBottom: `1px solid ${COLORS.panelBorder}`, padding: "8px 0" }}>
       <div style={line}>
-        <span style={{ color: bare ? COLORS.text : COLORS.sub, fontSize: 13, fontWeight: bare ? 600 : 500 }}>{label}{stat?.approximate ? " *" : ""}</span>
+        <span style={{ color: bare ? COLORS.text : COLORS.sub, fontSize: 14, fontWeight: bare ? 600 : 500 }}>{label}{stat?.approximate ? " *" : ""}</span>
         {stat
-          ? <span style={{ color: tone, fontWeight: 600, fontSize: 14 }}>{M("Market", "市場")} {formatSignedNtd(stat.marketReturn)}</span>
-          : <span style={{ color: COLORS.sub, fontSize: 12, whiteSpace: "normal", textAlign: "right", minWidth: 0 }}>{emptyText}</span>}
+          ? <span style={{ color: tone, fontWeight: 600, fontSize: "clamp(14px, 4.2vw, 17px)" }}>{M("Market", "市場")} {formatSignedNtd(stat.marketReturn)}</span>
+          : <span style={{ color: COLORS.sub, fontSize: 13, whiteSpace: "normal", textAlign: "right", minWidth: 0 }}>{emptyText}</span>}
       </div>
       {stat && (
         <div style={{ ...line, marginTop: 2 }}>
-          <span style={{ color: COLORS.sub, fontSize: 12 }}>
+          <span style={{ color: COLORS.sub, fontSize: 14 }}>
             {stat.contribution != null && stat.contribution !== 0 ? <>{M("New contribution", "新增投入")} {formatSignedNtd(stat.contribution)}</> : null}
           </span>
-          <span style={{ color: tone, fontSize: 13, fontWeight: 600 }}>{stat.pct >= 0 ? "+" : ""}{stat.pct.toFixed(2)}%</span>
+          <span style={{ color: tone, fontSize: 14, fontWeight: 600 }}>{stat.pct >= 0 ? "+" : ""}{stat.pct.toFixed(2)}%</span>
         </div>
       )}
     </div>
@@ -8405,20 +8410,20 @@ function DailyRecordCard({ r, diff, total, totalCost, showUsFields, onDelete }) 
   const M = (en, zh) => UI_SHOW_ENGLISH ? en : zh;
   const signed = (v) => `${v >= 0 ? "+" : "-"}${nf(Math.abs(v))}`;
   const line = { display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: 10, whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" };
-  const small = { color: COLORS.sub, fontSize: 12, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", fontVariantNumeric: "tabular-nums", marginTop: 2 };
+  const small = { color: COLORS.sub, fontSize: 14, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", fontVariantNumeric: "tabular-nums", marginTop: 2 };
   const pl = total - totalCost;
   return (
     <div className="forma-rec flex items-start gap-1" data-daily-record
       style={{ borderTop: `1px solid ${COLORS.panelBorder}`, padding: "8px 0" }}>
       <div className="flex-1 min-w-0">
         <div style={line}>
-          <span style={{ color: COLORS.text, fontSize: 14, fontWeight: 600 }}>
-            {r.date}{r.source === "auto" && <span title={uiText("自動")} style={{ color: COLORS.sub, fontSize: 11, fontWeight: 500, marginLeft: 6 }}><UiLabel zh="自動" inline /></span>}
+          <span style={{ color: COLORS.text, fontSize: 15, fontWeight: 600 }}>
+            {r.date}{r.source === "auto" && <span title={uiText("自動")} style={{ color: COLORS.sub, fontSize: 12, fontWeight: 500, marginLeft: 6 }}><UiLabel zh="自動" inline /></span>}
           </span>
-          <span style={{ color: COLORS.text, fontSize: 14, fontWeight: 600 }}>{nf(total)}</span>
+          <span style={{ color: COLORS.text, fontSize: 17, fontWeight: 600 }}>{nf(total)}</span>
         </div>
         {(diff != null || totalCost > 0) && (
-          <div style={{ ...line, marginTop: 2, fontSize: 13 }}>
+          <div style={{ ...line, marginTop: 2, fontSize: 14 }}>
             <span style={{ color: diff == null ? COLORS.sub : diff >= 0 ? COLORS.gain : COLORS.loss }}>
               {diff != null ? <>{M("Day", "當日")} {signed(diff)}</> : null}
             </span>
@@ -9396,17 +9401,17 @@ function DividendReport({ dividends, holdings }) {
   if (!r.hasData) return null;
   const line = { display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: 10, whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" };
   const growth = (pct) => pct == null ? null : (
-    <span style={{ color: pct >= 0 ? COLORS.gain : COLORS.loss, fontSize: 12, fontWeight: 600 }}>{pct >= 0 ? "+" : ""}{pct.toFixed(1)}%</span>
+    <span style={{ color: pct >= 0 ? COLORS.gain : COLORS.loss, fontSize: 14, fontWeight: 600 }}>{pct >= 0 ? "+" : ""}{pct.toFixed(1)}%</span>
   );
   const Stat = ({ label, value, subLabel, subValue, pct, first = false }) => (
     <div className="forma-subcard" data-dividend-stat style={{ borderTop: first ? "none" : `1px solid ${COLORS.panelBorder}`, padding: first ? "0 0 8px" : "8px 0" }}>
       <div style={line}>
-        <span style={{ color: COLORS.sub, fontSize: 13 }}>{label}</span>
-        <span style={{ color: COLORS.gold, fontSize: 14, fontWeight: 600 }}>NT$ {nf(value)}</span>
+        <span style={{ color: COLORS.sub, fontSize: 14 }}>{label}</span>
+        <span style={{ color: COLORS.gold, fontSize: "clamp(15px, 4.4vw, 17px)", fontWeight: 600 }}>NT$ {nf(value)}</span>
       </div>
       {subLabel && (
         <div style={{ ...line, marginTop: 2 }}>
-          <span style={{ color: COLORS.sub, fontSize: 12, overflow: "hidden", textOverflow: "ellipsis" }}>{subLabel} NT$ {nf(subValue)}</span>
+          <span style={{ color: COLORS.sub, fontSize: 14, overflow: "hidden", textOverflow: "ellipsis" }}>{subLabel} NT$ {nf(subValue)}</span>
           {growth(pct)}
         </div>
       )}
@@ -9425,20 +9430,20 @@ function DividendReport({ dividends, holdings }) {
         {r.yocPct != null && (
           <div className="forma-subcard" data-dividend-stat style={{ borderTop: `1px solid ${COLORS.panelBorder}`, padding: "8px 0 0" }}>
             <div style={line}>
-              <span style={{ color: COLORS.sub, fontSize: 13 }}>{M("Yield on cost", "成本殖利率")}</span>
-              <span style={{ color: COLORS.text, fontSize: 14, fontWeight: 600 }}>{r.yocPct.toFixed(2)}%</span>
+              <span style={{ color: COLORS.sub, fontSize: 14 }}>{M("Yield on cost", "成本殖利率")}</span>
+              <span style={{ color: COLORS.text, fontSize: "clamp(15px, 4.4vw, 17px)", fontWeight: 600 }}>{r.yocPct.toFixed(2)}%</span>
             </div>
-            <div style={{ color: COLORS.sub, fontSize: 11, marginTop: 2 }}>{M("Last 12 months of dividends ÷ cost of current holdings", "近 12 個月股息 ÷ 目前持股的持有成本")}</div>
+            <div style={{ color: COLORS.sub, fontSize: 13, marginTop: 2 }}>{M("Last 12 months of dividends ÷ cost of current holdings", "近 12 個月股息 ÷ 目前持股的持有成本")}</div>
           </div>
         )}
       </div>
 
-      <div style={{ color: COLORS.sub, fontSize: 12, margin: "12px 0 6px" }}>{M(`${r.year} by month`, `${r.year} 每月入帳`)}</div>
+      <div style={{ color: COLORS.sub, fontSize: 13, margin: "12px 0 6px" }}>{M(`${r.year} by month`, `${r.year} 每月入帳`)}</div>
       <div className="grid grid-cols-6 gap-1" data-dividend-months>
         {r.months.map((v, i) => (
           <div key={i} className="rounded text-center" style={{ background: COLORS.bg, border: `1px solid ${i + 1 === monthNow ? COLORS.gold : COLORS.panelBorder}`, padding: "5px 2px" }}>
-            <div style={{ color: COLORS.sub, fontSize: 11 }}>{M(["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"][i], `${i + 1}月`)}</div>
-            <div className="mono" style={{ color: v > 0 ? COLORS.gold : COLORS.sub, fontSize: 12, fontWeight: v > 0 ? 600 : 400, marginTop: 2 }}>{v > 0 ? kText(v) : "—"}</div>
+            <div style={{ color: COLORS.sub, fontSize: 12 }}>{M(["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"][i], `${i + 1}月`)}</div>
+            <div className="mono" style={{ color: v > 0 ? COLORS.gold : COLORS.sub, fontSize: 14, fontWeight: v > 0 ? 600 : 400, marginTop: 2 }}>{v > 0 ? kText(v) : "—"}</div>
             <div style={{ height: 2, marginTop: 3, background: COLORS.panelBorder, overflow: "hidden" }}>
               <div style={{ height: "100%", width: `${maxMonth > 0 ? Math.round((v / maxMonth) * 100) : 0}%`, background: COLORS.gold }} />
             </div>
@@ -9448,17 +9453,17 @@ function DividendReport({ dividends, holdings }) {
 
       {r.rows.length > 0 && (
         <>
-          <div style={{ ...line, color: COLORS.sub, fontSize: 12, margin: "12px 0 4px" }}>
+          <div style={{ ...line, color: COLORS.sub, fontSize: 14, margin: "12px 0 4px" }}>
             <span>{M("Holding · last 12 months", "持股 · 近 12 個月股息")}</span><span>{M("Yield on cost", "成本殖利率")}</span>
           </div>
           <div>
             {r.rows.map((row) => (
               <div key={row.symbol} data-dividend-row style={{ ...line, borderTop: `1px solid ${COLORS.panelBorder}`, padding: "7px 0" }}>
                 <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>
-                  <span className="mono" style={{ color: COLORS.text, fontSize: 14, fontWeight: 600 }}>{row.symbol}</span>
-                  <span style={{ color: COLORS.gold, fontSize: 13, marginLeft: 8 }}>NT$ {nf(row.ttm)}</span>
+                  <span className="mono" style={{ color: COLORS.text, fontSize: 15, fontWeight: 600 }}>{row.symbol}</span>
+                  <span style={{ color: COLORS.gold, fontSize: 14, marginLeft: 8 }}>NT$ {nf(row.ttm)}</span>
                 </span>
-                <span style={{ color: COLORS.text, fontSize: 14, fontWeight: 600 }}>{row.yoc.toFixed(2)}%</span>
+                <span style={{ color: COLORS.text, fontSize: 15, fontWeight: 600 }}>{row.yoc.toFixed(2)}%</span>
               </div>
             ))}
           </div>
@@ -9685,7 +9690,7 @@ function PlanPanel({ advanced = false, setAdvancedMode, planItems, setPlanItems,
             </span>
           </div>
           <div className="text-[11px] leading-5 mt-2" style={{ color: COLORS.sub }}>
-            <UiLabel className="forma-note block" zh="JSON 可完整備份與還原；Excel 供檢視歷史紀錄。重要修改後建議兩種都留一份。" />
+            <UiLabel className="forma-note block" zh="JSON 用來完整備份／還原 App；Excel 用來保存、檢視與分析投資歷史。重要修改後建議兩種都留一份。" />
           </div>
         </div>
         <div className="grid grid-cols-3 gap-2 mt-3">
@@ -9820,7 +9825,7 @@ function PlanPanel({ advanced = false, setAdvancedMode, planItems, setPlanItems,
         <div className="text-[11px] leading-5 mb-3" style={{ color: COLORS.sub }}>
           匿名使用統計，只計裝置與請求次數；不記姓名、持股內容或原始 IP。
         </div>
-        <div className="forma-kv-list">
+        <div>
           {[
             ["今日活躍裝置", systemStats?.todayActive ?? "—"],
             ["近 7 日活躍", systemStats?.weekActive ?? "—"],
@@ -9915,7 +9920,7 @@ function ProgressPanel({ planSchedule, setPlanSchedule, planTotal, schedule, tot
       : pr.status === "ahead_beyond_horizon" ? "超過推算年限，沒有精確月數"
       : pr.lead >= 0 ? aheadZh : behindZh;
     return (
-      <div className="forma-kv-row py-2" data-progress-card={pr?.status || "unknown"} style={{ borderTop: `1px solid ${COLORS.panelBorder}` }}>
+      <div className="py-2" data-progress-card={pr?.status || "unknown"} style={{ borderTop: `1px solid ${COLORS.panelBorder}` }}>
         <div className="flex items-baseline justify-between gap-2">
           <span className="min-w-0 flex-1 text-[12px]" style={{ color: COLORS.sub }}><UiLabel zh={title} /></span>
           <span className="text-sm font-semibold mono shrink-0 whitespace-nowrap text-right"
@@ -9932,8 +9937,8 @@ function ProgressPanel({ planSchedule, setPlanSchedule, planTotal, schedule, tot
   return (
     <div className="space-y-2">
       <Panel title="計畫進度追蹤">
-        <div className="forma-kv-list">
-          <div className="forma-kv-row pb-2">
+        <div>
+          <div className="pb-2">
             <div className="flex items-baseline justify-between gap-2">
               <span className="min-w-0 flex-1 text-[12px]" style={{ color: COLORS.sub }}><UiLabel zh="本金進度" /></span>
               <span className="text-sm font-semibold mono shrink-0 whitespace-nowrap text-right">{principalDate}{principalBeyond ? "+" : ""}</span>
@@ -9947,7 +9952,7 @@ function ProgressPanel({ planSchedule, setPlanSchedule, planTotal, schedule, tot
               <span className="shrink-0 whitespace-nowrap text-right">NT$ {nf(totalInvested)}</span>
             </div>
           </div>
-          <div className="forma-kv-row py-2" style={{ borderTop: `1px solid ${COLORS.panelBorder}` }}>
+          <div className="py-2" style={{ borderTop: `1px solid ${COLORS.panelBorder}` }}>
             <div className="flex items-baseline justify-between gap-2">
               <span className="min-w-0 flex-1 text-[12px]" style={{ color: COLORS.sub }}><UiLabel zh="資產進度" /></span>
               <span className="text-sm font-semibold mono shrink-0 whitespace-nowrap text-right">{assetDate}{assetBeyond ? "+" : ""}</span>
@@ -10014,7 +10019,7 @@ function ProgressPanel({ planSchedule, setPlanSchedule, planTotal, schedule, tot
           <div className="text-right"><UiLabel zh="推算資產" /></div>
           <div className="text-right"><UiLabel zh="資產-本金" /></div>
         </div>
-        <div className="forma-table-body max-h-96 overflow-y-auto">
+        <div className="max-h-96 overflow-y-auto">
           {schedule.map((row) => {
             const isCurrent = currentIndex === row.index;
             const gap = row.assets - row.principal;

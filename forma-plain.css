@@ -6,8 +6,6 @@ html.za-clean [data-forma-theme="portfolio"] .premium-dashboard>.premium-asset-h
   border:1px solid var(--c-line)!important;
   padding:12px 14px!important;
 }
-html.za-clean [data-forma-theme="portfolio"] .premium-dashboard>.premium-asset-hero::before,
-html.za-clean [data-forma-theme="portfolio"] .premium-dashboard>.premium-asset-hero::after{display:none!important;content:none!important}
 
 html.za-clean :is(
   .premium-panel,.premium-asset-hero,.trend-radar-shell,.forma-expand-card,
@@ -23,8 +21,6 @@ html.za-clean .premium-tab .input:focus{box-shadow:none!important;border-color:v
 html.za-clean button{transition:none!important}
 html.za-clean button:active{transform:none!important}
 html.za-clean .holding-action:hover{background:transparent!important}
-html.za-clean .za-ai-cat .za-ai-cat-svg{filter:none!important}
-html.za-clean .za-ai-cat .za-ai-cat-body{animation:none!important}
 html.za-clean .forma-undo-toast{border:1px solid var(--c-line)}
 html.za-clean .forma-sheet{border-top:1px solid var(--c-line);border-radius:12px 12px 0 0!important}
 html.za-clean .ai-panel-h{border-radius:12px 12px 0 0!important}

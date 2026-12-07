@@ -30,7 +30,7 @@ test('Esc and Tab are handled at the document level while open, focus is pulled 
   assert.match(widget, /ref=\{launcherRef\}/);
 });
 
-test('the floating AI launcher is the white bell-tag cat (design C): 60px, same aria-label, sticker outline contrast, reduced motion, no external assets', () => {
+test('the floating AI launcher is the white bell-tag cat (design C): 60px, same aria-label, sticker outline contrast, no sway or shadow, no external assets', () => {
   const i = widget.indexOf('<button ref={launcherRef}');
   const launcher = widget.slice(i, widget.indexOf('</button>', i));
   // 行為不變：aria-label、點擊打開對話框、右側含 safe-area
@@ -82,26 +82,21 @@ test('the floating AI launcher is the white bell-tag cat (design C): 60px, same 
     assert.ok(eff >= 3, `cat outline on ${bg} = ${eff.toFixed(2)}:1`);
   }
 
-  // CSS：舊貓頭（耳朵動畫）規則已移除；整隻貓輕晃只在 no-preference；reduce 明確關掉；焦點外框；貼紙陰影
+  // CSS：保留焦點外框，移除停用的動畫與陰影。
   const cat = css.slice(css.indexOf('/* ════ AI 浮動按鈕：白貓鈴鐺吊牌'));
   assert.ok(cat.length > 0);
   assert.doesNotMatch(css, /za-ai-cat-ear|--ai-cat-face|za-ai-cat-head/);
   assert.match(cat, /html\.za-clean \.premium-ai-launcher\.za-ai-cat\{background:transparent!important;box-shadow:none!important;border:0!important/);
-  assert.match(cat, /\.za-ai-cat \.za-ai-cat-svg\{[^}]*filter:drop-shadow\(/);
+  assert.match(cat, /\.za-ai-cat \.za-ai-cat-svg\{display:block;overflow:visible\}/);
   assert.match(cat, /\.premium-ai-launcher\.za-ai-cat:focus-visible\{outline:2px solid var\(--c-accent\)!important/);
-  const motion = cat.match(/@media \(prefers-reduced-motion:no-preference\)\{([\s\S]*?)\n\}/);
-  assert.ok(motion, 'animation lives inside prefers-reduced-motion:no-preference');
-  assert.match(motion[1], /\.za-ai-cat \.za-ai-cat-body\{animation:za-ai-cat-sway 6s/);
-  assert.equal((cat.replace(motion[0], '').match(/animation:za-ai-cat/g) || []).length, 0);
-  assert.match(cat, /@media \(prefers-reduced-motion:reduce\)\{\.za-ai-cat \.za-ai-cat-body\{animation:none!important\}\}/);
-  assert.match(cat, /transform-origin:50% 100%/);
+  assert.doesNotMatch(cat, /filter:drop-shadow\(|za-ai-cat-sway|animation:za-ai-cat/);
   assert.doesNotMatch(cat, /url\(|https?:/);
   // 新貓咪樣式排在舊的深藍白圓底規則後面（才蓋得掉）
   assert.ok(css.indexOf('html.za-clean .premium-ai-launcher.za-ai-cat{') > css.lastIndexOf('.premium-ai-launcher{background:#ffffff!important'));
   // 快取參數
   const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
-  assert.match(html, /href="\/clean\.css\?v=ui-polish-3"/);
-  assert.match(html, /<script src="\/app\.js\?v=13"><\/script>/);
+  assert.match(html, /href="\/clean\.css\?v=ui-polish-4"/);
+  assert.match(html, /<script src="\/app\.js\?v=14"><\/script>/);
 });
 
 // 「即時股價」重新整理鈕不能落在右下角 AI 按鈕那一欄（捲到同高時會被蓋住、點不到）。

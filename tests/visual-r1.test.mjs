@@ -108,9 +108,7 @@ test("cards have no shadow sources in either theme or the default theme", () => 
 
 test("the hero has no contour assets or reserved space on narrow screens", () => {
   assert.doesNotMatch(heroCss, /data:image|mask-image|padding-right/);
-  const decoration = rules(plainCss).find((r) => r.sel.includes(".premium-asset-hero::after"));
-  assert.equal(decoration.decl.display, "none!important");
-  assert.equal(decoration.decl.content, "none!important");
+  assert.doesNotMatch(indexCss + cleanCss + heroCss + plainCss, /\.premium-asset-hero::?(?:before|after)\b/);
 });
 
 test("the hero starts with the holdings label without a hidden eyebrow", () => {
@@ -131,7 +129,7 @@ test("the hero renders each formatted total immediately", () => {
   assert.doesNotMatch(jsx, /AnimatedNumber/);
 });
 
-test("reduced-motion detection remains available to the chart and scrolling", () => {
+test("the scrolling preference helper detects reduced motion and tolerates unavailable APIs", () => {
   const detect = vm.runInNewContext(`(${fnSrc(jsx, "prefersReducedMotion")})`);
   assert.equal(detect(), false);
   for (const matches of [true, false]) {
@@ -178,7 +176,7 @@ test("progress rows allow labels to wrap while values retain right alignment", (
 });
 
 test("changed assets have updated cache keys and preserve stylesheet order", () => {
-  for (const [asset, version] of [["app.js", "13"], ["tw.css", "3"], ["forma-ledger.css", "2"], ["forma-plain.css", "4"], ["forma-hero.css", "2"], ["clean.css", "ui-polish-3"]]) {
+  for (const [asset, version] of [["app.js", "14"], ["tw.css", "4"], ["forma-ledger.css", "2"], ["forma-plain.css", "5"], ["forma-hero.css", "2"], ["clean.css", "ui-polish-4"]]) {
     assert.ok(html.includes(`/${asset}?v=${version}"`), asset);
   }
   const sheets = ["clean.css", "tw.css", "forma-hero.css", "forma-ledger.css", "forma-plain.css"].map((name) => html.indexOf(`href="/${name}?v=`));
