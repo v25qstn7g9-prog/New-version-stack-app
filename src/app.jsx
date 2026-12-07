@@ -314,7 +314,7 @@ const UI_EN = {
   "* 抓不到即時報價，暫時用持有成本計算佔比": "* No live quote — using cost basis for allocation",
   "會跳到「每日紀錄」並自動填好台股市值，可直接儲存": "This jumps to Daily Record with the TW value filled in, ready to save.",
   "目前報價只有部分成功或混有快取價格，為避免把不完整市值寫進每日紀錄，請先重新抓到全部持股報價。": "Some quotes failed or are cached. To avoid saving an incomplete value to Daily Record, refresh until every holding has a live quote.",
-  "JSON 用來完整備份／還原 App；Excel 用來保存、檢視與分析投資歷史。重要修改後建議兩種都留一份。": "JSON is a full App backup/restore; Excel is for keeping, viewing and analyzing your history. Keep both after important changes.",
+  "JSON 可完整備份與還原；Excel 供檢視歷史紀錄。": "JSON backs up and restores the app; Excel exports history.",
   "偏多": "Bullish",
   "偏空": "Bearish",
   "盤整": "Mixed",
@@ -486,7 +486,7 @@ const UI_EN = {
   "高": "High",
   "這筆是收盤後自動記的（美股以最近報價換算）；有不同就直接改，按「更新」後會變成你的手動紀錄。": "Recorded automatically at the close (US carried over); edit and press Update to make it your manual record.",
   "自動": "Auto",
-  "🤖 自動記錄": "🤖 Auto-recorded",
+  "🤖 自動記錄": "Auto-recorded",
   "這天已經存過，下面是已儲存的數字；要修改就直接改，再按「更新」。": "Already saved for this date; edit the numbers and press Update.",
   "佔比": "Weight",
   "這筆賣出入帳": "Sell proceeds",
@@ -496,7 +496,7 @@ const UI_EN = {
   "自動帶入：持股進度的總持有成本": "Auto: total holding cost",
   "自動帶入：即時報價 × 目前股數": "Auto: live price × shares",
   "去記錄 →": "Record →",
-  "⏳ 今天還沒記錄每日資產": "⏳ Today's assets not recorded",
+  "今天還沒記錄每日資產": "Today's assets not recorded",
   "更新這天紀錄": "Update this record",
   "儲存這天紀錄": "Save this record",
   "更新今天紀錄": "Update today's record",
@@ -504,8 +504,8 @@ const UI_EN = {
   "抓取中…": "Loading…",
   "重新抓報價": "Refresh quotes",
   "補記其他日期": "Record another date",
-  "⏳ 還沒記錄": "⏳ Not recorded",
-  "✅ 已記錄": "✅ Recorded",
+  "⏳ 還沒記錄": "Not recorded",
+  "✅ 已記錄": "Recorded",
   "今天的紀錄": "Today's Record",
   "累積報酬": "Total Return",
   "讓資產安排，更有條理": "Bringing order to your assets",
@@ -3354,19 +3354,15 @@ function AssetTracker() {
         @import url('https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400..900&family=JetBrains+Mono:wght@400..700&display=swap');
         * { font-family: 'Noto Sans TC', sans-serif; }
         .mono { font-family: 'JetBrains Mono', monospace; }
-        @keyframes celebrate-in {
-          0% { opacity: 0; transform: translate(-50%, -12px) scale(0.9); }
-          100% { opacity: 1; transform: translate(-50%, 0) scale(1); }
-        }
       `}</style>
 
       {celebration && (
-        <div className="fixed top-4 left-1/2 z-50 px-5 py-3 rounded-2xl text-sm font-bold flex items-center gap-2"
+        <div className="fixed top-4 left-1/2 z-50 px-4 py-2 rounded-lg text-sm font-semibold flex items-center gap-2"
           style={{
-            transform: "translateX(-50%)", background: COLORS.gold, color: COLORS.bg,
-            boxShadow: "0 8px 24px rgba(0,0,0,0.4)", animation: "celebrate-in 0.35s ease-out",
+            transform: "translateX(-50%)", background: COLORS.panel, color: COLORS.text,
+            border: `1px solid ${COLORS.gold}`,
           }}>
-          {UI_SHOW_ENGLISH ? <>🎉 Goal Reached: {celebration}%!</> : <>🎉 已達成目標 {celebration}%！</>}
+          {UI_SHOW_ENGLISH ? <>Goal reached: {celebration}%</> : <>已達成目標 {celebration}%</>}
         </div>
       )}
 
@@ -3578,7 +3574,7 @@ function PendingTradesBanner({ trades, onApply, onDismiss, showEnglish }) {
   return (
     <div className="mx-4 mb-3 rounded-xl p-3" style={{ background: COLORS.panel, border: `1px solid ${COLORS.gold}` }}>
       <div className="text-[11px] font-bold mb-2" style={{ color: COLORS.gold }}>
-        {M(`📥 ${trades.length} pending trade(s) from Atlas — review before they count`, `📥 ${trades.length} 筆來自 Atlas 的待確認交易，按「加入」才會計入持股`)}
+        {M(`${trades.length} pending trade(s) from Atlas — review before they count`, `${trades.length} 筆來自 Atlas 的待確認交易，按「加入」才會計入持股`)}
       </div>
       <div className="space-y-2">
         {trades.map((t) => {
@@ -3626,7 +3622,7 @@ function Header({ goal, totalToday, goalDate, backupOverdue, hideBackupBanner = 
     >
       <div className="max-w-none mx-auto px-0">
         <div className="flex items-center justify-between gap-3">
-          <h1 className="text-lg font-black tracking-tight min-w-0" style={{ color: COLORS.gold }}>
+          <h1 className="text-base font-semibold tracking-tight min-w-0" style={{ color: COLORS.gold }}>
             {/* 版本號移到「設定」頁最底下（標題列瘦身）。 */}
             <span className="block whitespace-nowrap">{showEnglish ? "Stock Asset Tracker" : "存股資產追蹤"}</span>
           </h1>
@@ -3647,8 +3643,8 @@ function Header({ goal, totalToday, goalDate, backupOverdue, hideBackupBanner = 
           <button type="button" onClick={onOpenBackup} className="forma-note forma-tap mt-2 w-full text-left rounded-lg px-2.5 py-1.5 text-[10px] font-bold flex items-center justify-between gap-2"
             style={{ color: COLORS.gold, background: COLORS.panel, border: `1px solid ${COLORS.gold}` }}>
             <span>{showEnglish
-              ? <>🔐 Backup Reminder: {backupAgeDays == null ? "No JSON backup recorded yet" : `Last backup was ${backupAgeDays} days ago`}. Tap to back up now.</>
-              : <>🔐 備份提醒：{backupAgeDays == null ? "尚未記錄 JSON 備份" : `上次備份已 ${backupAgeDays} 天前`}，點這裡去備份。</>}</span>
+              ? <>Backup Reminder: {backupAgeDays == null ? "No JSON backup recorded yet" : `Last backup was ${backupAgeDays} days ago`}. Tap to back up now.</>
+              : <>備份提醒：{backupAgeDays == null ? "尚未記錄 JSON 備份" : `上次備份已 ${backupAgeDays} 天前`}，點這裡去備份。</>}</span>
             <span aria-hidden="true" style={{ flex: "none" }}>›</span>
           </button>
         )}
@@ -6718,10 +6714,12 @@ function PortfolioPerformanceCard({
   };
 
   const mini = (label, value, color = COLORS.text, sub = null) => (
-    <div className="rounded-xl p-3 min-w-0" style={{ background: COLORS.bg, border: `1px solid ${COLORS.panelBorder}` }}>
-      <div className="text-[11px] leading-tight" style={{ color: COLORS.sub }}><UiLabel zh={label} /></div>
-      <div className="text-base font-black mono mt-1" style={{ color }}>{value}</div>
-      {sub && <div className="text-[10px] mt-1 leading-tight" style={{ color: COLORS.sub }}><UiLabel zh={sub} /></div>}
+    <div className="py-1.5" style={{ borderTop: `1px solid ${COLORS.panelBorder}` }}>
+      <div className="flex items-baseline justify-between gap-2">
+        <span className="text-[12px]" style={{ color: COLORS.sub }}><UiLabel zh={label} /></span>
+        <span className="text-sm font-semibold mono whitespace-nowrap" style={{ color }}>{value}</span>
+      </div>
+      {sub && <div className="text-[11px] mt-0.5 leading-tight" style={{ color: COLORS.sub }}><UiLabel zh={sub} /></div>}
     </div>
   );
 
@@ -6731,91 +6729,79 @@ function PortfolioPerformanceCard({
       border: `1px solid ${COLORS.panelBorder}`,
       boxShadow:"none",
     }}>
-      <div className="flex items-start justify-between gap-3 mb-3">
-        <div>
-          <div className="text-sm font-bold" style={{ color: COLORS.gold }}>
-            {UI_SHOW_ENGLISH ? "Performance & Portfolio Health" : "投資績效・體質"}
-          </div>
-          <div className="text-[10px] mt-0.5" style={{ color: COLORS.sub }}>
-            {UI_SHOW_ENGLISH ? "Return and risk in one place" : "總報酬與風險指標整合"}
-          </div>
+      <div className="flex items-baseline justify-between gap-3 mb-2">
+        <div className="text-sm font-semibold" style={{ color: COLORS.gold }}>
+          {UI_SHOW_ENGLISH ? "Performance & Risk" : "績效與風險"}
         </div>
-        <div className="text-[10px] mono text-right" style={{ color: COLORS.sub }}>
-          {m.observations > 0 ? (UI_SHOW_ENGLISH ? `${m.observations} return intervals` : `${m.observations} 段報酬資料`) : ""}
+        <div className="text-[11px] mono text-right" style={{ color: COLORS.sub }}>
+          {m.observations > 0 ? (UI_SHOW_ENGLISH ? `${m.observations} intervals` : `${m.observations} 段資料`) : ""}
         </div>
       </div>
 
-      <div className="rounded-xl p-4 mb-2 space-y-3" style={{ background: COLORS.bg, border: `1px solid ${COLORS.panelBorder}` }}>
-        <div className="flex items-end justify-between gap-4">
-          <div className="min-w-0">
-            <div className="text-sm" style={{ color: COLORS.sub }}><UiLabel zh={hasUsAssets ? "合併總報酬" : "粗估總報酬"} /></div>
-            <div className="text-base font-black mono mt-1 leading-none whitespace-nowrap" style={{ color: totalTone }}>
-              NT$ {nf(totalReturn)}
-            </div>
-          </div>
-          <div className="text-right flex-none">
-            <div className="text-sm" style={{ color: COLORS.sub }}><UiLabel zh={hasUsAssets ? "合併報酬率" : "粗估報酬率"} /></div>
-            <div className="text-base font-black mono mt-1 leading-none" style={{ color: totalReturnPct >= 0 ? COLORS.gain : COLORS.loss }}>
-              {pf(totalReturnPct)}
-            </div>
-          </div>
+      <div className="forma-kv-list">
+        <div className="flex items-baseline justify-between gap-2 py-1.5">
+          <span className="text-[12px]" style={{ color: COLORS.sub }}><UiLabel zh={hasUsAssets ? "合併總報酬" : "粗估總報酬"} /></span>
+          <span className="text-sm font-semibold mono whitespace-nowrap" style={{ color: totalTone }}>
+            NT$ {nf(totalReturn)}（{pf(totalReturnPct)}）
+          </span>
         </div>
 
-        {hasUsAssets && (
-          <div className="grid grid-cols-2 gap-2 pt-3" style={{ borderTop: `1px solid ${COLORS.panelBorder}` }}>
-            <div className="rounded-lg px-2.5 py-2" style={{ background: COLORS.panel }}>
-              <div className="text-[11px]" style={{ color: COLORS.sub }}><UiLabel zh="台股總報酬" /></div>
-              <div className="text-sm font-black mono mt-1" style={{ color: twTotalReturn >= 0 ? COLORS.gain : COLORS.loss }}>
-                NT$ {nf(twTotalReturn)}
-              </div>
-              <div className="text-[11px] mono mt-0.5" style={{ color: twTotalReturnPct >= 0 ? COLORS.gain : COLORS.loss }}>
-                {pf(twTotalReturnPct)}
-              </div>
-            </div>
-            <div className="rounded-lg px-2.5 py-2" style={{ background: COLORS.panel }}>
-              <div className="text-[11px]" style={{ color: COLORS.sub }}><UiLabel zh="美股總報酬" /></div>
-              <div className="text-sm font-black mono mt-1" style={{ color: usTotalReturn >= 0 ? COLORS.gain : COLORS.loss }}>
-                NT$ {nf(usTotalReturn)}
-              </div>
-              <div className="text-[11px] mono mt-0.5" style={{ color: usTotalReturnPct >= 0 ? COLORS.gain : COLORS.loss }}>
-                {pf(usTotalReturnPct)}
-              </div>
-            </div>
+        {hasUsAssets && (<>
+          <div className="flex items-baseline justify-between gap-2 py-1.5" style={{ borderTop: `1px solid ${COLORS.panelBorder}` }}>
+            <span className="text-[12px]" style={{ color: COLORS.sub }}><UiLabel zh="台股總報酬" /></span>
+            <span className="text-sm font-semibold mono whitespace-nowrap" style={{ color: twTotalReturn >= 0 ? COLORS.gain : COLORS.loss }}>
+              NT$ {nf(twTotalReturn)}（{pf(twTotalReturnPct)}）
+            </span>
           </div>
-        )}
+          <div className="flex items-baseline justify-between gap-2 py-1.5" style={{ borderTop: `1px solid ${COLORS.panelBorder}` }}>
+            <span className="text-[12px]" style={{ color: COLORS.sub }}><UiLabel zh="美股總報酬" /></span>
+            <span className="text-sm font-semibold mono whitespace-nowrap" style={{ color: usTotalReturn >= 0 ? COLORS.gain : COLORS.loss }}>
+              NT$ {nf(usTotalReturn)}（{pf(usTotalReturnPct)}）
+            </span>
+          </div>
+        </>)}
 
-        <div className="pt-3" style={{ borderTop: `1px solid ${COLORS.panelBorder}` }}>
-          <div className="text-sm" style={{ color: COLORS.sub }}><UiLabel zh="持倉損益(估)" /></div>
-          <div className="text-base font-black mono mt-1 leading-tight"
-            style={{ color: capitalGain >= 0 ? COLORS.gain : COLORS.loss }}>
+        <div className="flex items-baseline justify-between gap-2 py-1.5" style={{ borderTop: `1px solid ${COLORS.panelBorder}` }}>
+          <span className="text-[12px]" style={{ color: COLORS.sub }}><UiLabel zh="持倉損益(估)" /></span>
+          <span className="text-sm font-semibold mono whitespace-nowrap" style={{ color: capitalGain >= 0 ? COLORS.gain : COLORS.loss }}>
             NT$ {nf(capitalGain)}
-          </div>
+          </span>
         </div>
 
-        <div className="pt-3" style={{ borderTop: `1px solid ${COLORS.panelBorder}` }}>
-          <div className="text-sm" style={{ color: COLORS.sub }}><UiLabel zh="累積股息" /></div>
-          <div className="text-base font-black mono mt-1 leading-tight" style={{ color: COLORS.gold }}>
+        <div className="flex items-baseline justify-between gap-2 py-1.5" style={{ borderTop: `1px solid ${COLORS.panelBorder}` }}>
+          <span className="text-[12px]" style={{ color: COLORS.sub }}><UiLabel zh="累積股息" /></span>
+          <span className="text-sm font-semibold mono whitespace-nowrap" style={{ color: COLORS.gold }}>
             NT$ {nf(totalDividends)}
-          </div>
+          </span>
         </div>
-      </div>
 
-      <div className="grid grid-cols-2 gap-2">
         {mini("XIRR 年化報酬", pctOrDash(m.xirr), xirrTone, "依每日成本變動估算")}
         {mini("最大回撤", pctOrDash(m.maxDrawdown), m.maxDrawdown < 0 ? COLORS.loss : COLORS.text, "資產曲線全期間")}
         {mini("年化波動", pctOrDash(m.volatility), COLORS.text, "依每日紀錄年化")}
         {mini("Sharpe / Sortino", `${ratioOrDash(m.sharpe)} / ${ratioOrDash(m.sortino)}`, COLORS.text, "Rf=0%・全期間")}
+
+        <div className="flex items-baseline justify-between gap-2 py-1.5" style={{ borderTop: `1px solid ${COLORS.panelBorder}` }}>
+          <span className="text-[12px]" style={{ color: COLORS.sub }}><UiLabel zh="今年資產變化(YTD)" /></span>
+          <span className="text-sm font-semibold mono whitespace-nowrap" style={{ color: ytdGain >= 0 ? COLORS.gain : COLORS.loss }}>
+            {nf(ytdGain)}（{pf(ytdPct)}）
+          </span>
+        </div>
+
+        <div className="flex items-baseline justify-between gap-2 py-1.5" style={{ borderTop: `1px solid ${COLORS.panelBorder}` }}>
+          <span className="text-[12px]" style={{ color: COLORS.sub }}><UiLabel zh="目前持倉成本" /></span>
+          <span className="text-sm font-semibold mono whitespace-nowrap">NT$ {nf(totalInvested)}</span>
+        </div>
       </div>
 
-      <div className="rounded-xl px-3 py-3 mt-2" style={{ background: COLORS.bg, border: `1px solid ${COLORS.panelBorder}` }}>
-        <div className="text-[11px] font-bold" style={{ color: COLORS.gold }}>
+      <div className="mt-2 pt-2.5" style={{ borderTop: `1px solid ${COLORS.panelBorder}` }}>
+        <div className="text-[11px] font-semibold" style={{ color: COLORS.sub }}>
           <UiLabel zh="風險白話說明" />
         </div>
-        <div className="text-sm font-bold mt-1.5 leading-relaxed" style={{ color: COLORS.text }}>
+        <div className="text-sm mt-1 leading-relaxed" style={{ color: COLORS.text }}>
           {riskPlainText}
         </div>
         {Number.isFinite(m.maxDrawdown) && Number.isFinite(m.volatility) && (
-          <div className="text-[10px] mono mt-1.5" style={{ color: COLORS.sub }}>
+          <div className="text-[11px] mono mt-1" style={{ color: COLORS.sub }}>
             {UI_SHOW_ENGLISH
               ? `Max drawdown ${pf(m.maxDrawdown)} · Annualized volatility ${pf(m.volatility)}`
               : `最大回撤 ${pf(m.maxDrawdown)}・年化波動 ${pf(m.volatility)}`}
@@ -6824,11 +6810,11 @@ function PortfolioPerformanceCard({
 
         <div className="mt-2.5 pt-2.5" style={{ borderTop: `1px solid ${COLORS.panelBorder}` }}>
           <div className="flex items-center justify-between gap-3">
-            <span className="text-[11px] font-bold" style={{ color: COLORS.sub }}><UiLabel zh="AI 一句話評論" /></span>
+            <span className="text-[11px] font-semibold" style={{ color: COLORS.sub }}><UiLabel zh="AI 一句話評論" /></span>
             <button
               onClick={askAiRiskComment}
               disabled={aiRiskLoading || !Number.isFinite(m.volatility)}
-              className="forma-tap rounded-lg px-2.5 py-1 text-[10px] font-bold"
+              className="forma-tap rounded-lg px-2.5 py-1 text-[11px] font-semibold"
               style={{
                 color: COLORS.gold,
                 border: `1px solid ${COLORS.gold}`,
@@ -6854,25 +6840,12 @@ function PortfolioPerformanceCard({
             </div>
           )}
           {aiRiskError && (
-            <div className="text-[10px] mt-1.5" style={{ color: COLORS.sub }}>{aiRiskError}</div>
+            <div className="text-[11px] mt-1.5" style={{ color: COLORS.sub }}>{aiRiskError}</div>
           )}
         </div>
       </div>
 
-      <div className="rounded-xl px-3 py-2.5 mt-2" style={{ background: COLORS.bg, border: `1px solid ${COLORS.panelBorder}` }}>
-        <div className="flex items-center justify-between gap-3">
-          <span className="text-[11px]" style={{ color: COLORS.sub }}><UiLabel zh="今年資產變化(YTD)" /></span>
-          <span className="text-sm font-black mono" style={{ color: ytdGain >= 0 ? COLORS.gain : COLORS.loss }}>
-            {nf(ytdGain)}（{pf(ytdPct)}）
-          </span>
-        </div>
-        <div className="flex items-center justify-between gap-3 mt-2 pt-2" style={{ borderTop: `1px solid ${COLORS.panelBorder}` }}>
-          <span className="text-[11px]" style={{ color: COLORS.sub }}><UiLabel zh="目前持倉成本" /></span>
-          <span className="text-sm font-bold mono">NT$ {nf(totalInvested)}</span>
-        </div>
-      </div>
-
-      <div className="text-[10px] leading-relaxed mt-2" style={{ color: COLORS.sub }}>
+      <div className="text-[11px] leading-relaxed mt-2 pt-2" style={{ color: COLORS.sub, borderTop: `1px solid ${COLORS.panelBorder}` }}>
         {UI_SHOW_ENGLISH
           ? "XIRR uses Daily Record cost changes and dividends; risk metrics are estimated from Daily Records for personal tracking."
           : "XIRR 依每日紀錄的成本變動與配息估算；風險指標依每日紀錄計算，供自我追蹤。"}
@@ -7087,11 +7060,11 @@ function DailyClosingAiReport({ holdings, dailyRecords }) {
     }}>
       <div className="flex items-start justify-between gap-3">
         <div>
-          <div className="text-sm font-bold" style={{ color: COLORS.gold }}>
-            📊 {UI_SHOW_ENGLISH ? "Today's Closing Report" : "今日程式收盤報告"}
+          <div className="text-sm font-semibold" style={{ color: COLORS.gold }}>
+            {UI_SHOW_ENGLISH ? "Today's Closing Report" : "今日程式收盤報告"}
           </div>
           <div className="text-[10px] mt-0.5" style={{ color: COLORS.sub }}>
-            {UI_SHOW_ENGLISH ? "Built from closing data after 14:00 · uses no AI quota" : "14:00 後依收盤資料自動產生・不使用 AI 額度"}
+            {UI_SHOW_ENGLISH ? "Built from closing data after 14:00" : "14:00 後依收盤資料產生"}
           </div>
         </div>
         {afterClose && (
@@ -7123,20 +7096,13 @@ function DailyClosingAiReport({ holdings, dailyRecords }) {
 
           <div className="relative mt-2">
             <div
-              className="text-[12px] leading-[1.75] whitespace-pre-wrap overflow-hidden transition-[max-height] duration-300"
+              className="text-[12px] leading-[1.75] whitespace-pre-wrap overflow-hidden"
               style={{
                 color: COLORS.text,
                 maxHeight: expanded ? "none" : "8.5em",
               }}>
               {report.text}
             </div>
-
-            {!expanded && (
-              <div
-                className="pointer-events-none absolute left-0 right-0 bottom-0 h-12"
-                style={{ background: `linear-gradient(to bottom, transparent, ${COLORS.panel})` }}
-              />
-            )}
           </div>
 
           <button
@@ -7708,8 +7674,8 @@ function FirstRunGuide({ onAddHolding, onOpenBackup }) {
   return (
     <div className="rounded-2xl p-4" data-first-run-guide
       style={{ background: COLORS.panel, border: `1px solid ${COLORS.gold}`, boxShadow: "none" }}>
-      <div className="text-sm font-black" style={{ color: COLORS.text }}>{M("Welcome — start with your first holding", "👋 歡迎！先新增第一筆持股")}</div>
-      <div className="text-[11px] mt-1" style={{ color: COLORS.sub }}>{M("Only the ticker and share count are needed; everything else is automatic.", "只要代號和股數，其他都自動完成。")}</div>
+      <div className="text-sm font-semibold" style={{ color: COLORS.text }}>{M("Add your first holding", "先新增第一筆持股")}</div>
+      <div className="text-[11px] mt-1" style={{ color: COLORS.sub }}>{M("Enter a ticker and share count to start tracking.", "輸入代號與股數即可開始追蹤。")}</div>
       <ol className="mt-3 space-y-1.5">
         {steps.map((t, i) => (
           <li key={i} className="flex items-center gap-2 text-[12px]" style={{ color: COLORS.text }}>
@@ -7779,7 +7745,7 @@ function Dashboard({ totalToday, currentTwValue, currentUsValue, dailyChange, da
             <UiLabel zh={showUsFields && hasUsAssets ? "台股＋美股合計" : "全部持股合計"} />
           </div>
         </div>
-        <div className="forma-asset-total text-3xl font-black mono mt-1"><AnimatedNumber value={totalToday} prefix="NT$ " /></div>
+        <div className="forma-asset-total text-base font-bold mono mt-1"><AnimatedNumber value={totalToday} prefix="NT$ " /></div>
         {/* 主數字下方只放兩項次資訊：今日漲跌、累積報酬；台股／美股拆分（只在開啟美股功能時顯示）移到其後，數值不變。 */}
         {/* Issue #90：總市值下面直接寫「資料時間・來源」，點了開來源抽屜。 */}
         {ledger && onOpenSource && (
@@ -7872,12 +7838,6 @@ function Dashboard({ totalToday, currentTwValue, currentUsValue, dailyChange, da
             <div style={{ height: 180 }}>
               <ResponsiveContainer width="100%" height="100%">
                 <AreaChart data={rangedChartData} margin={{ top: 6, right: 4, left: 0, bottom: 0 }}>
-                  <defs>
-                    <linearGradient id="assetCurveFill" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stopColor={COLORS.gold} stopOpacity={0.18} />
-                      <stop offset="100%" stopColor={COLORS.gold} stopOpacity={0} />
-                    </linearGradient>
-                  </defs>
                   <CartesianGrid stroke={COLORS.panelBorder} strokeDasharray="3 3" vertical={false} strokeOpacity={0.7} />
                   <XAxis dataKey="t" type="number" domain={["dataMin", "dataMax"]} axisLine={false} tickLine={false}
                     tick={{ fontSize: 9, fill: COLORS.sub }}
@@ -7897,8 +7857,8 @@ function Dashboard({ totalToday, currentTwValue, currentUsValue, dailyChange, da
                     cursor={{ stroke: COLORS.sub, strokeDasharray: "3 3" }}
                     formatter={(v) => [`NT$ ${nf(v)}`, uiText("總資產")]} />
                   {showGoal && goal?.targetAmount > 0 && <ReferenceLine y={goal.targetAmount} stroke={COLORS.gold} strokeDasharray="4 4" />}
-                  <Area type="monotone" dataKey="total" stroke={COLORS.gold} strokeWidth={2} fill="url(#assetCurveFill)"
-                    dot={false} activeDot={{ r: 4, fill: COLORS.gold, stroke: COLORS.panel, strokeWidth: 2 }} />
+                  <Area type="monotone" dataKey="total" stroke={COLORS.gold} strokeWidth={1.75} fill="none"
+                    dot={false} activeDot={{ r: 3.5, fill: COLORS.gold, stroke: COLORS.panel, strokeWidth: 1.5 }} />
                 </AreaChart>
               </ResponsiveContainer>
             </div>
@@ -7910,12 +7870,12 @@ function Dashboard({ totalToday, currentTwValue, currentUsValue, dailyChange, da
           <div className="mt-2.5 pt-2.5 flex items-baseline justify-between gap-3" style={{ borderTop: `1px solid ${COLORS.panelBorder}` }}>
             <div className="min-w-0">
               <span className="text-[11px]" style={{ color: COLORS.sub }}><UiLabel zh="資產高點" /></span>
-              <span className="text-sm font-bold mono ml-2" style={{ color: COLORS.gold }}>NT$ {nf(highPoint.value)}</span>
+              <span className="text-sm font-semibold mono ml-2" style={{ color: COLORS.gold }}>NT$ {nf(highPoint.value)}</span>
               {highPoint.date && <span className="text-[10px] mono ml-1.5" style={{ color: COLORS.sub }}>{highPoint.date.slice(5).replace("-", "/")}</span>}
             </div>
             <div className="text-right whitespace-nowrap">
               <span className="text-[11px]" style={{ color: COLORS.sub }}><UiLabel zh="回撤" /></span>
-              <span className="text-sm font-bold mono ml-2" style={{ color: drawdown < -0.005 ? COLORS.loss : COLORS.gold }}>
+              <span className="text-sm font-semibold mono ml-2" style={{ color: drawdown < -0.005 ? COLORS.loss : COLORS.gold }}>
                 {drawdown < -0.005 ? pf(drawdown) : <UiLabel zh="在高點" inline />}
               </span>
             </div>
@@ -7928,9 +7888,9 @@ function Dashboard({ totalToday, currentTwValue, currentUsValue, dailyChange, da
 
       {/* 收盤後還沒記今天：一行提醒，點了直接到「每日紀錄」（那裡會自動帶入數字） */}
       {onGoDaily && !firstRun && needsTodayRecord(dailyRecords) && (
-        <button onClick={onGoDaily} className="forma-tap w-full rounded-xl px-3 py-2 flex items-center justify-between text-[12px] font-bold"
+        <button onClick={onGoDaily} className="forma-tap w-full rounded-xl px-3 py-2 flex items-center justify-between text-[12px] font-semibold"
           style={{ background: COLORS.panel, border: `1px solid ${COLORS.gold}`, color: COLORS.gold }}>
-          <span><UiLabel zh="⏳ 今天還沒記錄每日資產" inline /></span>
+          <span><UiLabel zh="今天還沒記錄每日資產" inline /></span>
           <span><UiLabel zh="去記錄 →" inline /></span>
         </button>
       )}
@@ -7990,7 +7950,7 @@ function StatCard({ label, value, tone, className = "" }) {
   return (
     <div className={`rounded-2xl p-4 ${className}`} style={{ background: COLORS.panel, border: `1px solid ${COLORS.panelBorder}` }}>
       <div className="text-xs" style={{ color: COLORS.sub }}><UiLabel zh={label} /></div>
-      <div className="text-lg font-bold mono mt-1" style={{ color }}>{value}</div>
+      <div className="text-sm font-semibold mono mt-1" style={{ color }}>{value}</div>
     </div>
   );
 }
@@ -8345,7 +8305,7 @@ function DailyPanel({ records, setRecords, prefill, form, setForm, autoFrom, set
       <ComposerFold kind="fold" label="區間查詢" hint="選兩個日期比較資產與損益">
       <Panel title="區間查詢（精算，非AI）">
         <div className="text-[11px] mb-2" style={{ color: COLORS.sub }}>
-          {M("Pick two dates and this computes the asset/principal/P&L change directly from your raw records — guaranteed accurate.", "選兩個日期，依已儲存紀錄比較資產、本金與損益變化")}
+          {M("Compare asset, principal, and P&L change between two dates.", "選兩個日期，依已儲存紀錄比較資產、本金與損益變化")}
         </div>
         <div className="grid grid-cols-2 gap-2">
           <Field label="起始日期"><input type="date" value={rangeFrom}
@@ -8473,7 +8433,7 @@ function DailyPanel({ records, setRecords, prefill, form, setForm, autoFrom, set
               );
             });
           })()}
-          {records.length === 0 && <Empty text="尚無紀錄，新增第一筆吧" />}
+          {records.length === 0 && <Empty text="尚無紀錄" />}
         </div>
       </FoldPanel>
     </div>
@@ -8486,20 +8446,20 @@ function PeriodStat({ label, stat, emptyText, bare = false }) {
   const tone = stat ? (stat.marketReturn >= 0 ? COLORS.gain : COLORS.loss) : COLORS.sub;
   const line = { display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: 10, whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" };
   return (
-    <div className={bare ? "forma-pstat" : "forma-pstat forma-subcard rounded-xl"} data-period-stat
-      style={bare ? null : { background: COLORS.bg, border: `1px solid ${COLORS.panelBorder}`, padding: "10px 14px" }}>
+    <div className={bare ? "forma-pstat" : "forma-pstat forma-subcard"} data-period-stat
+      style={bare ? null : { borderBottom: `1px solid ${COLORS.panelBorder}`, padding: "8px 0" }}>
       <div style={line}>
-        <span style={{ color: bare ? COLORS.text : COLORS.sub, fontSize: 14, fontWeight: bare ? 700 : 500 }}>{label}{stat?.approximate ? " *" : ""}</span>
+        <span style={{ color: bare ? COLORS.text : COLORS.sub, fontSize: 13, fontWeight: bare ? 600 : 500 }}>{label}{stat?.approximate ? " *" : ""}</span>
         {stat
-          ? <span style={{ color: tone, fontWeight: 700, fontSize: "clamp(14px, 4.2vw, 17px)" }}>{M("Market", "市場")} {formatSignedNtd(stat.marketReturn)}</span>
-          : <span style={{ color: COLORS.sub, fontSize: 13, whiteSpace: "normal", textAlign: "right", minWidth: 0 }}>{emptyText}</span>}
+          ? <span style={{ color: tone, fontWeight: 600, fontSize: 14 }}>{M("Market", "市場")} {formatSignedNtd(stat.marketReturn)}</span>
+          : <span style={{ color: COLORS.sub, fontSize: 12, whiteSpace: "normal", textAlign: "right", minWidth: 0 }}>{emptyText}</span>}
       </div>
       {stat && (
-        <div style={{ ...line, marginTop: 4 }}>
-          <span style={{ color: COLORS.sub, fontSize: 13 }}>
+        <div style={{ ...line, marginTop: 2 }}>
+          <span style={{ color: COLORS.sub, fontSize: 12 }}>
             {stat.contribution != null && stat.contribution !== 0 ? <>{M("New contribution", "新增投入")} {formatSignedNtd(stat.contribution)}</> : null}
           </span>
-          <span style={{ color: tone, fontSize: 14, fontWeight: 600 }}>{stat.pct >= 0 ? "+" : ""}{stat.pct.toFixed(2)}%</span>
+          <span style={{ color: tone, fontSize: 13, fontWeight: 600 }}>{stat.pct >= 0 ? "+" : ""}{stat.pct.toFixed(2)}%</span>
         </div>
       )}
     </div>
@@ -8511,20 +8471,20 @@ function DailyRecordCard({ r, diff, total, totalCost, showUsFields, onDelete }) 
   const M = (en, zh) => UI_SHOW_ENGLISH ? en : zh;
   const signed = (v) => `${v >= 0 ? "+" : "-"}${nf(Math.abs(v))}`;
   const line = { display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: 10, whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" };
-  const small = { color: COLORS.sub, fontSize: 13, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", fontVariantNumeric: "tabular-nums", marginTop: 3 };
+  const small = { color: COLORS.sub, fontSize: 12, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", fontVariantNumeric: "tabular-nums", marginTop: 2 };
   const pl = total - totalCost;
   return (
-    <div className="forma-rec flex items-start gap-1 rounded-xl" data-daily-record
-      style={{ background: COLORS.bg, border: `1px solid ${COLORS.panelBorder}`, padding: "12px 4px 12px 14px" }}>
+    <div className="forma-rec flex items-start gap-1" data-daily-record
+      style={{ borderTop: `1px solid ${COLORS.panelBorder}`, padding: "8px 0" }}>
       <div className="flex-1 min-w-0">
         <div style={line}>
-          <span style={{ color: COLORS.text, fontSize: 15, fontWeight: 600 }}>
-            {r.date}{r.source === "auto" && <span title={uiText("自動")} style={{ color: COLORS.sub, fontSize: 12, fontWeight: 400, marginLeft: 6 }}>🤖<span className="hidden min-[360px]:inline"> <UiLabel zh="自動" inline /></span></span>}
+          <span style={{ color: COLORS.text, fontSize: 14, fontWeight: 600 }}>
+            {r.date}{r.source === "auto" && <span title={uiText("自動")} style={{ color: COLORS.sub, fontSize: 11, fontWeight: 500, marginLeft: 6 }}><UiLabel zh="自動" inline /></span>}
           </span>
-          <span style={{ color: COLORS.text, fontSize: 17, fontWeight: 700 }}>{nf(total)}</span>
+          <span style={{ color: COLORS.text, fontSize: 14, fontWeight: 600 }}>{nf(total)}</span>
         </div>
         {(diff != null || totalCost > 0) && (
-          <div style={{ ...line, marginTop: 4, fontSize: 14 }}>
+          <div style={{ ...line, marginTop: 2, fontSize: 13 }}>
             <span style={{ color: diff == null ? COLORS.sub : diff >= 0 ? COLORS.gain : COLORS.loss }}>
               {diff != null ? <>{M("Day", "當日")} {signed(diff)}</> : null}
             </span>
@@ -9222,8 +9182,8 @@ function TradesPanel({ highlightId = null, onHighlightDone, trades, setTrades, h
           </div>
         )}
         {q && dupGroups.length > 0 && (
-          <div className="rounded-lg p-3 mb-3 text-[11px]" style={{ background: "#3a1f1f", border: `1px solid ${COLORS.loss}` }}>
-            <div style={{ color: COLORS.loss }} className="font-bold mb-1">{M(`⚠️ Found ${dupGroups.length} possible duplicate entries`, `⚠️ 發現 ${dupGroups.length} 組疑似重複輸入`)}</div>
+          <div className="rounded-lg p-3 mb-3 text-[11px]" style={{ background: COLORS.bg, border: `1px solid ${COLORS.loss}` }}>
+            <div style={{ color: COLORS.loss }} className="font-bold mb-1">{M(`Found ${dupGroups.length} possible duplicate entries`, `發現 ${dupGroups.length} 組疑似重複輸入`)}</div>
             {dupGroups.map((g, i) => (
               <div key={i} style={{ color: COLORS.sub }} className="mono">
                 {g[0].symbol} {g[0].date} {uiText(g[0].action === "buy" ? "買" : "賣")} {g[0].shares}{M("sh", "股")}@{g[0].price}{M(` (appeared ${g.length} times)`, `（出現 ${g.length} 次）`)}
@@ -9502,17 +9462,17 @@ function DividendReport({ dividends, holdings }) {
   if (!r.hasData) return null;
   const line = { display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: 10, whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" };
   const growth = (pct) => pct == null ? null : (
-    <span style={{ color: pct >= 0 ? COLORS.gain : COLORS.loss, fontSize: 14, fontWeight: 600 }}>{pct >= 0 ? "▲ +" : "▼ "}{pct.toFixed(1)}%</span>
+    <span style={{ color: pct >= 0 ? COLORS.gain : COLORS.loss, fontSize: 12, fontWeight: 600 }}>{pct >= 0 ? "+" : ""}{pct.toFixed(1)}%</span>
   );
-  const Stat = ({ label, value, subLabel, subValue, pct }) => (
-    <div className="forma-subcard rounded-xl" data-dividend-stat style={{ background: COLORS.bg, border: `1px solid ${COLORS.panelBorder}`, padding: "10px 14px" }}>
+  const Stat = ({ label, value, subLabel, subValue, pct, first = false }) => (
+    <div className="forma-subcard" data-dividend-stat style={{ borderTop: first ? "none" : `1px solid ${COLORS.panelBorder}`, padding: first ? "0 0 8px" : "8px 0" }}>
       <div style={line}>
-        <span style={{ color: COLORS.sub, fontSize: 14 }}>{label}</span>
-        <span style={{ color: COLORS.gold, fontSize: "clamp(15px, 4.4vw, 17px)", fontWeight: 700 }}>NT$ {nf(value)}</span>
+        <span style={{ color: COLORS.sub, fontSize: 13 }}>{label}</span>
+        <span style={{ color: COLORS.gold, fontSize: 14, fontWeight: 600 }}>NT$ {nf(value)}</span>
       </div>
       {subLabel && (
-        <div style={{ ...line, marginTop: 4 }}>
-          <span style={{ color: COLORS.sub, fontSize: 13, overflow: "hidden", textOverflow: "ellipsis" }}>{subLabel} NT$ {nf(subValue)}</span>
+        <div style={{ ...line, marginTop: 2 }}>
+          <span style={{ color: COLORS.sub, fontSize: 12, overflow: "hidden", textOverflow: "ellipsis" }}>{subLabel} NT$ {nf(subValue)}</span>
           {growth(pct)}
         </div>
       )}
@@ -9523,29 +9483,29 @@ function DividendReport({ dividends, holdings }) {
   const kText = (v) => v >= 10000 ? `${(v / 1000).toFixed(0)}k` : v >= 1000 ? `${(v / 1000).toFixed(1)}k` : nf(v);
   return (
     <Panel title="股息報表">
-      <div className="space-y-2">
-        <Stat label={M(`${r.year} received`, `${r.year} 今年已領`)} value={r.thisYear}
+      <div>
+        <Stat first label={M(`${r.year} received`, `${r.year} 今年已領`)} value={r.thisYear}
           subLabel={M("Same period last year", "去年同期")} subValue={r.lastYearSame} pct={r.ytdGrowthPct} />
         <Stat label={M("Last 12 months", "近 12 個月")} value={r.ttm}
           subLabel={M("Previous 12 months", "前 12 個月")} subValue={r.ttmPrev} pct={r.ttmGrowthPct} />
         {r.yocPct != null && (
-          <div className="forma-subcard rounded-xl" data-dividend-stat style={{ background: COLORS.bg, border: `1px solid ${COLORS.panelBorder}`, padding: "10px 14px" }}>
+          <div className="forma-subcard" data-dividend-stat style={{ borderTop: `1px solid ${COLORS.panelBorder}`, padding: "8px 0 0" }}>
             <div style={line}>
-              <span style={{ color: COLORS.sub, fontSize: 14 }}>{M("Yield on cost", "成本殖利率")}</span>
-              <span style={{ color: COLORS.text, fontSize: "clamp(15px, 4.4vw, 17px)", fontWeight: 700 }}>{r.yocPct.toFixed(2)}%</span>
+              <span style={{ color: COLORS.sub, fontSize: 13 }}>{M("Yield on cost", "成本殖利率")}</span>
+              <span style={{ color: COLORS.text, fontSize: 14, fontWeight: 600 }}>{r.yocPct.toFixed(2)}%</span>
             </div>
-            <div style={{ color: COLORS.sub, fontSize: 13, marginTop: 4 }}>{M("Last 12 months of dividends ÷ cost of current holdings", "近 12 個月股息 ÷ 目前持股的持有成本")}</div>
+            <div style={{ color: COLORS.sub, fontSize: 11, marginTop: 2 }}>{M("Last 12 months of dividends ÷ cost of current holdings", "近 12 個月股息 ÷ 目前持股的持有成本")}</div>
           </div>
         )}
       </div>
 
-      <div style={{ color: COLORS.sub, fontSize: 13, margin: "14px 0 6px" }}>{M(`${r.year} by month`, `${r.year} 每月入帳`)}</div>
-      <div className="grid grid-cols-6 gap-1.5" data-dividend-months>
+      <div style={{ color: COLORS.sub, fontSize: 12, margin: "12px 0 6px" }}>{M(`${r.year} by month`, `${r.year} 每月入帳`)}</div>
+      <div className="grid grid-cols-6 gap-1" data-dividend-months>
         {r.months.map((v, i) => (
-          <div key={i} className="rounded-lg text-center" style={{ background: COLORS.bg, border: `1px solid ${i + 1 === monthNow ? COLORS.gold : COLORS.panelBorder}`, padding: "6px 2px" }}>
-            <div style={{ color: COLORS.sub, fontSize: 12 }}>{M(["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"][i], `${i + 1}月`)}</div>
-            <div className="mono" style={{ color: v > 0 ? COLORS.gold : COLORS.sub, fontSize: 13, fontWeight: v > 0 ? 700 : 400, marginTop: 2 }}>{v > 0 ? kText(v) : "—"}</div>
-            <div style={{ height: 3, marginTop: 4, borderRadius: 2, background: COLORS.panelBorder, overflow: "hidden" }}>
+          <div key={i} className="rounded text-center" style={{ background: COLORS.bg, border: `1px solid ${i + 1 === monthNow ? COLORS.gold : COLORS.panelBorder}`, padding: "5px 2px" }}>
+            <div style={{ color: COLORS.sub, fontSize: 11 }}>{M(["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"][i], `${i + 1}月`)}</div>
+            <div className="mono" style={{ color: v > 0 ? COLORS.gold : COLORS.sub, fontSize: 12, fontWeight: v > 0 ? 600 : 400, marginTop: 2 }}>{v > 0 ? kText(v) : "—"}</div>
+            <div style={{ height: 2, marginTop: 3, background: COLORS.panelBorder, overflow: "hidden" }}>
               <div style={{ height: "100%", width: `${maxMonth > 0 ? Math.round((v / maxMonth) * 100) : 0}%`, background: COLORS.gold }} />
             </div>
           </div>
@@ -9554,17 +9514,17 @@ function DividendReport({ dividends, holdings }) {
 
       {r.rows.length > 0 && (
         <>
-          <div style={{ ...line, color: COLORS.sub, fontSize: 13, margin: "14px 0 6px" }}>
+          <div style={{ ...line, color: COLORS.sub, fontSize: 12, margin: "12px 0 4px" }}>
             <span>{M("Holding · last 12 months", "持股 · 近 12 個月股息")}</span><span>{M("Yield on cost", "成本殖利率")}</span>
           </div>
-          <div className="space-y-1.5">
+          <div>
             {r.rows.map((row) => (
-              <div key={row.symbol} data-dividend-row className="rounded-xl" style={{ ...line, background: COLORS.bg, border: `1px solid ${COLORS.panelBorder}`, padding: "9px 14px" }}>
+              <div key={row.symbol} data-dividend-row style={{ ...line, borderTop: `1px solid ${COLORS.panelBorder}`, padding: "7px 0" }}>
                 <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>
-                  <span className="mono" style={{ color: COLORS.text, fontSize: 15, fontWeight: 600 }}>{row.symbol}</span>
-                  <span style={{ color: COLORS.gold, fontSize: 14, marginLeft: 8 }}>NT$ {nf(row.ttm)}</span>
+                  <span className="mono" style={{ color: COLORS.text, fontSize: 14, fontWeight: 600 }}>{row.symbol}</span>
+                  <span style={{ color: COLORS.gold, fontSize: 13, marginLeft: 8 }}>NT$ {nf(row.ttm)}</span>
                 </span>
-                <span style={{ color: COLORS.text, fontSize: 15, fontWeight: 700 }}>{row.yoc.toFixed(2)}%</span>
+                <span style={{ color: COLORS.text, fontSize: 14, fontWeight: 600 }}>{row.yoc.toFixed(2)}%</span>
               </div>
             ))}
           </div>
@@ -9774,30 +9734,24 @@ function PlanPanel({ advanced = false, setAdvancedMode, planItems, setPlanItems,
     <div className="space-y-2">
       {/* 設定頁順序（2026-11-03）：備份（最重要）→ 收盤提醒 → 進階功能 → 最底下收合「系統／AI（給開發用）」。只換位置，各卡內容不變。 */}
       <Panel title="資料備份與還原">
-        <div className="rounded-xl p-3" data-backup-card
-          style={{ background: COLORS.bg, border: `1px solid ${backupOverdue ? "rgba(47,91,234,0.45)" : COLORS.panelBorder}` }}>
-          <div className="flex items-center" style={{ gap: 10 }}>
-            <span className="flex items-center justify-center rounded-full flex-shrink-0"
-              style={{ width: 34, height: 34, background: "transparent", border: "1px solid var(--z-line-2, #D9DEE7)" }}>
-              <ShieldCheck size={17} style={{ color: COLORS.gold }} />
-            </span>
+        <div className="pb-2.5" data-backup-card
+          style={{ borderBottom: `1px solid ${COLORS.panelBorder}` }}>
+          <div className="flex items-baseline justify-between gap-2">
             <div className="min-w-0 flex-1">
-              <div className="text-[10px] leading-4" style={{ color: COLORS.sub }}>{UI_SHOW_ENGLISH ? "Last JSON Backup" : "上次 JSON 備份"}</div>
-              <div className="text-[13px] font-bold mono leading-5 whitespace-nowrap" style={{ color: lastBackupAt ? COLORS.text : COLORS.sub }}>
+              <div className="text-[11px] leading-4" style={{ color: COLORS.sub }}>{UI_SHOW_ENGLISH ? "Last JSON Backup" : "上次 JSON 備份"}</div>
+              <div className="text-[13px] font-semibold mono leading-5 whitespace-nowrap mt-0.5" style={{ color: lastBackupAt ? COLORS.text : COLORS.sub }}>
                 {lastBackupAt
-                  ? <>{new Date(lastBackupAt).toLocaleDateString("zh-TW")}<span className="text-[10px] font-normal" style={{ marginLeft: 8, color: backupOverdue ? COLORS.gold : COLORS.sub }}>{M(`${backupAgeDays}d ago`, `${backupAgeDays} 天前`)}</span></>
+                  ? <>{new Date(lastBackupAt).toLocaleDateString("zh-TW")}<span className="text-[11px] font-normal" style={{ marginLeft: 8, color: backupOverdue ? COLORS.gold : COLORS.sub }}>{M(`${backupAgeDays}d ago`, `${backupAgeDays} 天前`)}</span></>
                   : <UiLabel zh="尚未記錄" />}
               </div>
             </div>
-            <span className="rounded-full text-[10px] font-bold leading-none whitespace-nowrap flex-shrink-0"
-              style={{ padding: "6px 10px", ...(backupOverdue
-                ? { color: "var(--c-warn, #9c6c00)", background: "transparent", border: "1px solid var(--c-line-2, #cdd6e3)" }
-                : { color: COLORS.sub, background: "transparent", border: `1px solid ${COLORS.panelBorder}` }) }}>
+            <span className="text-[11px] font-semibold leading-none whitespace-nowrap flex-shrink-0"
+              style={{ color: backupOverdue ? "var(--c-warn, #9c6c00)" : COLORS.sub }}>
               {backupOverdue ? M("Backup due", "建議備份") : M("Up to date", "已備份")}
             </span>
           </div>
-          <div className="text-[11px] leading-5" style={{ marginTop: 10, paddingTop: 10, color: COLORS.sub, borderTop: `1px solid ${COLORS.panelBorder}` }}>
-            <UiLabel className="forma-note block" zh="JSON 用來完整備份／還原 App；Excel 用來保存、檢視與分析投資歷史。重要修改後建議兩種都留一份。" />
+          <div className="text-[11px] leading-5 mt-2" style={{ color: COLORS.sub }}>
+            <UiLabel className="forma-note block" zh="JSON 可完整備份與還原；Excel 供檢視歷史紀錄。" />
           </div>
         </div>
         <div className="grid grid-cols-3 gap-2 mt-3">
@@ -9932,16 +9886,16 @@ function PlanPanel({ advanced = false, setAdvancedMode, planItems, setPlanItems,
         <div className="text-[11px] leading-5 mb-3" style={{ color: COLORS.sub }}>
           匿名使用統計，只計裝置與請求次數；不記姓名、持股內容或原始 IP。
         </div>
-        <div className="grid grid-cols-2 gap-2">
+        <div className="forma-kv-list">
           {[
             ["今日活躍裝置", systemStats?.todayActive ?? "—"],
             ["近 7 日活躍", systemStats?.weekActive ?? "—"],
             ["今日行情 API 呼叫", systemStats?.quoteRequests ?? "—"],
             ["今日 AI 請求", systemStats?.aiRequests ?? "—"],
-          ].map(([label, value]) => (
-            <div key={label} className="rounded-xl p-3" style={{ background: COLORS.bg, border: `1px solid ${COLORS.panelBorder}` }}>
-              <div className="text-[10px]" style={{ color: COLORS.sub }}>{label}</div>
-              <div className="mt-1 mono text-lg font-bold" style={{ color: COLORS.gold }}>{value}</div>
+          ].map(([label, value], i) => (
+            <div key={label} className="flex items-baseline justify-between gap-2 py-1.5" style={{ borderTop: i > 0 ? `1px solid ${COLORS.panelBorder}` : "none" }}>
+              <span className="text-[12px]" style={{ color: COLORS.sub }}>{label}</span>
+              <span className="mono text-sm font-semibold" style={{ color: COLORS.text }}>{value}</span>
             </div>
           ))}
         </div>
@@ -10015,7 +9969,7 @@ function ProgressPanel({ planSchedule, setPlanSchedule, planTotal, schedule, tot
   const principalBeyond = principalCross?.beyond;
   const assetBeyond = assetCross?.beyond;
   const currentIndex = assetProgress?.months != null ? Math.floor(assetProgress.months) : null;
-  const leadCard = (title, pr, aheadZh, behindZh) => {
+  const leadRow = (title, pr, aheadZh, behindZh) => {
     const exact = pr && pr.lead != null;
     const text = !pr || pr.status === "unknown" ? "—"
       : pr.status === "beyond_horizon" ? M("Past horizon", "已超出推算年限")
@@ -10027,13 +9981,16 @@ function ProgressPanel({ planSchedule, setPlanSchedule, planTotal, schedule, tot
       : pr.status === "ahead_beyond_horizon" ? "超過推算年限，沒有精確月數"
       : pr.lead >= 0 ? aheadZh : behindZh;
     return (
-      <div className="rounded-xl p-3 flex flex-col justify-between" data-progress-card={pr?.status || "unknown"} style={{ background: COLORS.bg, border: `1px solid ${COLORS.panelBorder}` }}>
-        <span className="text-[11px]" style={{ color: COLORS.sub }}><UiLabel zh={title} /></span>
-        <span className={`${exact ? "text-lg" : "text-sm"} font-bold mono mt-1`}
-          style={{ color: !exact ? COLORS.text : (pr.lead >= 0 ? COLORS.gain : COLORS.loss) }}>{text}</span>
-        <span className="text-[10px] mt-1" style={{ color: COLORS.sub }}><UiLabel zh={note} />
-          {pr?.planValue != null && <span className="mono block">{M("Plan that day", "同日計畫")} NT$ {nf(Math.round(pr.planValue))}</span>}
-        </span>
+      <div className="forma-kv-row py-2" data-progress-card={pr?.status || "unknown"} style={{ borderTop: `1px solid ${COLORS.panelBorder}` }}>
+        <div className="flex items-baseline justify-between gap-2">
+          <span className="text-[12px]" style={{ color: COLORS.sub }}><UiLabel zh={title} /></span>
+          <span className="text-sm font-semibold mono whitespace-nowrap"
+            style={{ color: !exact ? COLORS.text : (pr.lead >= 0 ? COLORS.gain : COLORS.loss) }}>{text}</span>
+        </div>
+        <div className="flex items-baseline justify-between gap-2 text-[11px] mt-0.5" style={{ color: COLORS.sub }}>
+          <span><UiLabel zh={note} /></span>
+          {pr?.planValue != null && <span className="mono whitespace-nowrap">{M("Plan", "同日計畫")} NT$ {nf(Math.round(pr.planValue))}</span>}
+        </div>
       </div>
     );
   };
@@ -10041,32 +9998,35 @@ function ProgressPanel({ planSchedule, setPlanSchedule, planTotal, schedule, tot
   return (
     <div className="space-y-2">
       <Panel title="計畫進度追蹤">
-        <div className="grid grid-cols-2 gap-3">
-          <div className="rounded-xl p-3" style={{ background: COLORS.bg, border: `1px solid ${COLORS.panelBorder}` }}>
-            <div className="text-[11px]" style={{ color: COLORS.sub }}><UiLabel zh="本金進度" /></div>
-            <div className="text-lg font-bold mono mt-1">{principalDate}{principalBeyond ? "+" : ""}</div>
-            <div className="text-[11px] mono mt-1" style={{ color: COLORS.sub }}>
-              <div><UiLabel zh="已投入本金" inline /></div>
-              <div className="whitespace-nowrap" data-contributed-principal>{contributed?.ntd != null ? `NT$ ${nf(contributed.ntd)}` : uiText("未知")}</div>
-              <div className="mt-1" style={{ fontFamily: "inherit" }}><UiLabel zh="持倉成本（參考，不當本金）" inline /></div>
-              <div className="whitespace-nowrap">NT$ {nf(totalInvested)}</div>
+        <div className="forma-kv-list">
+          <div className="forma-kv-row pb-2">
+            <div className="flex items-baseline justify-between gap-2">
+              <span className="text-[12px]" style={{ color: COLORS.sub }}><UiLabel zh="本金進度" /></span>
+              <span className="text-sm font-semibold mono whitespace-nowrap">{principalDate}{principalBeyond ? "+" : ""}</span>
+            </div>
+            <div className="flex items-baseline justify-between gap-2 text-[11px] mono mt-0.5" style={{ color: COLORS.sub }}>
+              <span><UiLabel zh="已投入本金" inline /></span>
+              <span className="whitespace-nowrap" data-contributed-principal>{contributed?.ntd != null ? `NT$ ${nf(contributed.ntd)}` : uiText("未知")}</span>
+            </div>
+            <div className="flex items-baseline justify-between gap-2 text-[11px] mono mt-0.5" style={{ color: COLORS.sub }}>
+              <span style={{ fontFamily: "inherit" }}><UiLabel zh="持倉成本（參考，不當本金）" inline /></span>
+              <span className="whitespace-nowrap">NT$ {nf(totalInvested)}</span>
             </div>
           </div>
-          <div className="rounded-xl p-3" style={{ background: COLORS.bg, border: `1px solid ${COLORS.panelBorder}` }}>
-            <div className="text-[11px]" style={{ color: COLORS.sub }}><UiLabel zh="資產進度" /></div>
-            <div className="text-lg font-bold mono mt-1">{assetDate}{assetBeyond ? "+" : ""}</div>
-            <div className="text-[11px] mono mt-1" style={{ color: COLORS.sub }}>
-              <div>{assetProgress?.date ? M(`Actual on ${assetProgress.date}`, `${assetProgress.date} 實際資產`) : <UiLabel zh="實際資產" inline />}</div>
-              <div className="whitespace-nowrap">{assetProgress?.date && assetProgress.planValue != null ? `NT$ ${nf(Math.round(assetProgress.planValue + assetProgress.diff))}` : assetProgress?.status === "beyond_horizon" || !assetProgress ? `NT$ ${nf(totalToday)}` : uiText("未知")}</div>
+          <div className="forma-kv-row py-2" style={{ borderTop: `1px solid ${COLORS.panelBorder}` }}>
+            <div className="flex items-baseline justify-between gap-2">
+              <span className="text-[12px]" style={{ color: COLORS.sub }}><UiLabel zh="資產進度" /></span>
+              <span className="text-sm font-semibold mono whitespace-nowrap">{assetDate}{assetBeyond ? "+" : ""}</span>
+            </div>
+            <div className="flex items-baseline justify-between gap-2 text-[11px] mono mt-0.5" style={{ color: COLORS.sub }}>
+              <span>{assetProgress?.date ? M(`Actual on ${assetProgress.date}`, `${assetProgress.date} 實際資產`) : <UiLabel zh="實際資產" inline />}</span>
+              <span className="whitespace-nowrap">{assetProgress?.date && assetProgress.planValue != null ? `NT$ ${nf(Math.round(assetProgress.planValue + assetProgress.diff))}` : assetProgress?.status === "beyond_horizon" || !assetProgress ? `NT$ ${nf(totalToday)}` : uiText("未知")}</span>
             </div>
           </div>
+          {leadRow("本金進度 vs 同日計畫", principalProgress, "投入節奏領先計畫", "投入節奏落後計畫")}
+          {leadRow("資產進度 vs 同日計畫", assetProgress, "資產成長領先計畫", "資產成長落後計畫")}
         </div>
-
-        <div className="mt-3 grid grid-cols-2 gap-3">
-          {leadCard("本金進度 vs 同日計畫", principalProgress, "投入節奏領先計畫", "投入節奏落後計畫")}
-          {leadCard("資產進度 vs 同日計畫", assetProgress, "資產成長領先計畫", "資產成長落後計畫")}
-        </div>
-        <div className="mt-2 text-[11px] mono" style={{ color: COLORS.sub }}>
+        <div className="mt-2 pt-2 text-[11px] mono" style={{ color: COLORS.sub, borderTop: `1px solid ${COLORS.panelBorder}` }}>
           {assetProgress?.months != null
             ? M(`Plan has been running ~${assetProgress.months.toFixed(1)} months (since ${planSchedule.startDate}, as of ${assetProgress.date})`, `計畫已執行約 ${assetProgress.months.toFixed(1)} 個月（自 ${planSchedule.startDate}，算到 ${assetProgress.date}）`)
             : M(`Plan starts ${planSchedule.startDate}`, `計畫開始日 ${planSchedule.startDate}`)}
@@ -10114,24 +10074,25 @@ function ProgressPanel({ planSchedule, setPlanSchedule, planTotal, schedule, tot
       </Panel>
 
       <Panel title={M(`Monthly Principal & Asset Projection (${schedule.length} rows)`, `每月本金與資產推算（共 ${schedule.length} 筆）`)}>
-        <div className="grid grid-cols-4 gap-1 text-[10px] font-bold px-2 pb-1.5" style={{ color: COLORS.sub }}>
+        <div className="grid grid-cols-4 gap-1 text-[10px] font-bold px-1 pb-1.5" style={{ color: COLORS.sub, borderBottom: `1px solid ${COLORS.panelBorder}` }}>
           <div><UiLabel zh="月份" /></div>
           <div className="text-right"><UiLabel zh="累積本金" /></div>
           <div className="text-right"><UiLabel zh="推算資產" /></div>
           <div className="text-right"><UiLabel zh="資產-本金" /></div>
         </div>
-        <div className="space-y-1.5 max-h-96 overflow-y-auto">
+        <div className="forma-table-body max-h-96 overflow-y-auto">
           {schedule.map((row) => {
             const isCurrent = currentIndex === row.index;
             const gap = row.assets - row.principal;
             return (
               <div key={row.index}
-                className="grid grid-cols-4 gap-1 rounded-lg px-2 py-1.5 text-[11px] mono items-center"
+                className="grid grid-cols-4 gap-1 px-1 py-1.5 text-[11px] mono items-center"
                 style={{
-                  background: isCurrent ? "transparent" : COLORS.bg,
-                  border: `1px solid ${isCurrent ? COLORS.gold : COLORS.panelBorder}`,
+                  borderBottom: `1px solid ${COLORS.panelBorder}`,
+                  borderLeft: isCurrent ? `2px solid ${COLORS.gold}` : "2px solid transparent",
+                  paddingLeft: isCurrent ? 6 : 4,
                 }}>
-                <div style={{ color: isCurrent ? COLORS.gold : COLORS.text }}>
+                <div style={{ color: isCurrent ? COLORS.gold : COLORS.text, fontWeight: isCurrent ? 600 : 400 }}>
                   {row.index === 0 ? <UiLabel zh="起點" /> : ZinfLedger.scheduleLabel(planSchedule.startDate, row.index)}
                   {isCurrent && <span className="ml-1 text-[9px]" style={{ color: COLORS.gold }}><UiLabel zh="●目前" /></span>}
                 </div>
@@ -10398,7 +10359,7 @@ function CorruptLoadBanner({ items, onOpenBackup, syncPaused = false }) {
     <div className="mx-4 mb-3 rounded-xl p-3" role="alert" data-corrupt-load-banner
       style={{ background: COLORS.panel, border: "1px solid var(--c-warn, #9c6c00)", overflowWrap: "anywhere" }}>
       <div className="forma-note-title text-[11px] font-bold" style={{ color: "var(--c-warn, #9c6c00)" }}>
-        {UI_SHOW_ENGLISH ? `⚠️ Couldn't read local ${en}` : `⚠️ 本機的${zh}紀錄讀取失敗`}
+        {UI_SHOW_ENGLISH ? `Couldn't read local ${en}` : `本機的${zh}紀錄讀取失敗`}
       </div>
       <div className="forma-note mt-1 text-[11px] leading-5" style={{ color: COLORS.text }}>
         {UI_SHOW_ENGLISH
@@ -10451,7 +10412,7 @@ function SaveFailBanner({ keys, onOpenBackup }) {
     <div className="mx-4 mb-3 rounded-xl p-3" role="status" aria-live="polite" data-save-fail-banner
       style={{ background: COLORS.panel, border: "1px solid var(--c-warn, #9c6c00)", overflowWrap: "anywhere" }}>
       <div className="forma-note-title text-[11px] font-bold" style={{ color: "var(--c-warn, #9c6c00)" }}>
-        {UI_SHOW_ENGLISH ? `⚠️ Couldn't save ${en} on this device` : `⚠️ 本機儲存失敗：${zh}`}
+        {UI_SHOW_ENGLISH ? `Couldn't save ${en} on this device` : `本機儲存失敗：${zh}`}
       </div>
       <div className="forma-note mt-1 text-[11px] leading-5" style={{ color: COLORS.text }}>
         {UI_SHOW_ENGLISH
@@ -10474,7 +10435,7 @@ function MissedDaysBanner({ days, busy, msg, onFill, onLater }) {
     <div className="mx-4 mb-3 rounded-xl p-3" data-missed-days-banner style={{ background: COLORS.panel, border: `1px solid ${COLORS.gold}` }}>
       {days.length > 0 && (<>
         <div className="forma-note-title text-[11px] font-bold" style={{ color: COLORS.gold }}>
-          {UI_SHOW_ENGLISH ? `📅 No daily record for ${shown}` : `📅 ${shown} 沒有每日紀錄`}
+          {UI_SHOW_ENGLISH ? `No daily record for ${shown}` : `${shown} 沒有每日紀錄`}
         </div>
         <div className="forma-note mt-1 text-[11px] leading-5" style={{ color: COLORS.sub }}>
           {UI_SHOW_ENGLISH ? "Fill them with each day's closing price and the shares you held that day." : "用那天的收盤價和當天的持股股數補記，補完可以在「每日紀錄」查看或修改。"}
@@ -10500,7 +10461,7 @@ function ClosingReminderBanner() {
   return (
     <div className="mx-4 mb-3 rounded-xl p-3" data-closing-reminder-banner style={{ background: COLORS.panel, border: `1px solid ${COLORS.gold}` }}>
       <div className="forma-note-title text-[11px] font-bold" style={{ color: COLORS.gold }}>
-        {UI_SHOW_ENGLISH ? "🔔 Turn on the 13:45 reminder and 14:00 auto-record" : "🔔 開啟收盤提醒與自動記錄"}
+        {UI_SHOW_ENGLISH ? "Turn on the 13:45 reminder and 14:00 auto-record" : "開啟收盤提醒與自動記錄"}
       </div>
       <div className="forma-note mt-1 text-[11px] leading-5" style={{ color: COLORS.sub }}>
         {UI_SHOW_ENGLISH ? "Your browser needs you to tap Allow once." : "13:45 提醒你記帳，14:00 沒記的話手機會自動幫你記。瀏覽器規定要你按一下「允許」。"}
@@ -13146,7 +13107,6 @@ function AiChatWidget({ advancedUse = true, holdings, goal, totalToday, totalInv
             background: COLORS.bg,
             maxHeight: "100%",
             overflow: "hidden",
-            boxShadow: "0 -8px 24px rgba(0,0,0,0.4)",
           }}>
             <div className="flex items-center justify-between px-4 py-3"
               style={{ borderBottom: `1px solid ${COLORS.panelBorder}`, paddingTop: "max(12px, env(safe-area-inset-top, 0px))" }}>
@@ -13198,7 +13158,7 @@ function AiChatWidget({ advancedUse = true, holdings, goal, totalToday, totalInv
                         </div>
                         <div className="leading-relaxed">{desc}</div>
                         {invalidReason && (
-                          <div className="text-[11px] mt-1.5" style={{ color: COLORS.gain }}>⚠ {invalidReason}</div>
+                          <div className="text-[11px] mt-1.5" style={{ color: COLORS.gain }}>{invalidReason}</div>
                         )}
                         {m.status === "pending" && (
                           <div className="flex gap-2 mt-2.5">
