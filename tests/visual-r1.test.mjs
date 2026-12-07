@@ -9,6 +9,7 @@ const root = new URL("../", import.meta.url);
 const read = (p) => fs.readFileSync(new URL(p, root), "utf8");
 const strip = (s) => s.replace(/\/\*[\s\S]*?\*\//g, "");
 const heroCss = strip(read("forma-hero.css"));
+const ledgerCss = strip(read("forma-ledger.css"));
 const plainCss = strip(read("forma-plain.css"));
 const cleanCss = strip(read("clean.css"));
 const html = read("index.html");
@@ -90,6 +91,21 @@ test("the hero uses the shared flat card background in both themes", () => {
   assert.doesNotMatch(cleanCss + heroCss, /--forma-hero-(gradient|outdoor|contour)/);
 });
 
+test("cards have no shadow sources in either theme or the default theme", () => {
+  const css = [indexCss, cleanCss, heroCss, ledgerCss, plainCss].join("\n");
+  assert.doesNotMatch(css, /--c-shadow/);
+  const cards = /\.(?:premium-panel|premium-asset-hero|trend-radar-shell|forma-expand-card|forma-alert-strip|forma-composer|rounded-xl|rounded-2xl)(?![\w-])/;
+  for (const rule of rules(css).filter((r) => cards.test(r.sel) && "box-shadow" in r.decl)) {
+    assert.match(rule.decl["box-shadow"], /^none(?:!important)?$/, rule.sel);
+  }
+  const flat = rules(plainCss).find((r) => r.sel.startsWith("html.za-clean :is(") && r.decl["box-shadow"]);
+  assert.equal(flat.decl["box-shadow"], "none!important");
+  for (const name of ["premium-panel", "premium-asset-hero", "trend-radar-shell", "forma-expand-card", "forma-alert-strip", "forma-composer"]) {
+    assert.ok(flat.sel.includes(`.${name}`), name);
+  }
+  assert.doesNotMatch(jsx, /boxShadow\s*:\s*(?!["']none["'])["'`]/);
+});
+
 test("the hero has no contour assets or reserved space on narrow screens", () => {
   assert.doesNotMatch(heroCss, /data:image|mask-image|padding-right/);
   const decoration = rules(plainCss).find((r) => r.sel.includes(".premium-asset-hero::after"));
@@ -132,6 +148,25 @@ test("compact controls retain a theme-independent touch height", () => {
   assert.match(fnSrc(jsx, "DailyClosingAiReport"), /<button[^>]*onClick=\{\(\) => buildAndAsk\(true\)\}[^>]*className="forma-tap /);
   assert.match(fnSrc(jsx, "PlanPanel"), /<label className="forma-tap [^"]*"[^>]*>\s*<Upload/);
   assert.match(cleanCss, /html\.za-clean \.forma-tap\{min-height:44px!important\}/);
+  for (const name of ["live-q-sum", "live-refresh-btn", "premium-add-button"]) {
+    const control = rules(indexCss + cleanCss).find((r) => r.sel.endsWith(`.${name}`) && Number.parseFloat(r.decl["min-height"]) >= 40);
+    assert.ok(control, `${name} has a touch height of at least 40px`);
+  }
+  for (const name of ["forma-ledger-asof", "forma-ledger-cta", "forma-ledger-seg-btn", "forma-ledger-primary", "forma-ledger-secondary"]) {
+    const control = rules(ledgerCss).find((r) => r.sel.endsWith(`.${name}`));
+    assert.ok(Number.parseFloat(control.decl["min-height"]) >= 40, name);
+  }
+});
+
+test("performance and system rows let labels shrink while keeping values on the right", () => {
+  const performance = fnSrc(jsx, "PortfolioPerformanceCard");
+  const rows = [...performance.matchAll(/<span className="([^"]+)"[^>]*><UiLabel zh=(?:\{[^}]*\}|"[^"]*") \/><\/span>\s*<span className="([^"]+)"/g)];
+  assert.equal(rows.length, 8, "all performance rows, including the mini row template");
+  for (const [, label, value] of rows) {
+    for (const name of ["min-w-0", "flex-1"]) assert.ok(label.split(" ").includes(name), label);
+    for (const name of ["shrink-0", "whitespace-nowrap", "text-right"]) assert.ok(value.split(" ").includes(name), value);
+  }
+  assert.match(fnSrc(jsx, "PlanPanel"), /<span className="min-w-0 flex-1 text-\[12px\]"[^>]*>\{label\}<\/span>\s*<span className="mono text-sm font-semibold shrink-0 whitespace-nowrap text-right"/);
 });
 
 test("progress rows allow labels to wrap while values retain right alignment", () => {
@@ -143,7 +178,7 @@ test("progress rows allow labels to wrap while values retain right alignment", (
 });
 
 test("changed assets have updated cache keys and preserve stylesheet order", () => {
-  for (const [asset, version] of [["app.js", "11"], ["tw.css", "2"], ["forma-ledger.css", "2"], ["forma-plain.css", "2"], ["forma-hero.css", "2"], ["clean.css", "ui-polish-2"]]) {
+  for (const [asset, version] of [["app.js", "12"], ["tw.css", "3"], ["forma-ledger.css", "2"], ["forma-plain.css", "3"], ["forma-hero.css", "2"], ["clean.css", "ui-polish-3"]]) {
     assert.ok(html.includes(`/${asset}?v=${version}"`), asset);
   }
   const sheets = ["clean.css", "tw.css", "forma-hero.css", "forma-ledger.css", "forma-plain.css"].map((name) => html.indexOf(`href="/${name}?v=`));

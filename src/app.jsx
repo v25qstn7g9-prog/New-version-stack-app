@@ -6653,8 +6653,8 @@ function PortfolioPerformanceCard({
   const mini = (label, value, color = COLORS.text, sub = null) => (
     <div className="py-1.5" style={{ borderTop: `1px solid ${COLORS.panelBorder}` }}>
       <div className="flex items-baseline justify-between gap-2">
-        <span className="text-[12px]" style={{ color: COLORS.sub }}><UiLabel zh={label} /></span>
-        <span className="text-sm font-semibold mono whitespace-nowrap" style={{ color }}>{value}</span>
+        <span className="min-w-0 flex-1 text-[12px]" style={{ color: COLORS.sub }}><UiLabel zh={label} /></span>
+        <span className="text-sm font-semibold mono shrink-0 whitespace-nowrap text-right" style={{ color }}>{value}</span>
       </div>
       {sub && <div className="text-[11px] mt-0.5 leading-tight" style={{ color: COLORS.sub }}><UiLabel zh={sub} /></div>}
     </div>
@@ -6677,37 +6677,37 @@ function PortfolioPerformanceCard({
 
       <div className="forma-kv-list">
         <div className="flex items-baseline justify-between gap-2 py-1.5">
-          <span className="text-[12px]" style={{ color: COLORS.sub }}><UiLabel zh={hasUsAssets ? "合併總報酬" : "粗估總報酬"} /></span>
-          <span className="text-sm font-semibold mono whitespace-nowrap" style={{ color: totalTone }}>
+          <span className="min-w-0 flex-1 text-[12px]" style={{ color: COLORS.sub }}><UiLabel zh={hasUsAssets ? "合併總報酬" : "粗估總報酬"} /></span>
+          <span className="text-sm font-semibold mono shrink-0 whitespace-nowrap text-right" style={{ color: totalTone }}>
             NT$ {nf(totalReturn)}（{pf(totalReturnPct)}）
           </span>
         </div>
 
         {hasUsAssets && (<>
           <div className="flex items-baseline justify-between gap-2 py-1.5" style={{ borderTop: `1px solid ${COLORS.panelBorder}` }}>
-            <span className="text-[12px]" style={{ color: COLORS.sub }}><UiLabel zh="台股總報酬" /></span>
-            <span className="text-sm font-semibold mono whitespace-nowrap" style={{ color: twTotalReturn >= 0 ? COLORS.gain : COLORS.loss }}>
+            <span className="min-w-0 flex-1 text-[12px]" style={{ color: COLORS.sub }}><UiLabel zh="台股總報酬" /></span>
+            <span className="text-sm font-semibold mono shrink-0 whitespace-nowrap text-right" style={{ color: twTotalReturn >= 0 ? COLORS.gain : COLORS.loss }}>
               NT$ {nf(twTotalReturn)}（{pf(twTotalReturnPct)}）
             </span>
           </div>
           <div className="flex items-baseline justify-between gap-2 py-1.5" style={{ borderTop: `1px solid ${COLORS.panelBorder}` }}>
-            <span className="text-[12px]" style={{ color: COLORS.sub }}><UiLabel zh="美股總報酬" /></span>
-            <span className="text-sm font-semibold mono whitespace-nowrap" style={{ color: usTotalReturn >= 0 ? COLORS.gain : COLORS.loss }}>
+            <span className="min-w-0 flex-1 text-[12px]" style={{ color: COLORS.sub }}><UiLabel zh="美股總報酬" /></span>
+            <span className="text-sm font-semibold mono shrink-0 whitespace-nowrap text-right" style={{ color: usTotalReturn >= 0 ? COLORS.gain : COLORS.loss }}>
               NT$ {nf(usTotalReturn)}（{pf(usTotalReturnPct)}）
             </span>
           </div>
         </>)}
 
         <div className="flex items-baseline justify-between gap-2 py-1.5" style={{ borderTop: `1px solid ${COLORS.panelBorder}` }}>
-          <span className="text-[12px]" style={{ color: COLORS.sub }}><UiLabel zh="持倉損益(估)" /></span>
-          <span className="text-sm font-semibold mono whitespace-nowrap" style={{ color: capitalGain >= 0 ? COLORS.gain : COLORS.loss }}>
+          <span className="min-w-0 flex-1 text-[12px]" style={{ color: COLORS.sub }}><UiLabel zh="持倉損益(估)" /></span>
+          <span className="text-sm font-semibold mono shrink-0 whitespace-nowrap text-right" style={{ color: capitalGain >= 0 ? COLORS.gain : COLORS.loss }}>
             NT$ {nf(capitalGain)}
           </span>
         </div>
 
         <div className="flex items-baseline justify-between gap-2 py-1.5" style={{ borderTop: `1px solid ${COLORS.panelBorder}` }}>
-          <span className="text-[12px]" style={{ color: COLORS.sub }}><UiLabel zh="累積股息" /></span>
-          <span className="text-sm font-semibold mono whitespace-nowrap" style={{ color: COLORS.gold }}>
+          <span className="min-w-0 flex-1 text-[12px]" style={{ color: COLORS.sub }}><UiLabel zh="累積股息" /></span>
+          <span className="text-sm font-semibold mono shrink-0 whitespace-nowrap text-right" style={{ color: COLORS.gold }}>
             NT$ {nf(totalDividends)}
           </span>
         </div>
@@ -6718,15 +6718,15 @@ function PortfolioPerformanceCard({
         {mini("Sharpe / Sortino", `${ratioOrDash(m.sharpe)} / ${ratioOrDash(m.sortino)}`, COLORS.text, "Rf=0%・全期間")}
 
         <div className="flex items-baseline justify-between gap-2 py-1.5" style={{ borderTop: `1px solid ${COLORS.panelBorder}` }}>
-          <span className="text-[12px]" style={{ color: COLORS.sub }}><UiLabel zh="今年資產變化(YTD)" /></span>
-          <span className="text-sm font-semibold mono whitespace-nowrap" style={{ color: ytdGain >= 0 ? COLORS.gain : COLORS.loss }}>
+          <span className="min-w-0 flex-1 text-[12px]" style={{ color: COLORS.sub }}><UiLabel zh="今年資產變化(YTD)" /></span>
+          <span className="text-sm font-semibold mono shrink-0 whitespace-nowrap text-right" style={{ color: ytdGain >= 0 ? COLORS.gain : COLORS.loss }}>
             {nf(ytdGain)}（{pf(ytdPct)}）
           </span>
         </div>
 
         <div className="flex items-baseline justify-between gap-2 py-1.5" style={{ borderTop: `1px solid ${COLORS.panelBorder}` }}>
-          <span className="text-[12px]" style={{ color: COLORS.sub }}><UiLabel zh="目前持倉成本" /></span>
-          <span className="text-sm font-semibold mono whitespace-nowrap">NT$ {nf(totalInvested)}</span>
+          <span className="min-w-0 flex-1 text-[12px]" style={{ color: COLORS.sub }}><UiLabel zh="目前持倉成本" /></span>
+          <span className="text-sm font-semibold mono shrink-0 whitespace-nowrap text-right">NT$ {nf(totalInvested)}</span>
         </div>
       </div>
 
@@ -9829,8 +9829,8 @@ function PlanPanel({ advanced = false, setAdvancedMode, planItems, setPlanItems,
             ["今日 AI 請求", systemStats?.aiRequests ?? "—"],
           ].map(([label, value], i) => (
             <div key={label} className="flex items-baseline justify-between gap-2 py-1.5" style={{ borderTop: i > 0 ? `1px solid ${COLORS.panelBorder}` : "none" }}>
-              <span className="text-[12px]" style={{ color: COLORS.sub }}>{label}</span>
-              <span className="mono text-sm font-semibold" style={{ color: COLORS.text }}>{value}</span>
+              <span className="min-w-0 flex-1 text-[12px]" style={{ color: COLORS.sub }}>{label}</span>
+              <span className="mono text-sm font-semibold shrink-0 whitespace-nowrap text-right" style={{ color: COLORS.text }}>{value}</span>
             </div>
           ))}
         </div>

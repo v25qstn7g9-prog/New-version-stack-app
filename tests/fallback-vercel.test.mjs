@@ -14,7 +14,7 @@ test("fallback core is an exact copy of functions/ask.js (run `npm run sync:fall
 });
 
 test("version tracking (VERSION.json vs the actual files) is consistent", () => {
-  execFileSync("node", ["scripts/check-versions.js"], { stdio: "inherit" });
+  execFileSync("node", ["scripts/check-versions.js"], { stdio: "pipe" });
 });
 
 function fakeRes() {

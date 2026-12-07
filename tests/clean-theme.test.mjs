@@ -6,12 +6,22 @@ import { readAppSource } from './_app-source.mjs';
 const html = readAppSource();
 const css = fs.readFileSync(new URL("../clean.css", import.meta.url), "utf8");
 const js = fs.readFileSync(new URL("../clean-ui.js", import.meta.url), "utf8");
+const sheets = [...html.matchAll(/<link rel="stylesheet" href="\/([^"?]+)(?:\?[^"]*)?"/g)].map((m) => m[1]);
+const loadedCss = sheets.map((name) => fs.readFileSync(new URL(`../${name}`, import.meta.url), "utf8")).join("\n").replace(/\/\*[\s\S]*?\*\//g, "");
+const finalDeclarations = (selector) => Object.assign({}, ...[...loadedCss.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+  .filter((m) => m[1].trim().replace(/\s+/g, " ").split(/,\s*(?=html\b)/).includes(selector))
+  .map((m) => Object.fromEntries(m[2].split(";").map((d) => d.split(/:(.*)/s)).filter((p) => p.length > 1).map(([k, v]) => [k.trim(), v.trim()]))));
 test("clean.css loads after the inline style block and clean-ui.js before </body>", () => {
   assert.ok(html.indexOf('href="/clean.css') > html.indexOf("</style>"));
   assert.match(html, /<script src="\/clean-ui\.js[^"]*" defer><\/script>\s*<\/body>/);
   assert.match(html, /<html class="za-clean"/);
+  assert.equal(sheets.at(-1), "forma-plain.css");
 });
-test("inputs are 17px so iPhone does not zoom", () => { assert.match(css, /font-size:17px!important/); });
+test("portfolio inputs are 16px so iPhone does not zoom", () => {
+  const inputs = finalDeclarations('html.za-clean [data-forma-theme="portfolio"] .premium-main :is(input:not([type=checkbox]):not([type=radio]):not([type=file]):not([type=range]),select,textarea)');
+  assert.equal(inputs["font-size"], "16px!important");
+  assert.equal(inputs["min-height"], "44px");
+});
 test("clean-ui.js is DOM-only", () => {
   for (const bad of ["fetch(", "XMLHttpRequest", "localStorage", "indexedDB", "sendBeacon", "/mcp", "/api/"]) assert.ok(!js.includes(bad), bad);
 });
@@ -43,8 +53,16 @@ test("theme toggle: applied in <head> before paint, own key, follows the iPhone 
   assert.match(html, /window\.zaSetTheme\(dark \? "grey" : "navy"\)/);
 });
 
-test("readability: secondary text at least 14px, body 16px", () => {
-  assert.match(css, /body\{font-size:16px;line-height:1\.55\}/);
-  assert.match(css, /text-\[8px\]"\],\[class~="text-\[9px\]"\],\[class~="text-\[10px\]"\],\[class~="text-\[11px\]"\],\.text-xs\)\{font-size:14px!important/);
-  assert.match(css, /\.live-quote-grid,html\.za-clean \.live-quote-heading\{font-size:14px!important/);
+test("plain typography applies: body 14px, secondary text 12px, financial detail 11px", () => {
+  const body = finalDeclarations("html.za-clean body");
+  assert.equal(body["font-size"], "14px");
+  assert.equal(body["line-height"], "1.45");
+  const secondary = finalDeclarations('html.za-clean .premium-main :is([class~="text-[8px]"],[class~="text-[9px]"],[class~="text-[10px]"],[class~="text-[11px]"],.text-xs)');
+  assert.equal(secondary["font-size"], "12px!important");
+  assert.equal(secondary["line-height"], "1.45!important");
+  for (const name of ["live-quote-grid", "live-quote-heading"]) {
+    const detail = finalDeclarations(`html.za-clean [data-forma-theme="portfolio"] .${name}`);
+    assert.equal(detail["font-size"], "11px!important");
+    assert.equal(detail["line-height"], "17px!important");
+  }
 });

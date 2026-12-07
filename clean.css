@@ -343,12 +343,9 @@ html.za-clean:not([data-theme="grey"]) .forma-secondary-btn{border-radius:999px!
 /* ════ SI hub 外觀層 2026-10-18（只改外觀）════
    跟 SI hub 同一套：淺色暖白頁面 #f1f0ec＋白卡、深色 #171717＋#232323（key 仍叫 navy／grey，
    沒手動選過就跟系統外觀＝跟隨系統；舊的 dark／light 值照舊對應）；藍色重點色不變；
-   卡片兩層柔和陰影、圓角 18、字體 -apple-system／PingFang TC／Noto Sans TC。 */
-html.za-clean{--c-shadow:0 1px 2px rgba(20,40,30,.04),0 8px 24px rgba(20,40,30,.04);
-  --c-font:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang TC","Noto Sans TC",sans-serif}
-html.za-clean[data-theme="navy"],html.za-clean:not([data-theme]){--c-shadow:0 1px 2px rgba(0,0,0,.18),0 8px 24px rgba(0,0,0,.22)}
+   平面卡片、圓角 18、字體 -apple-system／PingFang TC／Noto Sans TC。 */
+html.za-clean{--c-font:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang TC","Noto Sans TC",sans-serif}
 html.za-clean body,html.za-clean :is(button,input,select,textarea){font-family:var(--c-font)}
-html.za-clean .premium-main :is(.premium-panel,.premium-asset-hero,.trend-radar-shell,.forma-expand-card,div.rounded-2xl,.premium-dashboard>.rounded-xl){box-shadow:var(--c-shadow)!important}
 html.za-clean[data-theme="navy"] .premium-main :is(.premium-panel,.premium-asset-hero,.trend-radar-shell,.forma-expand-card,div.rounded-2xl,.premium-dashboard>.rounded-xl){border-radius:18px!important}
 html.za-clean[data-theme="navy"] :is(.premium-panel,.premium-asset-hero,.premium-dashboard>.rounded-xl,.premium-tab>.space-y-2>div.rounded-2xl,.premium-tab>.space-y-3>div.rounded-2xl,.trend-radar-shell){border-color:rgba(255,255,255,.06)!important}
 html.za-clean .premium-tabbar{box-shadow:0 -1px 2px rgba(20,40,30,.03),0 -8px 24px rgba(20,40,30,.04)}
@@ -543,7 +540,7 @@ html.za-clean .premium-ai-launcher.za-ai-cat:focus-visible{outline:2px solid var
   html.za-clean [data-forma-theme="portfolio"] .forma-alert-wrap{margin:0 16px 12px}
   html.za-clean [data-forma-theme="portfolio"] .premium-dashboard .forma-alert-wrap{margin:0}
   html.za-clean [data-forma-theme="portfolio"] .forma-alert-strip{display:flex;align-items:center;height:48px;background:var(--c-card);
-    border:1px solid var(--c-line);border-radius:14px;box-shadow:0 1px 2px rgba(25,35,61,.04);overflow:hidden}
+    border:1px solid var(--c-line);border-radius:14px;overflow:hidden}
   html.za-clean [data-forma-theme="portfolio"] .forma-alert-main{flex:1;min-width:0;height:100%;display:flex;align-items:center;gap:10px;
     padding:0 4px 0 10px;text-align:left;background:transparent;border:0;color:var(--c-ink)}
   html.za-clean [data-forma-theme="portfolio"] .forma-alert-ico{width:28px;height:28px;border-radius:9px;background:var(--forma-m-tint);
@@ -611,7 +608,7 @@ html.za-clean .premium-ai-launcher.za-ai-cat:focus-visible{outline:2px solid var
     bottom:calc(var(--forma-m-tab) + env(safe-area-inset-bottom,0px) + 4px)!important}
 
   /* ── 新增列（交易／配息／持股）：32px 正圓加號＋「新增○○」＋欄位提示，點一下原地展開 ── */
-  html.za-clean [data-forma-theme="portfolio"] .forma-composer{background:var(--c-card);border:1px solid var(--c-line);border-radius:18px;overflow:hidden;box-shadow:var(--c-shadow)}
+  html.za-clean [data-forma-theme="portfolio"] .forma-composer{background:var(--c-card);border:1px solid var(--c-line);border-radius:18px;overflow:hidden}
   html.za-clean [data-forma-theme="portfolio"] .forma-composer-row{display:flex;align-items:center;gap:12px;width:100%;min-height:56px;padding:0 14px 0 12px;
     background:transparent!important;border:0;border-radius:0;text-align:left;color:var(--c-ink)}
   html.za-clean [data-forma-theme="portfolio"] .forma-composer.is-open>.forma-composer-row{border-bottom:1px solid var(--c-line)}
