@@ -19,7 +19,7 @@ html.za-clean :is(input,select,textarea):focus,
 html.za-clean .premium-tab .input:focus{box-shadow:none!important;border-color:var(--c-accent)!important}
 
 html.za-clean button{transition:none!important}
-html.za-clean button:active{transform:none!important}
+html.za-clean button:not(.za-photocat):active{transform:none!important}
 html.za-clean .holding-action:hover{background:transparent!important}
 html.za-clean .forma-undo-toast{border:1px solid var(--c-line)}
 html.za-clean .forma-sheet{border-top:1px solid var(--c-line);border-radius:12px 12px 0 0!important}
