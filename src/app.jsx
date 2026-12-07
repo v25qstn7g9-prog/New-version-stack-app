@@ -248,7 +248,7 @@ const UI_EN = {
   "已達成": "Completed",
   "預計": "Est.",
   "持股新聞": "Holding News",
-  "快訊": "News",
+  "持股快訊": "Holding News",
   "查看新聞": "View News",
   "持股總市值": "Total Holdings Value",
   "台股＋美股合計": "TW + US Combined",
@@ -3676,7 +3676,7 @@ function NewsCarousel({ holdings }) {
       style={{ background: COLORS.panel, border: `1px solid ${COLORS.panelBorder}` }}
       onTouchStart={onTouchStart} onTouchEnd={onTouchEnd}>
       <div className="flex items-center gap-1 flex-shrink-0 whitespace-nowrap text-[11px] font-bold" style={{ color: COLORS.gold }}>
-        <Newspaper size={12} /> <UiLabel zh="快訊" />
+        <Newspaper size={12} /> <UiLabel zh="持股快訊" />
       </div>
 
       <a href={item.link} target="_blank" rel="noreferrer"
@@ -7005,7 +7005,7 @@ function DailyClosingAiReport({ holdings, dailyRecords }) {
             {UI_SHOW_ENGLISH ? "Today's Closing Report" : "今日程式收盤報告"}
           </div>
           <div className="text-[10px] mt-0.5" style={{ color: COLORS.sub }}>
-            {UI_SHOW_ENGLISH ? "Built from closing data after 14:00 · uses no AI quota" : "14:00 後依收盤資料產生・不使用 AI 額度"}
+            {UI_SHOW_ENGLISH ? "Auto-generated from closing data after 14:00 · uses no AI quota" : "14:00 後依收盤資料自動產生・不使用 AI 額度"}
           </div>
         </div>
         {afterClose && (

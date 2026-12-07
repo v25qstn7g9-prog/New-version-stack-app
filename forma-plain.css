@@ -133,8 +133,9 @@ html.za-clean [data-forma-theme="portfolio"] .forma-proj-row>:not(.forma-proj-mo
   html.za-clean [data-forma-theme="portfolio"] .live-quote-grid>:nth-child(2){grid-area:2 / 1}
   html.za-clean [data-forma-theme="portfolio"] .live-quote-grid>:nth-child(3){grid-area:2 / 2}
 
-  html.za-clean [data-forma-theme="portfolio"] .forma-proj-table{min-width:308px}
-  html.za-clean [data-forma-theme="portfolio"] .forma-proj-row{grid-template-columns:repeat(3,minmax(96px,1fr))!important;row-gap:2px!important}
+  html.za-clean [data-forma-theme="portfolio"] .forma-proj-table{display:grid;grid-template-columns:repeat(3,minmax(max-content,1fr));column-gap:12px;width:max-content;min-width:100%}
+  html.za-clean [data-forma-theme="portfolio"] .forma-proj-table>*,
+  html.za-clean [data-forma-theme="portfolio"] .forma-proj-row{grid-column:1 / -1;display:grid!important;grid-template-columns:subgrid!important;column-gap:12px!important;row-gap:2px!important}
   html.za-clean [data-forma-theme="portfolio"] .forma-proj-row>.forma-proj-month{grid-column:1 / -1}
   html.za-clean [data-forma-theme="portfolio"] .forma-proj-table>.forma-proj-row>.forma-proj-month{display:none}
 }

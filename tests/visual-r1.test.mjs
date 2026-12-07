@@ -176,7 +176,7 @@ test("progress rows allow labels to wrap while values retain right alignment", (
 });
 
 test("changed assets have updated cache keys and preserve stylesheet order", () => {
-  for (const [asset, version] of [["app.js", "15"], ["tw.css", "4"], ["forma-ledger.css", "2"], ["forma-plain.css", "7"], ["forma-hero.css", "2"], ["clean.css", "ui-polish-4"]]) {
+  for (const [asset, version] of [["app.js", "16"], ["tw.css", "4"], ["forma-ledger.css", "2"], ["forma-plain.css", "8"], ["forma-hero.css", "2"], ["clean.css", "ui-polish-4"]]) {
     assert.ok(html.includes(`/${asset}?v=${version}"`), asset);
   }
   const sheets = ["clean.css", "tw.css", "forma-hero.css", "forma-ledger.css", "forma-plain.css"].map((name) => html.indexOf(`href="/${name}?v=`));
@@ -384,4 +384,16 @@ test("hero headline is 持股總市值 / Total Holdings Value (sums TW + US hold
   // 送給 AI 的提示字串不是畫面標籤，維持原樣
   // （AI 問答改用瀏覽器整理的資產摘要 buildPuterSummary，提示字串仍用「目前總資產」）
   assert.equal((jsx.match(/L\.push\(`目前總資產：/g) || []).length, 1);
+});
+
+test("phone projection columns size to their numbers and keep header aligned", () => {
+  assert.match(plainCss, /\.forma-proj-table\{display:grid;grid-template-columns:repeat\(3,minmax\(max-content,1fr\)\)/);
+  assert.match(plainCss, /grid-template-columns:subgrid!important/);
+  assert.doesNotMatch(plainCss, /minmax\(96px/);
+});
+
+test("news ticker and closing report keep factual wording", () => {
+  assert.match(jsx, /<UiLabel zh="持股快訊" \/>/);
+  assert.match(jsx, /"持股快訊": "Holding News"/);
+  assert.match(jsx, /14:00 後依收盤資料自動產生/);
 });
