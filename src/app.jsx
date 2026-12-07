@@ -907,75 +907,12 @@ function missedAlertTitle(days, english = false) {
 }
 // </mobile-layout>
 
-// Animates a number counting up/down to its new value instead of jumping
-// instantly — used for the big "持股總市值" figure so a live-price refresh
-// feels like something happened rather than a silent swap.
-// 減少動態效果（prefers-reduced-motion）時不播動畫：直接顯示最新值（只影響顯示，不改數值）。
 function prefersReducedMotion() {
   try {
     return typeof window !== "undefined" && typeof window.matchMedia === "function"
       && window.matchMedia("(prefers-reduced-motion: reduce)")?.matches === true;
   } catch (_) { return false; }
 }
-function AnimatedNumber({ value, prefix = "" }) {
-  const [display, setDisplay] = useState(value);
-  const fromRef = useRef(value);
-  const rafRef = useRef(null);
-  const valueRef = useRef(value);
-  valueRef.current = value;
-  // 動畫途中才切換成「減少動態效果」（value 不變）：立即停掉影格、直接顯示目前值。
-  useEffect(() => {
-    let mql = null;
-    try {
-      if (typeof window !== "undefined" && typeof window.matchMedia === "function") mql = window.matchMedia("(prefers-reduced-motion: reduce)");
-    } catch (_) { mql = null; }
-    if (!mql) return undefined;
-    const onChange = (e) => {
-      const reduce = e && typeof e.matches === "boolean" ? e.matches : mql.matches === true;
-      if (!reduce) return;
-      if (rafRef.current != null) cancelAnimationFrame(rafRef.current);
-      rafRef.current = null;
-      fromRef.current = valueRef.current;
-      setDisplay(valueRef.current);
-    };
-    try {
-      if (typeof mql.addEventListener === "function") {
-        mql.addEventListener("change", onChange);
-        return () => { try { mql.removeEventListener("change", onChange); } catch (_) {} };
-      }
-      if (typeof mql.addListener === "function") {
-        mql.addListener(onChange);
-        return () => { try { mql.removeListener(onChange); } catch (_) {} };
-      }
-    } catch (_) {}
-    return undefined;
-  }, []);
-  useEffect(() => {
-    const to = value;
-    if (prefersReducedMotion()) {
-      if (rafRef.current != null) cancelAnimationFrame(rafRef.current);
-      rafRef.current = null;
-      fromRef.current = to;
-      setDisplay(to);
-      return;
-    }
-    const from = fromRef.current;
-    if (from === to) return;
-    const duration = 500;
-    const start = performance.now();
-    const tick = (now) => {
-      const t = Math.min(1, (now - start) / duration);
-      const eased = 1 - Math.pow(1 - t, 3); // ease-out cubic
-      setDisplay(Math.round(from + (to - from) * eased));
-      if (t < 1) rafRef.current = requestAnimationFrame(tick);
-      else fromRef.current = to;
-    };
-    rafRef.current = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(rafRef.current);
-  }, [value]);
-  return <span>{prefix}{nf(display)}</span>;
-}
-
 // ---------- date helpers ----------
 function parseLocalDate(dateStr) {
   const [y, m, d] = dateStr.split("-").map(Number);
@@ -6734,7 +6671,7 @@ function PortfolioPerformanceCard({
           {UI_SHOW_ENGLISH ? "Performance & Risk" : "績效與風險"}
         </div>
         <div className="text-[11px] mono text-right" style={{ color: COLORS.sub }}>
-          {m.observations > 0 ? (UI_SHOW_ENGLISH ? `${m.observations} intervals` : `${m.observations} 段資料`) : ""}
+          {m.observations > 0 ? (UI_SHOW_ENGLISH ? `${m.observations} return intervals` : `${m.observations} 段報酬資料`) : ""}
         </div>
       </div>
 
@@ -7064,12 +7001,12 @@ function DailyClosingAiReport({ holdings, dailyRecords }) {
             {UI_SHOW_ENGLISH ? "Today's Closing Report" : "今日程式收盤報告"}
           </div>
           <div className="text-[10px] mt-0.5" style={{ color: COLORS.sub }}>
-            {UI_SHOW_ENGLISH ? "Built from closing data after 14:00" : "14:00 後依收盤資料產生"}
+            {UI_SHOW_ENGLISH ? "Built from closing data after 14:00 · uses no AI quota" : "14:00 後依收盤資料產生・不使用 AI 額度"}
           </div>
         </div>
         {afterClose && (
           <button onClick={() => buildAndAsk(true)} disabled={status === "loading"}
-            className="rounded-lg px-2.5 py-1 text-[10px] font-bold"
+            className="forma-tap rounded-lg px-2.5 py-1 text-[10px] font-bold"
             style={{ color: COLORS.gold, border: `1px solid ${COLORS.gold}`, opacity: status === "loading" ? 0.55 : 1 }}>
             {status === "loading" ? (UI_SHOW_ENGLISH ? "Analyzing…" : "分析中…") : (UI_SHOW_ENGLISH ? "Recalculate" : "重新計算")}
           </button>
@@ -7737,15 +7674,13 @@ function Dashboard({ totalToday, currentTwValue, currentUsValue, dailyChange, da
         background: COLORS.panel, border: `1px solid ${COLORS.panelBorder}`,
         boxShadow:"none",
       }}>
-        {/* Issue #78：白話眉標（比主數字小、不暗示報酬）；右上角極淡等高線只是裝飾（forma-hero.css 的 ::after，不承載資料）。 */}
-        <p className="forma-hero-eyebrow"><UiLabel zh="讓資產安排，更有條理" /></p>
         <div className="forma-asset-heading flex items-center gap-2">
           <div className="text-xs" style={{ color: COLORS.sub }}><UiLabel zh="持股總市值" /></div>
           <div className="text-[10px]" style={{ color: COLORS.sub, opacity: 0.85 }}>
             <UiLabel zh={showUsFields && hasUsAssets ? "台股＋美股合計" : "全部持股合計"} />
           </div>
         </div>
-        <div className="forma-asset-total text-base font-bold mono mt-1"><AnimatedNumber value={totalToday} prefix="NT$ " /></div>
+        <div className="forma-asset-total text-base font-bold mono mt-1">NT$ {nf(totalToday)}</div>
         {/* 主數字下方只放兩項次資訊：今日漲跌、累積報酬；台股／美股拆分（只在開啟美股功能時顯示）移到其後，數值不變。 */}
         {/* Issue #90：總市值下面直接寫「資料時間・來源」，點了開來源抽屜。 */}
         {ledger && onOpenSource && (
@@ -9760,7 +9695,7 @@ function PlanPanel({ advanced = false, setAdvancedMode, planItems, setPlanItems,
             style={{ background: COLORS.gold, color: COLORS.bg }}>
             <Download size={14} /> <UiLabel zh="JSON備份" inline />
           </button>
-          <label className="rounded-xl py-2.5 text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer"
+          <label className="forma-tap rounded-xl py-2.5 text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer"
             style={{ background: COLORS.bg, color: COLORS.gold, border: `1px solid ${COLORS.gold}` }}>
             <Upload size={14} /> <UiLabel zh="JSON還原" inline />
             <input type="file" accept="application/json,.json" className="hidden"
@@ -9983,13 +9918,13 @@ function ProgressPanel({ planSchedule, setPlanSchedule, planTotal, schedule, tot
     return (
       <div className="forma-kv-row py-2" data-progress-card={pr?.status || "unknown"} style={{ borderTop: `1px solid ${COLORS.panelBorder}` }}>
         <div className="flex items-baseline justify-between gap-2">
-          <span className="text-[12px]" style={{ color: COLORS.sub }}><UiLabel zh={title} /></span>
-          <span className="text-sm font-semibold mono whitespace-nowrap"
+          <span className="min-w-0 flex-1 text-[12px]" style={{ color: COLORS.sub }}><UiLabel zh={title} /></span>
+          <span className="text-sm font-semibold mono shrink-0 whitespace-nowrap text-right"
             style={{ color: !exact ? COLORS.text : (pr.lead >= 0 ? COLORS.gain : COLORS.loss) }}>{text}</span>
         </div>
         <div className="flex items-baseline justify-between gap-2 text-[11px] mt-0.5" style={{ color: COLORS.sub }}>
-          <span><UiLabel zh={note} /></span>
-          {pr?.planValue != null && <span className="mono whitespace-nowrap">{M("Plan", "同日計畫")} NT$ {nf(Math.round(pr.planValue))}</span>}
+          <span className="min-w-0 flex-1"><UiLabel zh={note} /></span>
+          {pr?.planValue != null && <span className="mono shrink-0 whitespace-nowrap text-right">{M("Plan that day", "同日計畫")} NT$ {nf(Math.round(pr.planValue))}</span>}
         </div>
       </div>
     );
@@ -10001,26 +9936,26 @@ function ProgressPanel({ planSchedule, setPlanSchedule, planTotal, schedule, tot
         <div className="forma-kv-list">
           <div className="forma-kv-row pb-2">
             <div className="flex items-baseline justify-between gap-2">
-              <span className="text-[12px]" style={{ color: COLORS.sub }}><UiLabel zh="本金進度" /></span>
-              <span className="text-sm font-semibold mono whitespace-nowrap">{principalDate}{principalBeyond ? "+" : ""}</span>
+              <span className="min-w-0 flex-1 text-[12px]" style={{ color: COLORS.sub }}><UiLabel zh="本金進度" /></span>
+              <span className="text-sm font-semibold mono shrink-0 whitespace-nowrap text-right">{principalDate}{principalBeyond ? "+" : ""}</span>
             </div>
             <div className="flex items-baseline justify-between gap-2 text-[11px] mono mt-0.5" style={{ color: COLORS.sub }}>
-              <span><UiLabel zh="已投入本金" inline /></span>
-              <span className="whitespace-nowrap" data-contributed-principal>{contributed?.ntd != null ? `NT$ ${nf(contributed.ntd)}` : uiText("未知")}</span>
+              <span className="min-w-0 flex-1"><UiLabel zh="已投入本金" inline /></span>
+              <span className="shrink-0 whitespace-nowrap text-right" data-contributed-principal>{contributed?.ntd != null ? `NT$ ${nf(contributed.ntd)}` : uiText("未知")}</span>
             </div>
             <div className="flex items-baseline justify-between gap-2 text-[11px] mono mt-0.5" style={{ color: COLORS.sub }}>
-              <span style={{ fontFamily: "inherit" }}><UiLabel zh="持倉成本（參考，不當本金）" inline /></span>
-              <span className="whitespace-nowrap">NT$ {nf(totalInvested)}</span>
+              <span className="min-w-0 flex-1" style={{ fontFamily: "inherit" }}><UiLabel zh="持倉成本（參考，不當本金）" inline /></span>
+              <span className="shrink-0 whitespace-nowrap text-right">NT$ {nf(totalInvested)}</span>
             </div>
           </div>
           <div className="forma-kv-row py-2" style={{ borderTop: `1px solid ${COLORS.panelBorder}` }}>
             <div className="flex items-baseline justify-between gap-2">
-              <span className="text-[12px]" style={{ color: COLORS.sub }}><UiLabel zh="資產進度" /></span>
-              <span className="text-sm font-semibold mono whitespace-nowrap">{assetDate}{assetBeyond ? "+" : ""}</span>
+              <span className="min-w-0 flex-1 text-[12px]" style={{ color: COLORS.sub }}><UiLabel zh="資產進度" /></span>
+              <span className="text-sm font-semibold mono shrink-0 whitespace-nowrap text-right">{assetDate}{assetBeyond ? "+" : ""}</span>
             </div>
             <div className="flex items-baseline justify-between gap-2 text-[11px] mono mt-0.5" style={{ color: COLORS.sub }}>
-              <span>{assetProgress?.date ? M(`Actual on ${assetProgress.date}`, `${assetProgress.date} 實際資產`) : <UiLabel zh="實際資產" inline />}</span>
-              <span className="whitespace-nowrap">{assetProgress?.date && assetProgress.planValue != null ? `NT$ ${nf(Math.round(assetProgress.planValue + assetProgress.diff))}` : assetProgress?.status === "beyond_horizon" || !assetProgress ? `NT$ ${nf(totalToday)}` : uiText("未知")}</span>
+              <span className="min-w-0 flex-1">{assetProgress?.date ? M(`Actual on ${assetProgress.date}`, `${assetProgress.date} 實際資產`) : <UiLabel zh="實際資產" inline />}</span>
+              <span className="shrink-0 whitespace-nowrap text-right">{assetProgress?.date && assetProgress.planValue != null ? `NT$ ${nf(Math.round(assetProgress.planValue + assetProgress.diff))}` : assetProgress?.status === "beyond_horizon" || !assetProgress ? `NT$ ${nf(totalToday)}` : uiText("未知")}</span>
             </div>
           </div>
           {leadRow("本金進度 vs 同日計畫", principalProgress, "投入節奏領先計畫", "投入節奏落後計畫")}

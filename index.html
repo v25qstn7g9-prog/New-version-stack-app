@@ -901,7 +901,7 @@
       line-height:17px!important;
     }
 </style>
-  <link rel="stylesheet" href="/clean.css?v=ui-polish-1" />
+  <link rel="stylesheet" href="/clean.css?v=ui-polish-2" />
 
   <script>
     /* boot-error-start */
@@ -938,18 +938,18 @@
   <script src="/vendor/recharts-2.12.7.js"></script>
   <!-- 圖示不再整包下載 lucide-react：App 用到的 22 個已編進 app.js（scripts/gen-icons.mjs）。 -->
   <!-- Tailwind 先編好（npm run build:css），不再每次開 App 下載 407 KB 的瀏覽器編譯器；放在 clean.css 之後，層疊順序和以前 CDN 注入的一樣。 -->
-  <link rel="stylesheet" href="/tw.css?v=1" />
-  <!-- Issue #78：總覽 hero 的戶外漸層與眉標（只管外觀），放最後才蓋得過 clean.css 的平面卡片規則。 -->
-  <link rel="stylesheet" href="/forma-hero.css?v=1" />
+  <link rel="stylesheet" href="/tw.css?v=2" />
+  <!-- 總覽標題與鍵盤焦點（只管外觀）。 -->
+  <link rel="stylesheet" href="/forma-hero.css?v=2" />
   <!-- Issue #90：首頁資料來源列、記交易面板與來源抽屜（只管外觀）。 -->
-  <link rel="stylesheet" href="/forma-ledger.css?v=1" />
-  <link rel="stylesheet" href="/forma-plain.css?v=1" />
+  <link rel="stylesheet" href="/forma-ledger.css?v=2" />
+  <link rel="stylesheet" href="/forma-plain.css?v=2" />
 </head>
 <body>
   <div id="root"></div>
   <div id="boot-error"></div>
 
-  <script src="/app.js?v=10"></script>
+  <script src="/app.js?v=11"></script>
   <script src="/za-cat.js?v=17" defer></script>
   <script src="/clean-ui.js?v=3" defer></script>
 </body>

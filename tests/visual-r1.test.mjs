@@ -1,17 +1,15 @@
-// Issue #78 首輪純前端視覺：總覽 hero 的戶外漸層、白話眉標、對比、reduced-motion。
-// 不開瀏覽器、不連網。對比用 WCAG 2.x 公式；前景色一律從實際 CSS（clean.css／index.html／forma-hero.css）讀出，
-// 透明度與等高線線條都合成到漸層上，沿漸層每 1/40 取樣找最差位置。
+// 總覽平面外觀、對比、即時總額與手機控制項。
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import vm from "node:vm";
 import { createRequire } from "node:module";
-import { readAppSource } from "./_app-source.mjs";
 
 const root = new URL("../", import.meta.url);
 const read = (p) => fs.readFileSync(new URL(p, root), "utf8");
 const strip = (s) => s.replace(/\/\*[\s\S]*?\*\//g, "");
 const heroCss = strip(read("forma-hero.css"));
+const plainCss = strip(read("forma-plain.css"));
 const cleanCss = strip(read("clean.css"));
 const html = read("index.html");
 const indexCss = strip([...html.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/g)].map((m) => m[1]).join("\n"));
@@ -32,12 +30,6 @@ const lum = (h) => { const [r, g, b] = hex(h).map(lin); return 0.2126 * r + 0.71
 const contrast = (a, b) => { const x = lum(a), y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
 // a 佔 (1-t)、b 佔 t（sRGB 線性內插，與 CSS 漸層／color-mix in srgb／alpha 合成相同）
 const mix = (a, b, t) => toHex(hex(a).map((v, i) => v * (1 - t) + hex(b)[i] * t));
-const samples = (stops) => {
-  const pts = []; const n = stops.length - 1;
-  for (let i = 0; i <= 40; i++) { const t = (i / 40) * n; const j = Math.min(n - 1, Math.floor(t)); pts.push(mix(stops[j], stops[j + 1], t - j)); }
-  return pts;
-};
-
 // 解析 var()／color-mix(in srgb, A P%, B)，回傳不透明色碼
 const resolve = (value, vars, depth = 0) => {
   assert.ok(depth < 8, `var loop on ${value}`);
@@ -50,24 +42,11 @@ const resolve = (value, vars, depth = 0) => {
   return value.toLowerCase();
 };
 
-// ---------- 兩主題實際的變數（依 clean.css／forma-hero.css 的層疊順序合併） ----------
-const lightVars = { ...varsOf(cleanCss, "html.za-clean"), ...varsOf(heroCss, 'html.za-clean[data-theme="grey"] [data-forma-theme="portfolio"]') };
+const lightVars = varsOf(cleanCss, "html.za-clean");
 const darkVars = {
-  ...varsOf(cleanCss, "html.za-clean"),
+  ...lightVars,
   ...varsOf(cleanCss, 'html.za-clean[data-theme="navy"]'),
   ...varsOf(cleanCss, 'html.za-clean[data-theme="navy"],html.za-clean:not([data-theme])'),
-  ...varsOf(heroCss, 'html.za-clean:not([data-theme="grey"]) [data-forma-theme="portfolio"]'),
-};
-const gradientStops = (name) => {
-  const g = rules(heroCss).map((r) => r.decl[name]).find(Boolean);
-  assert.ok(g && g.startsWith("linear-gradient("), `missing ${name}`);
-  return [...g.matchAll(/#[0-9a-f]{6}/gi)].map((x) => x[0].toLowerCase());
-};
-const contourOf = (vars) => {
-  const svg = decodeURIComponent(vars["--forma-hero-contour"] || "");
-  const stroke = svg.match(/stroke='(#[0-9a-f]{6})'/i), op = svg.match(/stroke-opacity='([\d.]+)'/);
-  assert.ok(stroke && op, "contour stroke colour/opacity readable");
-  return { stroke: stroke[1].toLowerCase(), opacity: Number(op[1]) };
 };
 
 // 套在 hero 內的實際前景色（COLORS.sub → --z-sub；clean.css 對非粗體 sub 字再改成 --c-muted-2）
@@ -79,7 +58,6 @@ const foregrounds = (vars) => ({
   "gain (--c-bad)": { fg: resolve("var(--z-gain)", vars) },
   "loss (--c-good)": { fg: resolve("var(--z-loss)", vars) },
   "warn (--c-warn)": { fg: resolve("var(--c-warn)", vars) },
-  "eyebrow": { fg: resolve("var(--forma-hero-eyebrow)", vars) },
   // index.html：hero 內 svg（漲跌箭頭）opacity .92 → 非文字資訊，需 3:1
   "gain icon @svg opacity": { fg: resolve("var(--z-gain)", vars), alpha: "svg", min: 3 },
   "loss icon @svg opacity": { fg: resolve("var(--z-loss)", vars), alpha: "svg", min: 3 },
@@ -92,198 +70,84 @@ test("--c-muted-2 really is what the hero's regular sub text uses", () => {
   assert.match(jsx, /className="forma-asset-breakdown[^"]*"[^>]*color: COLORS\.sub/);
 });
 
-test("AA contrast of the real hero foregrounds at the worst sampled gradient / contour position", (t) => {
+test("AA contrast of the hero foregrounds on each theme's flat card", (t) => {
   const svgOpacity = Number(rules(indexCss).find((r) => r.sel === ".premium-dashboard>.premium-asset-hero svg")?.decl.opacity ?? 1);
-  // 主數字旁的副標（「全部持股合計」／「台股＋美股合計」）原本 opacity .85；hero 範圍內被 forma-hero.css 改回 1（下面一併確認）
   assert.ok(rules(heroCss).some((r) => r.sel.includes(".forma-asset-heading>div") && /^1(!important)?$/.test(r.decl.opacity || "")));
-  for (const [theme, vars, gradVar] of [["light", lightVars, "--forma-hero-outdoor-light"], ["dark", darkVars, "--forma-hero-outdoor-dark"]]) {
-    const stops = gradientStops(gradVar);
-    const { stroke, opacity } = contourOf(vars);
-    // 文字實際所在：漸層任一點（文字區在右側讓出等高線寬度，見下一個測試）
-    const grad = samples(stops);
-    // 參考：同一點再疊上等高線線條（遮罩全開的最壞假設）；只要求主文字色在這裡也達標
-    const underContour = grad.map((p) => mix(p, stroke, opacity));
-    const worstOn = (bgs, fg, alpha) => bgs.reduce((acc, bg) => {
-      const c = contrast(alpha === "svg" ? mix(bg, fg, svgOpacity) : fg, bg);
-      return c < acc.c ? { c, bg } : acc;
-    }, { c: Infinity, bg: "" });
+  for (const [theme, vars] of [["light", lightVars], ["dark", darkVars]]) {
+    const bg = resolve("var(--c-card)", vars);
     for (const [name, { fg, alpha, min = 4.5 }] of Object.entries(foregrounds(vars))) {
-      const w = worstOn(grad, fg, alpha), u = worstOn(underContour, fg, alpha);
-      t.diagnostic(`${theme} ${name} ${fg}${alpha ? ` @opacity ${svgOpacity}` : ""}: gradient worst ${w.c.toFixed(2)}:1 on ${w.bg}; under contour ${u.c.toFixed(2)}:1`);
-      assert.ok(w.c >= min, `${theme} ${name} ${fg} only ${w.c.toFixed(2)}:1 on ${w.bg}`);
-      if (name.startsWith("text")) assert.ok(u.c >= 4.5, `${theme} main text under contour only ${u.c.toFixed(2)}:1`);
+      const ratio = contrast(alpha === "svg" ? mix(bg, fg, svgOpacity) : fg, bg);
+      t.diagnostic(`${theme} ${name}: ${ratio.toFixed(2)}:1 on ${bg}`);
+      assert.ok(ratio >= min, `${theme} ${name} only ${ratio.toFixed(2)}:1 on ${bg}`);
     }
   }
 });
 
-test("only the hero gets the outdoor gradient; decoration is non-interactive and shrinks on narrow screens", () => {
-  const withGrad = rules(heroCss).filter((r) => /var\(--forma-hero-outdoor\)/.test(r.decl["background-image"] || ""));
-  assert.ok(withGrad.length >= 1 && withGrad.every((r) => /\.premium-asset-hero$/.test(r.sel)));
-  const deco = rules(heroCss).find((r) => /\.premium-asset-hero::after$/.test(r.sel) && r.decl.content);
-  assert.equal(deco.decl["pointer-events"], "none");
+test("the hero uses the shared flat card background in both themes", () => {
+  const hero = rules(plainCss).find((r) => r.sel.endsWith(".premium-dashboard>.premium-asset-hero"));
+  assert.equal(hero.decl.background, "var(--c-card)!important");
+  assert.equal(hero.decl["background-image"], "none!important");
+  assert.doesNotMatch(cleanCss + heroCss, /--forma-hero-(gradient|outdoor|contour)/);
 });
 
-// 把 CSS 長度（px、%、calc／min／max）在指定的參考寬度下算成 px；只接受這幾種寫法，其他直接失敗
-const cssLength = (value, percentBase) => {
-  const expr = value.replace(/!important$/, "").trim()
-    .replace(/(-?\d+(?:\.\d+)?)%/g, (_, n) => `(${n}*${percentBase}/100)`)
-    .replace(/(-?\d+(?:\.\d+)?)px/g, "$1")
-    .replace(/\bmin\(/g, "Math.min(").replace(/\bmax\(/g, "Math.max(").replace(/\bcalc\(/g, "(");
-  assert.match(expr, /^[\d\s.+\-*/(),Mathminax]*$/, `unsupported length ${value}`);
-  return Function(`return (${expr})`)();
-};
+test("the hero has no contour assets or reserved space on narrow screens", () => {
+  assert.doesNotMatch(heroCss, /data:image|mask-image|padding-right/);
+  const decoration = rules(plainCss).find((r) => r.sel.includes(".premium-asset-hero::after"));
+  assert.equal(decoration.decl.display, "none!important");
+  assert.equal(decoration.decl.content, "none!important");
+});
 
-test("contour and text reserve scale with the card: never eat most of a narrow / zoomed card, never overlap", () => {
-  const deco = rules(heroCss).find((r) => /\.premium-asset-hero::after$/.test(r.sel) && r.decl.content);
-  const reserveRules = rules(heroCss).filter((r) => /forma-hero-eyebrow/.test(r.sel) && /forma-asset-heading/.test(r.sel) && r.decl["padding-right"]);
-  assert.equal(reserveRules.length, 1, "one reserve rule, no fixed-px override in a media query");
-  const reserveDecl = reserveRules[0].decl["padding-right"];
-  // 等高線高度由 2:1 比例跟著寬度走，背景圖填滿框
-  assert.match(deco.decl["aspect-ratio"] || "", /^2\s*\/\s*1$/);
-  assert.match(deco.decl.background || "", /\/\s*100% 100%/);
-  // 卡片內距（clean.css／forma-hero.css 的 hero 規則）：不重疊的證明要涵蓋所有實際用到的內距
-  const paddings = [...cleanCss.matchAll(/premium-asset-hero[^{}]*\{[^{}]*?padding:(\d+)px/g), ...heroCss.matchAll(/premium-asset-hero\{[^{}]*?padding:(\d+)px/g)].map((m) => Number(m[1]));
-  assert.ok(paddings.length >= 2);
-  for (const p of new Set([...paddings, 14, 16, 20, 24])) {
-    for (let content = 60; content <= 900; content += 1) {
-      const reserve = cssLength(reserveDecl, content); // 子元素的 % 以 hero 內容寬為基準
-      const contour = cssLength(deco.decl.width, content + 2 * p); // 絕對定位的 % 以 hero 含內距寬為基準
-      assert.ok(reserve >= 0 && contour >= 0);
-      assert.ok(reserve <= 112 && contour <= 112, "caps at the original 112px");
-      assert.ok(reserve <= content * 0.25, `p=${p} content=${content}: reserve ${reserve} eats more than a quarter`);
-      assert.ok(p + reserve >= contour - 1e-9, `p=${p} content=${content}: text (reserve ${reserve}) overlaps contour ${contour}`);
+test("the hero starts with the holdings label without a hidden eyebrow", () => {
+  const r = renderDashboard(dashProps());
+  assert.match(r.heroText, /^持股總市值 全部持股合計 NT\$ 1,500,000/);
+  assert.doesNotMatch(r.hero, /forma-hero-eyebrow/);
+});
+
+test("the hero renders each formatted total immediately", () => {
+  for (const english of [false, true]) {
+    for (const totalToday of [1000, 2000, 1500, 0]) {
+      const r = renderDashboard(dashProps({ totalToday }), { english });
+      const total = r.hero.match(/<div class="forma-asset-total[^"]*">([^<]+)<\/div>/);
+      assert.ok(total, "total is direct text");
+      assert.equal(total[1], `NT$ ${totalToday.toLocaleString("en-US")}`);
     }
   }
-  // 主控實測情境：390px 手機、200% 放大 → hero 約 195 CSS px 寬（內容約 163px）：等高線隱藏、文字不讓出
-  assert.equal(cssLength(deco.decl.width, 195), 0);
-  assert.equal(cssLength(reserveDecl, 163), 0);
-  // 一般 390px 手機（hero 約 358px、內距 16）：等高線仍在，且不超過原本 112px
-  assert.ok(cssLength(deco.decl.width, 358) > 60);
+  assert.doesNotMatch(jsx, /AnimatedNumber/);
 });
 
-test("eyebrow sentence is present and sits above the total", () => {
-  const dash = jsx.slice(jsx.indexOf("function Dashboard("));
-  const eyebrow = dash.indexOf("讓資產安排，更有條理"), total = dash.indexOf("forma-asset-total");
-  assert.ok(eyebrow > 0 && total > eyebrow);
-});
-
-// ---------- AnimatedNumber：在 Node 裡用 build 同一版 Babel 轉譯元件，配上極簡 hooks 實際執行 ----------
-const loadAnimatedNumber = () => {
-  const src = readAppSource();
-  const fn = (name) => { const a = src.indexOf(`function ${name}(`); assert.ok(a >= 0, name); return src.slice(a, src.indexOf("\n}\n", a) + 2); };
-  const Babel = createRequire(import.meta.url)("@babel/standalone");
-  const code = Babel.transform(fn("prefersReducedMotion") + fn("AnimatedNumber"), { presets: ["react"] }).code;
-  const state = { hooks: [], i: 0, effects: [], rafCalls: 0, cancelCalls: 0, rafQueue: new Map(), seq: 0, reduce: false, now: 0 };
-  const ctx = {
-    React: { createElement: (_t, _p, ...kids) => kids.flat().join("") },
-    useState: (init) => { const k = state.i++; if (!(k in state.hooks)) state.hooks[k] = init; return [state.hooks[k], (v) => { state.hooks[k] = v; }]; },
-    useRef: (init) => { const k = state.i++; if (!(k in state.hooks)) state.hooks[k] = { current: init }; return state.hooks[k]; },
-    useEffect: (fx, deps) => { const k = state.i++; const prev = state.hooks[k]; if (!prev || deps.some((d, j) => d !== prev.deps[j])) { state.effects.push(() => { prev?.cleanup?.(); state.hooks[k] = { deps, cleanup: fx(), fx }; }); } },
-    nf: (n) => String(n),
-    performance: { now: () => state.now },
-    requestAnimationFrame: (cb) => { state.rafCalls++; const id = ++state.seq; state.rafQueue.set(id, cb); return id; },
-    cancelAnimationFrame: (id) => { state.cancelCalls++; state.rafQueue.delete(id); },
-  };
-  // MediaQueryList 替身：mqlMode = "modern"（addEventListener）／"legacy"（addListener）／"none"（沒有監聽 API）
-  state.mqlMode = "modern"; state.listeners = [];
-  const add = (fn) => { state.listeners.push(fn); };
-  const remove = (fn) => { state.listeners = state.listeners.filter((f) => f !== fn); };
-  ctx.window = { matchMedia: (q) => {
-    const mql = { get matches() { return q.includes("prefers-reduced-motion") && state.reduce; } };
-    if (state.mqlMode === "modern") Object.assign(mql, { addEventListener: (type, fn) => { if (type === "change") add(fn); }, removeEventListener: (type, fn) => { if (type === "change") remove(fn); } });
-    if (state.mqlMode === "legacy") Object.assign(mql, { addListener: add, removeListener: remove });
-    return mql;
-  } };
-  vm.createContext(ctx);
-  vm.runInContext(code + "\nthis.AnimatedNumber = AnimatedNumber; this.prefersReducedMotion = prefersReducedMotion;", ctx);
-  const render = (value) => { state.i = 0; const out = ctx.AnimatedNumber({ value }); const fx = state.effects.splice(0); fx.forEach((f) => f()); return out; };
-  const frame = (ms) => { state.now += ms; const q = [...state.rafQueue.values()]; state.rafQueue.clear(); q.forEach((cb) => cb(state.now)); };
-  const effectSlots = () => state.hooks.filter((h) => h && typeof h.fx === "function");
-  // 卸載：執行每個 effect 的 cleanup（React 卸載行為）
-  const unmount = () => { effectSlots().forEach((h) => { h.cleanup?.(); h.cleanup = undefined; }); };
-  // StrictMode 開發模式：掛載後先全部 cleanup，再把 effect 重跑一次
-  const strictRemount = () => { const slots = effectSlots(); slots.forEach((h) => h.cleanup?.()); slots.forEach((h) => { h.cleanup = h.fx(); }); };
-  // 只切換系統偏好並發出 change 事件（不 render、不改 value）
-  const setReduce = (on) => { state.reduce = on; [...state.listeners].forEach((fn) => fn({ matches: on })); };
-  return { ctx, state, render, frame, unmount, strictRemount, setReduce };
-};
-
-test("AnimatedNumber: reduced motion shows the new value at once, no requestAnimationFrame, no in-between values", () => {
-  const h = loadAnimatedNumber();
-  h.state.reduce = true;
-  h.render(1000);
-  h.render(2000);
-  assert.equal(h.state.hooks[0], 2000, "shows the latest value immediately");
-  assert.equal(h.state.rafCalls, 0, "no animation frame requested");
-  h.render(1500);
-  assert.equal(h.state.hooks[0], 1500);
-  assert.equal(h.state.rafCalls, 0);
-});
-
-test("AnimatedNumber: switching to reduced motion mid-animation cancels it and jumps to the latest value", () => {
-  const h = loadAnimatedNumber();
-  h.render(0);
-  h.render(1000);
-  h.frame(100);
-  const mid = h.state.hooks[0];
-  assert.ok(mid > 0 && mid < 1000, "normal mode still animates (control case)");
-  h.state.reduce = true;
-  h.render(3000);
-  assert.equal(h.state.hooks[0], 3000);
-  assert.equal(h.state.rafQueue.size, 0, "pending frame cancelled");
-  h.frame(1000);
-  assert.equal(h.state.hooks[0], 3000, "no stray frame overwrites the value");
-});
-
-test("AnimatedNumber: toggling only the reduced-motion preference (same value) stops at the latest value at once", () => {
-  for (const mode of ["modern", "legacy"]) {
-    const h = loadAnimatedNumber();
-    h.state.mqlMode = mode;
-    h.render(0);
-    assert.equal(h.state.listeners.length, 1, `${mode}: one change listener`);
-    h.render(1000);
-    h.frame(100);
-    const mid = h.state.hooks[0];
-    assert.ok(mid > 0 && mid < 1000, `${mode}: animating (control case)`);
-    h.setReduce(true); // 只切換偏好，不 render、不改 value
-    assert.equal(h.state.hooks[0], 1000, `${mode}: jumps to the latest value`);
-    assert.equal(h.state.rafQueue.size, 0, `${mode}: pending frame cancelled`);
-    h.frame(100); h.frame(1000);
-    assert.equal(h.state.hooks[0], 1000, `${mode}: no later frame rewrites it`);
-    h.render(1000);
-    assert.equal(h.state.hooks[0], 1000);
-    assert.equal(h.state.rafQueue.size, 0, `${mode}: re-render does not restart the animation`);
-    h.setReduce(false); // 關掉偏好不動顯示值
-    assert.equal(h.state.hooks[0], 1000);
+test("reduced-motion detection remains available to the chart and scrolling", () => {
+  const detect = vm.runInNewContext(`(${fnSrc(jsx, "prefersReducedMotion")})`);
+  assert.equal(detect(), false);
+  for (const matches of [true, false]) {
+    const fn = vm.runInNewContext(`(${fnSrc(jsx, "prefersReducedMotion")})`, { window: { matchMedia: () => ({ matches }) } });
+    assert.equal(fn(), matches);
   }
+  const throwing = vm.runInNewContext(`(${fnSrc(jsx, "prefersReducedMotion")})`, { window: { matchMedia: () => { throw new Error("unavailable"); } } });
+  assert.equal(throwing(), false);
 });
 
-test("AnimatedNumber: change listener is removed on unmount and not duplicated by StrictMode remount", () => {
-  for (const mode of ["modern", "legacy"]) {
-    const h = loadAnimatedNumber();
-    h.state.mqlMode = mode;
-    h.render(0);
-    h.strictRemount();
-    assert.equal(h.state.listeners.length, 1, `${mode}: exactly one listener after StrictMode remount`);
-    h.render(500);
-    h.unmount();
-    assert.equal(h.state.listeners.length, 0, `${mode}: listener removed on unmount`);
+test("compact controls retain a theme-independent touch height", () => {
+  const controls = rules(plainCss).find((r) => r.sel === 'html.za-clean .premium-main :is(button,[role="button"])');
+  assert.ok(Number.parseFloat(controls.decl["min-height"]) >= 40);
+  assert.match(fnSrc(jsx, "DailyClosingAiReport"), /<button[^>]*onClick=\{\(\) => buildAndAsk\(true\)\}[^>]*className="forma-tap /);
+  assert.match(fnSrc(jsx, "PlanPanel"), /<label className="forma-tap [^"]*"[^>]*>\s*<Upload/);
+  assert.match(cleanCss, /html\.za-clean \.forma-tap\{min-height:44px!important\}/);
+});
+
+test("progress rows allow labels to wrap while values retain right alignment", () => {
+  const progress = fnSrc(jsx, "ProgressPanel");
+  assert.match(progress, /<span className="min-w-0 flex-1" style=\{\{ fontFamily: "inherit" \}\}><UiLabel zh="持倉成本（參考，不當本金）" inline \/><\/span>\s*<span className="shrink-0 whitespace-nowrap text-right">NT\$ \{nf\(totalInvested\)\}/);
+  assert.match(progress, /M\("Plan that day", "同日計畫"\)/);
+  assert.match(fnSrc(jsx, "PortfolioPerformanceCard"), /return intervals/);
+  assert.match(fnSrc(jsx, "DailyClosingAiReport"), /uses no AI quota/);
+});
+
+test("changed assets have updated cache keys and preserve stylesheet order", () => {
+  for (const [asset, version] of [["app.js", "11"], ["tw.css", "2"], ["forma-ledger.css", "2"], ["forma-plain.css", "2"], ["forma-hero.css", "2"], ["clean.css", "ui-polish-2"]]) {
+    assert.ok(html.includes(`/${asset}?v=${version}"`), asset);
   }
-  const h = loadAnimatedNumber();
-  h.state.mqlMode = "none"; // 沒有任何監聽 API：安全略過，動畫照常
-  h.render(0); h.render(300); h.frame(600);
-  assert.equal(h.state.hooks[0], 300);
-  assert.doesNotThrow(() => h.unmount());
-});
-
-test("AnimatedNumber: missing or throwing matchMedia falls back to the normal animation", () => {
-  const h = loadAnimatedNumber();
-  delete h.ctx.window.matchMedia;
-  assert.equal(h.ctx.prefersReducedMotion(), false);
-  h.ctx.window.matchMedia = () => { throw new Error("nope"); };
-  assert.equal(h.ctx.prefersReducedMotion(), false);
-  h.render(0); h.render(500); h.frame(600);
-  assert.equal(h.state.hooks[0], 500, "still lands on the exact value");
+  const sheets = ["clean.css", "tw.css", "forma-hero.css", "forma-ledger.css", "forma-plain.css"].map((name) => html.indexOf(`href="/${name}?v=`));
+  assert.ok(sheets.every((pos, i) => pos >= 0 && (i === 0 || pos > sheets[i - 1])));
 });
 
 test("reduced motion: forma-hero.css adds no animation and stops hero transitions", () => {
@@ -292,7 +156,7 @@ test("reduced motion: forma-hero.css adds no animation and stops hero transition
 });
 
 // ---------- 美股開關（showUsFields）與主數字標籤 ----------
-// 從 src/app.jsx 抽出「真的」Dashboard（連同 COLORS／UI_EN／uiText／UiLabel／nf／pf／AnimatedNumber），
+// 從 src/app.jsx 抽出「真的」Dashboard（連同 COLORS／UI_EN／uiText／UiLabel／nf／pf），
 // 用 build 同一版 Babel 轉譯，在 vm 裡以極簡 React 替身（createElement＋同步 hooks）實際渲染成 HTML 字串。
 // 沒有 react-dom/server 可用（vendor/ 只有瀏覽器用的 react-dom），所以自己做最小的靜態渲染器；
 // Dashboard 用到、但不屬於 hero 的子元件與工具函式只換成「明確清單」DASHBOARD_STUBS 裡回傳 null 的替身，並記下收到的 props；
@@ -318,7 +182,7 @@ const renderDashboard = (props, { english = false } = {}) => {
   const parts = [
     block(jsx, "const COLORS = {"), block(jsx, "const UI_EN = {"), block(jsx, "const CHART_RANGES = [", "\n];\n"),
     fnSrc(jsx, "uiText"), fnSrc(jsx, "UiLabel"), lineOf(jsx, "const nf = "), lineOf(jsx, "const pf = "),
-    fnSrc(jsx, "prefersReducedMotion"), fnSrc(jsx, "AnimatedNumber"), fnSrc(jsx, "Dashboard"),
+    fnSrc(jsx, "Dashboard"),
   ];
   const code = Babel.transform(parts.join("\n"), { presets: ["react"] }).code;
   const Fragment = Symbol("Fragment");
@@ -471,7 +335,7 @@ test("hero headline is 持股總市值 / Total Holdings Value (sums TW + US hold
   // 主數字 totalToday 只由台股、美股持股市值相加（無現金或其他資產）
   assert.match(jsx, /const totalToday = currentTwValue \+ currentUsValue;/);
   const zh = renderDashboard(dashProps());
-  assert.match(zh.heroText, /^讓資產安排，更有條理 持股總市值 全部持股合計 NT\$ 1,500,000/);
+  assert.match(zh.heroText, /^持股總市值 全部持股合計 NT\$ 1,500,000/);
   assert.doesNotMatch(zh.hero, /總資產/);
   const en = renderDashboard(dashProps(), { english: true });
   assert.match(en.heroText, /Total Holdings Value All holdings combined NT\$ 1,500,000/);

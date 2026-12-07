@@ -15,12 +15,10 @@ test("inputs are 17px so iPhone does not zoom", () => { assert.match(css, /font-
 test("clean-ui.js is DOM-only", () => {
   for (const bad of ["fetch(", "XMLHttpRequest", "localStorage", "indexedDB", "sendBeacon", "/mcp", "/api/"]) assert.ok(!js.includes(bad), bad);
 });
-test("Forma navy permits one asset hero gradient while other cards stay flat", () => {
+test("Forma cards stay flat without the retired navy hero gradient", () => {
   const withoutComments = css.replace(/\/\*[\s\S]*?\*\//g, "");
-  assert.match(withoutComments, /--forma-hero-gradient:linear-gradient\(180deg,#2e2e2e 0%,#262626 100%\)/);
-  assert.match(withoutComments, /\.premium-dashboard>\.premium-asset-hero\{[^}]*background-image:var\(--forma-hero-gradient\)!important/);
+  assert.doesNotMatch(withoutComments, /--forma-hero-gradient|linear-gradient\(180deg/);
   assert.match(withoutComments, /html\.za-clean :is\(div,section,header,span,p,button\):not\(/);
-  assert.equal((withoutComments.match(/linear-gradient\(180deg/g) || []).length, 1);
 });
 test("navy theme is the default and redefines the shared colour variables", () => {
   assert.match(css, /html\.za-clean\[data-theme="navy"\]\{[^}]*--c-bg:#171717/);

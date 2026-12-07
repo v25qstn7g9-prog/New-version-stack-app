@@ -8,9 +8,7 @@ html.za-clean [data-forma-theme="portfolio"] .premium-dashboard>.premium-asset-h
   padding:12px 14px!important;
 }
 html.za-clean [data-forma-theme="portfolio"] .premium-dashboard>.premium-asset-hero::before,
-html.za-clean [data-forma-theme="portfolio"] .premium-dashboard>.premium-asset-hero::after,
-html.za-clean [data-forma-theme="portfolio"] .forma-hero-eyebrow{display:none!important;content:none!important}
-html.za-clean [data-forma-theme="portfolio"] .premium-asset-hero .forma-asset-heading{padding-right:0!important}
+html.za-clean [data-forma-theme="portfolio"] .premium-dashboard>.premium-asset-hero::after{display:none!important;content:none!important}
 
 html.za-clean :is(
   .premium-panel,.premium-asset-hero,.trend-radar-shell,.forma-expand-card,
@@ -42,6 +40,7 @@ html.za-clean [data-forma-theme="portfolio"] .forma-alloc-v{font-size:15px!impor
 html.za-clean [data-forma-theme="portfolio"] .forma-holding-key b{font-size:14px!important;line-height:20px!important;font-weight:600!important}
 html.za-clean .live-q-sym,html.za-clean .live-q-price,html.za-clean .live-q-chg{font-size:14px!important;font-weight:600!important;line-height:1.35!important}
 
+html.za-clean .premium-main :is(button,[role="button"]){min-height:44px!important}
 html.za-clean .premium-main :is([class~="text-[8px]"],[class~="text-[9px]"],[class~="text-[10px]"],[class~="text-[11px]"],.text-xs){font-size:12px!important;line-height:1.45!important}
 html.za-clean .premium-main :is([class~="text-[12px]"],.text-sm){font-size:13.5px!important;line-height:1.45!important}
 html.za-clean .premium-main .text-base{font-size:14px!important;line-height:1.45!important}
@@ -99,7 +98,6 @@ html.za-clean [data-forma-theme="portfolio"] .premium-row{
   margin-top:0!important;
 }
 html.za-clean [data-forma-theme="portfolio"] .premium-row:first-child{border-top:0!important;padding-top:2px!important}
-html.za-clean [data-forma-theme="portfolio"] .premium-row.forma-ledger-flash{border-left:2px solid var(--c-accent)!important;padding-left:8px!important}
 
 html.za-clean [data-forma-theme="portfolio"] .premium-tab-holdings .space-y-3>div.rounded-xl{
   background:transparent!important;

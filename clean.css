@@ -123,8 +123,6 @@ html.za-clean .recharts-tooltip-cursor{stroke:var(--c-line-2)!important}
 /* ── 小色點與線條圖示（clean-ui.js 產生）── */
 .cl-dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin:0 6px 0 1px;vertical-align:.08em;flex:none;background:#a6b0c0}
 .cl-dot.g{background:#12a150}.cl-dot.y{background:#e0a106}.cl-dot.r{background:#d93d35}
-.cl-ico{display:inline-block;width:1.1em;height:1.1em;flex:none;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round;vertical-align:-.16em;margin-right:6px;color:var(--c-accent,#2f5bea)}
-button .cl-ico{display:none}
 
 /* 最後一張卡片：原本 .premium-main 已預留 124px＋安全區域給分頁列與 AI 按鈕，這裡不改。 */
 
@@ -253,25 +251,10 @@ html.za-clean[data-theme="navy"]{
   --forma-background:#171717;
   --forma-surface:#232323;
   --forma-surface-elevated:#2a2a2a;
-  /* 終點壓暗（原 #526584）：紅 #ff5c5c／綠 #00d26a 在終點對比 3.51／5.28、白字 10.64（見下方說明） */
-  --forma-hero-gradient:linear-gradient(180deg,#2e2e2e 0%,#262626 100%);
   --forma-text:#ffffff;
   --forma-muted:#b5bcc8;
   --forma-border:#3a3a3a;
 }
-/* Hero is the sole gradient emphasis; all financial rows remain flat and compact. */
-html.za-clean[data-theme="navy"] .premium-dashboard>.premium-asset-hero{
-  background:#2a2a2a!important;
-  background-image:var(--forma-hero-gradient)!important;
-  border-color:rgba(255,255,255,.10)!important;
-}
-html.za-clean[data-theme="navy"] .premium-asset-hero:before,
-html.za-clean[data-theme="navy"] .premium-asset-hero:after{display:none!important}
-/* Preserve standard financial rise/fall colors and all existing font/line-height rules. */
-
-/* Refined navy: keep the hero gradient as a subdued accent, not a full-page wash. */
-html.za-clean[data-theme="navy"] .premium-dashboard>.premium-asset-hero{background-color:#2a2a2a!important}
-
 /* Forma Portfolio: layered informational hierarchy on navy.
    Primary figures and titles stay crisp white; labels and secondary metadata step back to soft cool grey (#b5bcc8, ≥7.6:1 AA). */
 html.za-clean[data-theme="navy"]{

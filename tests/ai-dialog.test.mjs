@@ -72,12 +72,10 @@ test('the floating AI launcher is the white bell-tag cat (design C): 60px, same 
   assert.ok(contrast(aiInk, tag) >= 4.5, `AI ${aiInk} on tag ${tag} = ${contrast(aiInk, tag).toFixed(2)}:1`);
   // 有效外緣對比：淺色背景靠深棕描邊、深色背景靠米白貼紙邊（兩層取較高者）
   const css = fs.readFileSync(new URL('../clean.css', import.meta.url), 'utf8');
-  const hero = fs.readFileSync(new URL('../forma-hero.css', import.meta.url), 'utf8');
-  const stops = (name) => [...hero.match(new RegExp(`--forma-hero-outdoor-${name}:linear-gradient\\(([^;]+)\\);`))[1].matchAll(/#[0-9a-f]{6}/gi)].map((m) => m[0]);
   const base = css.match(/html\.za-clean\{[\s\S]*?\n\}/)[0];
   const navy = css.match(/html\.za-clean\[data-theme="navy"\]\{[\s\S]*?--c-card:(#[0-9a-f]{6})/i);
-  const bgs = [base.match(/--c-bg:(#[0-9a-f]{6})/i)[1], base.match(/--c-card:(#[0-9a-f]{6})/i)[1], ...stops('light'),
-    css.match(/html\.za-clean\[data-theme="navy"\]\{[\s\S]*?--c-bg:(#[0-9a-f]{6})/i)[1], navy[1], ...stops('dark')];
+  const bgs = [base.match(/--c-bg:(#[0-9a-f]{6})/i)[1], base.match(/--c-card:(#[0-9a-f]{6})/i)[1],
+    css.match(/html\.za-clean\[data-theme="navy"\]\{[\s\S]*?--c-bg:(#[0-9a-f]{6})/i)[1], navy[1]];
   assert.ok(bgs.includes('#f1f0ec') && bgs.includes('#ffffff') && bgs.includes('#171717') && bgs.includes('#232323'));
   for (const bg of bgs) {
     const eff = Math.max(contrast(brown, bg), contrast(rim, bg));
@@ -102,8 +100,8 @@ test('the floating AI launcher is the white bell-tag cat (design C): 60px, same 
   assert.ok(css.indexOf('html.za-clean .premium-ai-launcher.za-ai-cat{') > css.lastIndexOf('.premium-ai-launcher{background:#ffffff!important'));
   // 快取參數
   const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
-  assert.match(html, /href="\/clean\.css\?v=ui-polish-1"/);
-  assert.match(html, /<script src="\/app\.js\?v=10"><\/script>/);
+  assert.match(html, /href="\/clean\.css\?v=ui-polish-2"/);
+  assert.match(html, /<script src="\/app\.js\?v=11"><\/script>/);
 });
 
 // 「即時股價」重新整理鈕不能落在右下角 AI 按鈕那一欄（捲到同高時會被蓋住、點不到）。
