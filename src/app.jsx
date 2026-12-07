@@ -3680,7 +3680,7 @@ function NewsCarousel({ holdings }) {
       </div>
 
       <a href={item.link} target="_blank" rel="noreferrer"
-        className="min-w-0 flex-1 flex items-center gap-1.5">
+        className="forma-news-link min-w-0 flex-1 flex items-center gap-1.5">
         <span className="text-[10px] font-black mono flex-shrink-0" style={{ color: COLORS.gold }}>{item.symbol}</span>
         <span className="text-[11px] truncate" style={{ color: COLORS.text }}>{item.title}</span>
       </a>
@@ -10013,8 +10013,9 @@ function ProgressPanel({ planSchedule, setPlanSchedule, planTotal, schedule, tot
       </Panel>
 
       <Panel title={M(`Monthly Principal & Asset Projection (${schedule.length} rows)`, `每月本金與資產推算（共 ${schedule.length} 筆）`)}>
-        <div className="grid grid-cols-4 gap-1 text-[10px] font-bold px-1 pb-1.5" style={{ color: COLORS.sub, borderBottom: `1px solid ${COLORS.panelBorder}` }}>
-          <div><UiLabel zh="月份" /></div>
+        <div className="forma-proj"><div className="forma-proj-table">
+        <div className="forma-proj-row grid grid-cols-4 gap-1 text-[10px] font-bold px-1 pb-1.5" style={{ color: COLORS.sub, borderBottom: `1px solid ${COLORS.panelBorder}` }}>
+          <div className="forma-proj-month"><UiLabel zh="月份" /></div>
           <div className="text-right"><UiLabel zh="累積本金" /></div>
           <div className="text-right"><UiLabel zh="推算資產" /></div>
           <div className="text-right"><UiLabel zh="資產-本金" /></div>
@@ -10025,13 +10026,13 @@ function ProgressPanel({ planSchedule, setPlanSchedule, planTotal, schedule, tot
             const gap = row.assets - row.principal;
             return (
               <div key={row.index}
-                className="grid grid-cols-4 gap-1 px-1 py-1.5 text-[11px] mono items-center"
+                className="forma-proj-row grid grid-cols-4 gap-1 px-1 py-1.5 text-[11px] mono items-center"
                 style={{
                   borderBottom: `1px solid ${COLORS.panelBorder}`,
                   borderLeft: isCurrent ? `2px solid ${COLORS.gold}` : "2px solid transparent",
                   paddingLeft: isCurrent ? 6 : 4,
                 }}>
-                <div style={{ color: isCurrent ? COLORS.gold : COLORS.text, fontWeight: isCurrent ? 600 : 400 }}>
+                <div className="forma-proj-month" style={{ color: isCurrent ? COLORS.gold : COLORS.text, fontWeight: isCurrent ? 600 : 400 }}>
                   {row.index === 0 ? <UiLabel zh="起點" /> : ZinfLedger.scheduleLabel(planSchedule.startDate, row.index)}
                   {isCurrent && <span className="ml-1 text-[9px]" style={{ color: COLORS.gold }}><UiLabel zh="●目前" /></span>}
                 </div>
@@ -10044,6 +10045,7 @@ function ProgressPanel({ planSchedule, setPlanSchedule, planTotal, schedule, tot
             );
           })}
         </div>
+        </div></div>
       </Panel>
     </div>
   );

@@ -120,3 +120,21 @@ html.za-clean [data-forma-theme="portfolio"] .premium-tabbar button[data-active=
 html.za-clean[data-theme="navy"] [data-forma-theme="portfolio"] .premium-tabbar button[data-active="true"]{
   color:var(--c-ink)!important;
 }
+
+html.za-clean .premium-main .forma-news-link{min-height:40px}
+
+html.za-clean [data-forma-theme="portfolio"] .forma-proj{overflow-x:auto;-webkit-overflow-scrolling:touch}
+html.za-clean [data-forma-theme="portfolio"] .forma-proj-row>:not(.forma-proj-month){white-space:nowrap}
+
+@media(max-width:519px){
+  html.za-clean [data-forma-theme="portfolio"] .live-quote-grid{grid-template-columns:repeat(2,minmax(0,1fr))!important;gap:8px 16px!important}
+  html.za-clean [data-forma-theme="portfolio"] .live-quote-grid>:nth-child(1){grid-area:1 / 1}
+  html.za-clean [data-forma-theme="portfolio"] .live-quote-grid>:nth-child(4){grid-area:1 / 2}
+  html.za-clean [data-forma-theme="portfolio"] .live-quote-grid>:nth-child(2){grid-area:2 / 1}
+  html.za-clean [data-forma-theme="portfolio"] .live-quote-grid>:nth-child(3){grid-area:2 / 2}
+
+  html.za-clean [data-forma-theme="portfolio"] .forma-proj-table{min-width:308px}
+  html.za-clean [data-forma-theme="portfolio"] .forma-proj-row{grid-template-columns:repeat(3,minmax(96px,1fr))!important;row-gap:2px!important}
+  html.za-clean [data-forma-theme="portfolio"] .forma-proj-row>.forma-proj-month{grid-column:1 / -1}
+  html.za-clean [data-forma-theme="portfolio"] .forma-proj-table>.forma-proj-row>.forma-proj-month{display:none}
+}
