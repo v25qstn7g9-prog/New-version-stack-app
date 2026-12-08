@@ -187,7 +187,7 @@ li.row:last-child{border-bottom:0}
       if (h.name && h.symbol) nm.appendChild(el("span", "code", h.symbol));
       li.appendChild(nm);
       li.appendChild(el("div", "r amt " + cls(pl), pl === null ? "—" : signed(pl, 0)));
-      li.appendChild(el("div", "det", (shares === null ? "—" : shares.toLocaleString("en-US", { maximumFractionDigits: 4 })) + " 股 · 均價 " + (avg === null ? "—" : fmt(avg, 2)) + " · 現價 " + price(h.latestPrice, us) + (h.stale ? "（舊）" : "")));
+      li.appendChild(el("div", "det", (shares === null ? "—" : shares.toLocaleString("en-US", { maximumFractionDigits: 4 })) + " 股 · 均價 " + (avg === null ? "—" : (us ? "NT$" : "") + fmt(avg, 2)) + " · 現價 " + price(h.latestPrice, us) + (h.stale ? "（舊）" : "")));
       li.appendChild(el("div", "r pct " + cls(pl), pct === null ? "" : signed(pct, 2) + "%"));
       list.appendChild(li);
     });
