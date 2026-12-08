@@ -26,6 +26,15 @@ import { readIntradayBars } from "./intraday.js";
 import { onRequestGet as pendingTradesGet } from "./pending-trades.js";
 import { marketClosedStatus } from "./market-calendar.js";
 import { INDEX_SYMBOL, isIndexAlias, normalizeQuoteSymbol, readMarketIndex } from "./market-index.js";
+import {
+  MCP_APPS_EXTENSION_ID,
+  MCP_APP_MIME_TYPE,
+  PORTFOLIO_VIEW_HTML,
+  PORTFOLIO_VIEW_META,
+  PORTFOLIO_VIEW_RESOURCE,
+  PORTFOLIO_VIEW_TOOLS,
+  portfolioViewToolMeta,
+} from "./mcp-app-portfolio.js";
 
 const SERVER = { name: "z-infinity-assets", version: "1.3.0" };
 const SUPPORTED_PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26"];
@@ -36,7 +45,7 @@ const READ_ONLY = {
   openWorldHint: false,
 };
 
-export const PREPARED_ASSET_TOOLS = [
+const BASE_ASSET_TOOLS = [
   {
     name: "portfolio_risk", title: "持股集中度與收盤警示", annotations: READ_ONLY,
     description: "唯讀同步快照的集中度（單檔 >30%、前三大 >60%）、台美股占比與既有收盤排程警示。缺價或匯率時回資料不足，不把台股小計當全組合。非即時、非投資建議。",
@@ -140,6 +149,22 @@ export const PREPARED_ASSET_TOOLS = [
     inputSchema: { type:"object", properties:{}, additionalProperties:false }
   }
 ];
+
+// MCP Apps：會用「持股總覽」卡顯示結果的工具加上 _meta.ui.resourceUri。
+// 不支援 MCP Apps 的主機會忽略 _meta；工具名稱、說明、參數與輸出都不變。
+export const PREPARED_ASSET_TOOLS = BASE_ASSET_TOOLS.map((tool) =>
+  PORTFOLIO_VIEW_TOOLS.includes(tool.name) ? { ...tool, _meta: portfolioViewToolMeta() } : tool,
+);
+
+// MCP Apps 的 UI 資源（ui://）。只是一份靜態 HTML，不含任何使用者資料。
+export const PREPARED_ASSET_RESOURCES = [PORTFOLIO_VIEW_RESOURCE];
+
+export function readPreparedAssetResource(uri) {
+  if (uri !== PORTFOLIO_VIEW_RESOURCE.uri) return null;
+  return {
+    contents: [{ uri, mimeType: MCP_APP_MIME_TYPE, text: PORTFOLIO_VIEW_HTML, _meta: PORTFOLIO_VIEW_META }],
+  };
+}
 
 function rpc(id, result) {
   return new Response(JSON.stringify({ jsonrpc: "2.0", id, result }), {
@@ -860,7 +885,11 @@ export async function handlePreparedAssetMcp(request, env, context = {}) {
       protocolVersion: SUPPORTED_PROTOCOL_VERSIONS.includes(body.params?.protocolVersion)
         ? body.params.protocolVersion
         : SUPPORTED_PROTOCOL_VERSIONS[0],
-      capabilities: { tools: { listChanged: false } },
+      capabilities: {
+        tools: { listChanged: false },
+        resources: { listChanged: false },
+        extensions: { [MCP_APPS_EXTENSION_ID]: { mimeTypes: [MCP_APP_MIME_TYPE] } },
+      },
       serverInfo: SERVER,
       instructions:
         "Z∞ Assets 是受控式唯讀資產 Agent。廣泛問題如『今天資產狀況怎樣／幫我看一下資產』優先使用 asset_agent_brief，一次取得今日紀錄/市場時段、必要的即時報價、系統健康與待確認交易，避免重複呼叫。只問『今天資產多少／今天有沒有記錄』時用 today_asset_status；只問即時持股市值時用 portfolio_live_snapshot；大盤／加權指數看 portfolio_live_snapshot 或 asset_agent_brief 的 index 欄位，或用 stock_quote 查 TAIEX（index.available 為 false 時照 index.reason 說明，不可補猜）；個股行情用 stock_quote；新聞用 stock_news；歷史走勢用 daily_history；盤中 5／10／15 分 K 用 intraday_bars（found 為 false 時明說沒有紀錄，不可拿日 K 或即時報價冒充）。today_asset_status 的實際每日紀錄優先於任何即時估值；沒有今日紀錄時絕不可拿即時市值冒充。所有工具皆唯讀，不得宣稱已交易、已修改持股或已補登資產。資料缺失、過期或報價不完整時明說。回答用繁體中文，先結論，再注意事項與下一步。",
@@ -870,6 +899,14 @@ export async function handlePreparedAssetMcp(request, env, context = {}) {
   if (body.method.startsWith("notifications/")) return new Response(null, { status: 202 });
   if (body.method === "ping") return rpc(body.id, {});
   if (body.method === "tools/list") return rpc(body.id, { tools: PREPARED_ASSET_TOOLS });
+  if (body.method === "resources/list") return rpc(body.id, { resources: PREPARED_ASSET_RESOURCES });
+  if (body.method === "resources/templates/list") return rpc(body.id, { resourceTemplates: [] });
+  if (body.method === "resources/read") {
+    const uri = String(body.params?.uri || "");
+    const resource = readPreparedAssetResource(uri);
+    if (!resource) return rpcError(body.id, -32002, `Resource not found: ${uri.slice(0, 200)}`);
+    return rpc(body.id, resource);
+  }
 
   if (body.method === "tools/call") {
     const result = await callTool(
