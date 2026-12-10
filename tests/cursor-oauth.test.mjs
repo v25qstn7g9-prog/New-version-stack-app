@@ -37,6 +37,7 @@ test('Cursor callbacks register by exact match; existing callbacks still pass', 
     'https://chatgpt.com/connector_platform_oauth_redirect',
     'https://chatgpt.com/connector/oauth/abc_DEF-123',
     'https://www.perplexity.ai/rest/connections/oauth_callback',
+    'https://agent.meta.ai/api/hatch/oauth/callback',
   ]) {
     assert.equal((await register(env(), [callback])).status, 201, callback);
   }
@@ -55,6 +56,8 @@ test('Cursor callbacks register by exact match; existing callbacks still pass', 
     'https://www.cursor.com/bot/mcp/oauth/callback/x',
     'cursor://anysphere.cursor-mcp/oauth/callback/x',
     'cursor://evil/oauth/callback',
+    'https://agent.meta.ai/api/hatch/oauth/callback/x',
+    'https://agent.meta.ai.evil.example/api/hatch/oauth/callback',
   ]) {
     const res = await register(env(), [callback]);
     assert.equal(res.status, 400, callback);
