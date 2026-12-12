@@ -11298,11 +11298,12 @@ function aiQuickPrompts() {
 // 4. puter.auth.signIn() 只能在按鈕點擊的同步呼叫堆疊內呼叫（puterSignInClick），不可放在 await 後面。
 // 5. 只有 puter.auth.isSignedIn() 為 true 才呼叫 puter.ai.chat（未登入時 SDK 會自己跳登入視窗）。
 const PUTER_SDK_URL = "https://js.puter.com/v2/";
-// 預設模型：gpt-5-nano（Puter 價目：輸入 US$0.05／輸出 US$0.40 每百萬 token，主流模型中最便宜）。
-// 推理模型，reasoning_effort 設 low：比 minimal 穩（中文多步驟整理數字），推理 token 又不會吃太多額度。
-const PUTER_AI_MODEL = "gpt-5-nano";
-const PUTER_AI_REASONING_EFFORT = "low";
-// 每一輪上限（含推理 token）：最多約 US$0.0016，避免一題爆量吃光免費額度。
+// 預設模型：GPT-6 Luna（Puter 價目：輸入 US$0.10／輸出 US$0.50 每百萬 token）。
+// 原本的 gpt-5-nano 在 OpenAI 2026-12-11 停用，Luna 是官方建議的替代。
+// reasoning_effort 設 none：Luna 在 Chat Completions 只有 none 才能用工具（查報價、讀 App 資料）。
+const PUTER_AI_MODEL = "openai/gpt-6-luna";
+const PUTER_AI_REASONING_EFFORT = "none";
+// 每一輪上限：最多約 US$0.002，避免一題爆量吃光免費額度。
 const PUTER_AI_MAX_TOKENS = 4000;
 // 從按下送出開始算，涵蓋讀本機資料、載入 SDK、查工具、串流回答整個流程。
 const PUTER_AI_TIMEOUT_MS = 90000;

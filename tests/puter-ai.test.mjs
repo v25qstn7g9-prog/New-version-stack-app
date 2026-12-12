@@ -78,17 +78,17 @@ const deps = (api, p, extra = {}) => ({
   ...extra,
 });
 
-test('model constant: cheap gpt-5-nano, low reasoning, max_tokens cap, fallback:false', async () => {
+test('model constant: gpt-6-luna, reasoning none (tools need it), max_tokens cap, fallback:false', async () => {
   const api = loadHelpers();
-  assert.equal(api.PUTER_AI_MODEL, 'gpt-5-nano');
-  assert.ok(['minimal', 'low'].includes(api.PUTER_AI_REASONING_EFFORT));
+  assert.equal(api.PUTER_AI_MODEL, 'openai/gpt-6-luna');
+  assert.equal(api.PUTER_AI_REASONING_EFFORT, 'none', 'Luna only calls tools on Chat Completions with reasoning none');
   assert.ok(api.PUTER_AI_MAX_TOKENS > 0 && api.PUTER_AI_MAX_TOKENS <= 8000);
   assert.equal(api.PUTER_SDK_URL, 'https://js.puter.com/v2/');
-  assert.equal((src.match(/"gpt-5-nano"/g) || []).length, 1, 'model id lives in one constant');
+  assert.equal((src.match(/"openai\/gpt-6-luna"/g) || []).length, 1, 'model id lives in one constant');
   const p = fakePuter();
   await api.runPuterChat(p, [], { tools: api.puterAiTools('2026-11-11') });
   const o = p.calls.chat[0].opts;
-  assert.equal(o.model, 'gpt-5-nano');
+  assert.equal(o.model, 'openai/gpt-6-luna');
   assert.equal(o.stream, true);
   assert.equal(o.max_tokens, api.PUTER_AI_MAX_TOKENS);
   assert.equal(o.reasoning_effort, api.PUTER_AI_REASONING_EFFORT);
@@ -1153,7 +1153,7 @@ test('[AI 評論] signed in: only risk metrics go straight to Puter (no tools, f
   assert.equal(ui.loading, false);
   const call = p.calls.chat[0];
   assert.equal(call.opts.fallback, false);
-  assert.equal(call.opts.model, 'gpt-5-nano');
+  assert.equal(call.opts.model, 'openai/gpt-6-luna');
   assert.equal(call.opts.tools, undefined, 'no tools');
   assert.equal(call.messages.length, 2);
   const user = call.messages[1].content;
