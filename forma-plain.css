@@ -127,7 +127,7 @@ html.za-clean [data-forma-theme="portfolio"] .live-quote-row:hover{background:hs
 html.za-clean [data-forma-theme="portfolio"] .live-q-detail{border-radius:calc(var(--radius) - 2px)!important}
 html.za-clean [data-forma-theme="portfolio"] .trend-radar-card{border-radius:calc(var(--radius) - 2px)!important}
 
-/* 底部分頁列 active 狀態：品牌 teal（淺色用 --brand-ink 達 AA 對比，深色 --brand 已提亮至 160 84% 55%） */
+/* 底部分頁列 active 狀態：品牌藍（淺色 --brand-ink、深色 --brand，都是 App 原本的重點色） */
 html.za-clean [data-forma-theme="portfolio"] .premium-tabbar button[data-active="true"]>span:first-child{
   background:hsl(var(--brand) / .14)!important;
   box-shadow:none!important;
