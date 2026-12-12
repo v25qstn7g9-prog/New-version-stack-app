@@ -3,8 +3,12 @@ html.za-clean body{font-size:16px;line-height:1.55}
 html.za-clean [data-forma-theme="portfolio"] .premium-dashboard>.premium-asset-hero{
   background:var(--c-card)!important;
   background-image:none!important;
-  border:1px solid var(--c-line)!important;
-  padding:12px 14px!important;
+  border:1px solid hsl(var(--border))!important;
+  padding:16px 18px!important;
+}
+html.za-clean[data-theme="navy"] [data-forma-theme="portfolio"] .premium-dashboard>.premium-asset-hero,
+html.za-clean:not([data-theme]) [data-forma-theme="portfolio"] .premium-dashboard>.premium-asset-hero{
+  border-color:var(--c-line)!important;
 }
 
 html.za-clean :is(
@@ -16,24 +20,25 @@ html.za-clean :is(
 ){box-shadow:none!important}
 
 html.za-clean :is(input,select,textarea):focus,
-html.za-clean .premium-tab .input:focus{box-shadow:none!important;border-color:var(--c-accent)!important}
+html.za-clean .premium-tab .input:focus{box-shadow:0 0 0 2px hsl(var(--brand) / .25)!important;border-color:hsl(var(--brand))!important}
 
-html.za-clean button{transition:none!important}
+html.za-clean button{transition:background-color 150ms ease,color 150ms ease,border-color 150ms ease,box-shadow 150ms ease,opacity 150ms ease!important}
 html.za-clean button:not(.za-photocat):active{transform:none!important}
-html.za-clean .holding-action:hover{background:transparent!important}
+html.za-clean .holding-action:hover{background:hsl(var(--muted))!important}
 html.za-clean .forma-undo-toast{border:1px solid var(--c-line)}
 html.za-clean .forma-sheet{border-top:1px solid var(--c-line);border-radius:12px 12px 0 0!important}
 html.za-clean .ai-panel-h{border-radius:12px 12px 0 0!important}
 
 html.za-clean [data-forma-theme="portfolio"] .premium-header h1{font-size:15px!important;font-weight:600!important;letter-spacing:0!important}
 html.za-clean [data-forma-theme="portfolio"] .forma-asset-total{
-  font-size:16px!important;line-height:1.4!important;font-weight:700!important;letter-spacing:0!important;margin-top:4px!important;
+  font-size:clamp(28px,7vw,34px)!important;line-height:1.15!important;font-weight:700!important;letter-spacing:-.025em!important;margin-top:6px!important;
+  font-variant-numeric:tabular-nums;font-feature-settings:"tnum" 1;
 }
-html.za-clean [data-forma-theme="portfolio"] .forma-hero-change{margin-top:6px!important;padding:0!important;font-size:14px!important;font-weight:600!important}
-html.za-clean [data-forma-theme="portfolio"] .forma-asset-breakdown{margin-top:8px!important;padding-top:8px;border-top:1px solid var(--c-line)!important}
-html.za-clean [data-forma-theme="portfolio"] .forma-alloc-v{font-size:15px!important;line-height:21px!important;font-weight:600!important}
-html.za-clean [data-forma-theme="portfolio"] .forma-holding-key b{font-size:14px!important;line-height:20px!important;font-weight:600!important}
-html.za-clean .live-q-sym,html.za-clean .live-q-price,html.za-clean .live-q-chg{font-size:14px!important;font-weight:600!important;line-height:1.35!important}
+html.za-clean [data-forma-theme="portfolio"] .forma-hero-change{margin-top:8px!important;padding:0!important;font-size:15px!important;line-height:1.4!important;font-weight:600!important;font-variant-numeric:tabular-nums;font-feature-settings:"tnum" 1}
+html.za-clean [data-forma-theme="portfolio"] .forma-asset-breakdown{margin-top:10px!important;padding-top:10px;border-top:1px solid var(--c-line)!important;font-variant-numeric:tabular-nums;font-feature-settings:"tnum" 1}
+html.za-clean [data-forma-theme="portfolio"] .forma-alloc-v{font-size:15px!important;line-height:21px!important;font-weight:600!important;font-variant-numeric:tabular-nums;font-feature-settings:"tnum" 1}
+html.za-clean [data-forma-theme="portfolio"] .forma-holding-key b{font-size:14px!important;line-height:20px!important;font-weight:600!important;font-variant-numeric:tabular-nums;font-feature-settings:"tnum" 1}
+html.za-clean .live-q-sym,html.za-clean .live-q-price,html.za-clean .live-q-chg{font-size:14px!important;font-weight:600!important;line-height:1.35!important;font-variant-numeric:tabular-nums;font-feature-settings:"tnum" 1}
 
 html.za-clean .premium-main :is(button,[role="button"]){min-height:44px!important;min-width:40px}
 html.za-clean .premium-main button:has(>svg:only-child){min-width:40px!important;flex-shrink:0;display:inline-flex;align-items:center;justify-content:center}
@@ -55,32 +60,41 @@ html.za-clean [data-forma-theme="portfolio"] .forma-holding-key-lab,
 html.za-clean [data-forma-theme="portfolio"] .forma-alloc-leg li{font-size:14px!important;line-height:1.5!important}
 
 html.za-clean [data-forma-theme="portfolio"] .premium-main :is(input:not([type=checkbox]):not([type=radio]):not([type=file]):not([type=range]),select,textarea){
-  font-size:17px!important;min-height:44px;border-radius:6px!important;
+  font-size:17px!important;min-height:44px;border-radius:calc(var(--radius) - 2px)!important;
 }
 
 html.za-clean [data-forma-theme="portfolio"] .premium-main{
-  padding:10px 12px calc(var(--forma-m-tab,56px) + 76px + env(safe-area-inset-bottom,0px))!important;
+  padding:12px 12px calc(var(--forma-m-tab,56px) + 76px + env(safe-area-inset-bottom,0px))!important;
 }
-html.za-clean [data-forma-theme="portfolio"] .premium-dashboard{gap:8px!important}
-html.za-clean [data-forma-theme="portfolio"] .premium-tab>:is(.space-y-2,.space-y-3)>:not([hidden])~:not([hidden]){margin-top:8px!important}
+html.za-clean [data-forma-theme="portfolio"] .premium-dashboard{gap:10px!important}
+html.za-clean [data-forma-theme="portfolio"] .premium-tab>:is(.space-y-2,.space-y-3)>:not([hidden])~:not([hidden]){margin-top:10px!important}
 html.za-clean [data-forma-theme="portfolio"] .premium-main :is(.premium-panel,.premium-asset-hero,.trend-radar-shell,.forma-expand-card,div.rounded-2xl,.premium-dashboard>.rounded-xl,.forma-composer){
-  border-radius:8px!important;
+  border-radius:var(--radius)!important;
+  border-color:hsl(var(--border))!important;
+}
+html.za-clean[data-theme="navy"] [data-forma-theme="portfolio"] .premium-main :is(.premium-panel,.premium-asset-hero,.trend-radar-shell,.forma-expand-card,div.rounded-2xl,.premium-dashboard>.rounded-xl,.forma-composer),
+html.za-clean:not([data-theme]) [data-forma-theme="portfolio"] .premium-main :is(.premium-panel,.premium-asset-hero,.trend-radar-shell,.forma-expand-card,div.rounded-2xl,.premium-dashboard>.rounded-xl,.forma-composer){
   border-color:var(--c-line)!important;
 }
-html.za-clean [data-forma-theme="portfolio"] .premium-main :is(.premium-panel,.trend-radar-shell,.premium-dashboard>.rounded-xl,div.rounded-2xl){padding:12px!important}
-html.za-clean [data-forma-theme="portfolio"] .premium-dashboard .forma-expand-card{min-height:46px!important;padding:10px 12px!important}
+html.za-clean [data-forma-theme="portfolio"] .premium-main :is(.premium-panel,.trend-radar-shell,.premium-dashboard>.rounded-xl,div.rounded-2xl){padding:16px!important}
+html.za-clean [data-forma-theme="portfolio"] .premium-dashboard .forma-expand-card{min-height:46px!important;padding:12px 14px!important}
 html.za-clean [data-forma-theme="portfolio"] .forma-alert-wrap{margin:0 12px 8px!important}
-html.za-clean [data-forma-theme="portfolio"] .forma-alert-strip{border-radius:8px!important;height:44px}
-html.za-clean [data-forma-theme="portfolio"] .forma-alert-ico{border-radius:6px}
-html.za-clean [data-forma-theme="portfolio"] .forma-alert-act>span{border-radius:6px!important}
-html.za-clean [data-forma-theme="portfolio"] .forma-composer-row{min-height:48px!important;padding:0 12px!important}
+html.za-clean [data-forma-theme="portfolio"] .forma-alert-strip{border-radius:var(--radius)!important;height:44px}
+html.za-clean [data-forma-theme="portfolio"] .forma-alert-ico{border-radius:calc(var(--radius) - 2px)}
+html.za-clean [data-forma-theme="portfolio"] .forma-alert-act>span{border-radius:999px!important}
+html.za-clean [data-forma-theme="portfolio"] .forma-composer-row{min-height:48px!important;padding:0 14px!important}
 html.za-clean [data-forma-theme="portfolio"] .forma-composer-title{font-size:14px!important;font-weight:600!important}
-html.za-clean [data-forma-theme="portfolio"] .premium-main .forma-composer>.forma-composer-body>.premium-panel{padding:10px 12px 12px!important}
+html.za-clean [data-forma-theme="portfolio"] .premium-main .forma-composer>.forma-composer-body>.premium-panel{padding:12px 14px 14px!important}
 
 html.za-clean[data-theme="navy"] button[style*="background: var(--z-gold"],
 html.za-clean:not([data-theme="grey"]) .forma-secondary-btn,
 html.za-clean [data-forma-theme="portfolio"] .premium-main button:is(.rounded-lg,.rounded-md,.rounded-xl,.premium-add-button,.live-refresh-btn):not([role="tab"]){
-  border-radius:6px!important;
+  border-radius:calc(var(--radius) - 2px)!important;
+}
+html.za-clean [data-forma-theme="portfolio"] .premium-main button[role="tab"][aria-selected="true"]{
+  border-color:hsl(var(--brand))!important;
+  color:hsl(var(--brand-ink))!important;
+  background:hsl(var(--brand) / .12)!important;
 }
 
 html.za-clean [data-forma-theme="portfolio"] .premium-row{
@@ -92,7 +106,9 @@ html.za-clean [data-forma-theme="portfolio"] .premium-row{
   border-radius:0!important;
   padding:8px 0!important;
   margin-top:0!important;
+  transition:background-color 150ms ease;
 }
+html.za-clean [data-forma-theme="portfolio"] .premium-row:hover{background:hsl(var(--muted) / .5)!important}
 html.za-clean [data-forma-theme="portfolio"] .premium-row:first-child{border-top:0!important;padding-top:2px!important}
 
 html.za-clean [data-forma-theme="portfolio"] .premium-tab-holdings .space-y-3>div.rounded-xl{
@@ -106,27 +122,38 @@ html.za-clean [data-forma-theme="portfolio"] .premium-tab-holdings .space-y-3>di
 html.za-clean [data-forma-theme="portfolio"] .premium-tab-holdings .space-y-3>div.rounded-xl:first-child{border-top:0!important;padding-top:2px!important}
 
 html.za-clean [data-forma-theme="portfolio"] .forma-fold-body .space-y-2>:not([hidden])~:not([hidden]){margin-top:0!important}
-html.za-clean [data-forma-theme="portfolio"] .live-quote-row{padding:8px 0!important}
-html.za-clean [data-forma-theme="portfolio"] .live-q-detail{border-radius:6px!important}
-html.za-clean [data-forma-theme="portfolio"] .trend-radar-card{border-radius:6px!important}
+html.za-clean [data-forma-theme="portfolio"] .live-quote-row{padding:8px 0!important;transition:background-color 150ms ease}
+html.za-clean [data-forma-theme="portfolio"] .live-quote-row:hover{background:hsl(var(--muted) / .5)}
+html.za-clean [data-forma-theme="portfolio"] .live-q-detail{border-radius:calc(var(--radius) - 2px)!important}
+html.za-clean [data-forma-theme="portfolio"] .trend-radar-card{border-radius:calc(var(--radius) - 2px)!important}
 
+/* 底部分頁列 active 狀態：品牌 teal（淺色用 --brand-ink 達 AA 對比，深色 --brand 已提亮至 160 84% 55%） */
 html.za-clean [data-forma-theme="portfolio"] .premium-tabbar button[data-active="true"]>span:first-child{
-  background:transparent!important;
+  background:hsl(var(--brand) / .14)!important;
   box-shadow:none!important;
 }
 html.za-clean [data-forma-theme="portfolio"] .premium-tabbar button[data-active="true"]{
-  color:var(--c-accent)!important;
+  color:hsl(var(--brand-ink))!important;
 }
-html.za-clean[data-theme="navy"] [data-forma-theme="portfolio"] .premium-tabbar button[data-active="true"]{
-  color:var(--c-ink)!important;
+html.za-clean[data-theme="navy"] [data-forma-theme="portfolio"] .premium-tabbar button[data-active="true"],
+html.za-clean:not([data-theme]) [data-forma-theme="portfolio"] .premium-tabbar button[data-active="true"]{
+  color:hsl(var(--brand))!important;
+}
+html.za-clean[data-theme="navy"] [data-forma-theme="portfolio"] .premium-tabbar button[data-active="true"]>span:first-child,
+html.za-clean:not([data-theme]) [data-forma-theme="portfolio"] .premium-tabbar button[data-active="true"]>span:first-child{
+  background:hsl(var(--brand) / .18)!important;
 }
 
 html.za-clean .premium-main .forma-news-link{min-height:40px}
 
 html.za-clean [data-forma-theme="portfolio"] .forma-proj{overflow-x:auto;-webkit-overflow-scrolling:touch}
+html.za-clean [data-forma-theme="portfolio"] .forma-proj-row{font-variant-numeric:tabular-nums;font-feature-settings:"tnum" 1;transition:background-color 150ms ease}
+html.za-clean [data-forma-theme="portfolio"] .forma-proj-row:hover{background:hsl(var(--muted) / .5)}
 html.za-clean [data-forma-theme="portfolio"] .forma-proj-row>:not(.forma-proj-month){white-space:nowrap}
 
 @media(max-width:519px){
+  html.za-clean [data-forma-theme="portfolio"] .premium-dashboard>.premium-asset-hero{padding:14px 16px!important}
+  html.za-clean [data-forma-theme="portfolio"] .premium-main :is(.premium-panel,.trend-radar-shell,.premium-dashboard>.rounded-xl,div.rounded-2xl){padding:14px!important}
   html.za-clean [data-forma-theme="portfolio"] .live-quote-grid{grid-template-columns:repeat(2,minmax(0,1fr))!important;gap:8px 16px!important}
   html.za-clean [data-forma-theme="portfolio"] .live-quote-grid>:nth-child(1){grid-area:1 / 1}
   html.za-clean [data-forma-theme="portfolio"] .live-quote-grid>:nth-child(4){grid-area:1 / 2}
@@ -138,4 +165,7 @@ html.za-clean [data-forma-theme="portfolio"] .forma-proj-row>:not(.forma-proj-mo
   html.za-clean [data-forma-theme="portfolio"] .forma-proj-row{grid-column:1 / -1;display:grid!important;grid-template-columns:subgrid!important;column-gap:12px!important;row-gap:2px!important}
   html.za-clean [data-forma-theme="portfolio"] .forma-proj-row>.forma-proj-month{grid-column:1 / -1}
   html.za-clean [data-forma-theme="portfolio"] .forma-proj-table>.forma-proj-row>.forma-proj-month{display:none}
+}
+@media(prefers-reduced-motion:reduce){
+  html.za-clean :is(button,a,input,select,textarea,.premium-row,.live-quote-row,.forma-proj-row){transition:none!important}
 }
