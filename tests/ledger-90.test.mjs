@@ -365,7 +365,7 @@ test('首頁只有一個「＋記交易」主要動作；總市值下面有資�
   assert.match(src, /storageKey="dashboardAdvancedPerformanceOpen"/);
   assert.match(src, /function detectAdvancedUse/);
   assert.match(src, /<script src="\/ledger-core\.js\?v=1"><\/script>/);
-  assert.match(src, /href="\/forma-ledger\.css\?v=2"/);
+  assert.match(src, /href="\/forma-ledger\.css\?v=3"/);
 });
 
 test('只做紀錄，不接券商：新程式碼沒有下單／券商 API，也沒有新的對外網址', () => {

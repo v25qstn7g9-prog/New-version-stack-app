@@ -20,6 +20,19 @@ html.za-clean{
   --z-bg:var(--c-card);--z-panel:var(--c-card);--z-line:var(--c-line);--z-line-2:var(--c-line-2);
   --z-text:var(--c-ink);--z-sub:var(--c-muted);--z-gain:var(--c-bad);--z-loss:var(--c-good);--z-gold:var(--c-accent);
   --c-btn:var(--c-accent);--c-btn-ink:#ffffff;--c-solid-card:var(--c-card);--c-tabbar:#ffffff;--c-placeholder:#5b6780;--c-tick:#5b6780;
+  /* shadcn/ui zinc HSL tokens（淺色）＋ 持股品牌色 --brand（原本的重點藍）＋ 圓角與陰影 */
+  --background:0 0% 100%;--foreground:240 10% 3.9%;
+  --card:0 0% 100%;--card-foreground:240 10% 3.9%;
+  --muted:240 4.8% 95.9%;--muted-foreground:240 3.8% 46.1%;
+  --border:240 5.9% 90%;--input:240 5.9% 90%;--ring:240 5% 64.9%;
+  --primary:240 5.9% 10%;--primary-foreground:0 0% 98%;
+  --secondary:240 4.8% 95.9%;--accent:240 4.8% 95.9%;
+  --destructive:0 84.2% 60.2%;
+  /* --brand 用 App 原本的重點藍（#3f6b91／深色 #a8c2ff），不用綠色：台股綠色代表跌 */
+  --brand:208 39% 41%;--brand-ink:208 39% 41%;--brand-btn-hover:208 39% 33%;--brand-foreground:0 0% 100%;
+  --radius:0.625rem;
+  --shadow-sm:0 1px 2px rgb(0 0 0/.05);
+  --shadow-md:0 4px 6px -1px rgb(0 0 0/.1),0 2px 4px -2px rgb(0 0 0/.1);
   color-scheme:light;
 }
 html.za-clean,html.za-clean body,html.za-clean #root{background:var(--c-bg)!important;color:var(--c-ink)}
@@ -27,7 +40,7 @@ html.za-clean body{font-variant-numeric:tabular-nums;font-feature-settings:"tnum
 html.za-clean .premium-app-shell{background:var(--c-bg)!important;color:var(--c-ink)!important}
 html.za-clean #boot-error{background:var(--c-bg);color:var(--c-ink)}
 html.za-clean #boot-error h2{color:var(--c-bad)}
-html.za-clean :where(button,a,input,select,textarea):focus-visible{outline:2px solid var(--c-accent);outline-offset:2px}
+html.za-clean :where(button,a,input,select,textarea):focus-visible{outline:2px solid hsl(var(--brand));outline-offset:2px}
 
 /* ── 不要漸層、裝飾陰影與發光線 ── */
 html.za-clean :is(.premium-asset-hero,.premium-panel,.rounded-xl,.rounded-2xl,.trend-radar-shell,.shadow-lg,.shadow-xl,.shadow-md,.shadow){box-shadow:none!important}
@@ -37,7 +50,7 @@ html.za-clean :is(div,section,header,span,p,button):not([style*="linear-gradient
 html.za-clean .premium-dashboard>.premium-asset-hero,
 html.za-clean .premium-dashboard>.rounded-xl,
 html.za-clean .premium-dashboard .premium-panel,
-html.za-clean .premium-panel{background:var(--c-card)!important;border:1px solid var(--c-line)!important;box-shadow:none!important;border-radius:18px!important}
+html.za-clean .premium-panel{background:var(--c-card)!important;border:1px solid hsl(var(--border))!important;box-shadow:none!important;border-radius:var(--radius)!important}
 html.za-clean .premium-dashboard .rounded-2xl,
 html.za-clean .premium-tab>.space-y-2>div.rounded-2xl,
 html.za-clean .premium-tab>.space-y-3>div.rounded-2xl{border-color:var(--c-line)!important;box-shadow:none!important}
@@ -60,21 +73,22 @@ html.za-clean :is(.text-slate-300,.text-slate-400,.text-gray-300,.text-gray-400)
 html.za-clean .premium-header h1,html.za-clean .premium-header [class*="font-black"]{color:var(--c-ink)!important;letter-spacing:-.02em}
 html.za-clean .mono,html.za-clean [class*="text-right"],html.za-clean .text-3xl,html.za-clean .text-2xl{font-variant-numeric:tabular-nums;font-feature-settings:"tnum" 1}
 
-/* ── 徽章與狀態：不放底色，文字＋細外框 ── */
-html.za-clean .live-status-line.is-closed{background:transparent!important;border:1px solid var(--c-line-2)!important;color:var(--c-muted)!important}
-html.za-clean .ai-panel-h [role="status"]{color:var(--c-accent)}
-html.za-clean .rounded-full[style*="border"]:not(button){background:transparent!important}
+/* ── 徽章與狀態：999px 膠囊、細外框 ── */
+html.za-clean .live-status-line.is-closed{background:hsl(var(--muted))!important;border:1px solid hsl(var(--border))!important;border-radius:999px;padding:2px 10px;color:var(--c-muted)!important}
+html.za-clean .ai-panel-h [role="status"]{color:hsl(var(--brand-ink))}
+html.za-clean .rounded-full[style*="border"]:not(button){background:transparent!important;border-radius:999px!important}
 
 /* ── 按鈕 ──
-   主要：實心重點色（COLORS.gold 已改成重點色，原本的實心金色按鈕自動變成實心藍）。
+   主要：實心重點色（COLORS.gold 已改成重點色，原本的實心金色按鈕自動變成實心藍；hover/active 套用 brand 深藍）。
    次要：白底外框（原本 COLORS.bg 底＋框線的按鈕自動變成白底）。
    停用：平的灰色。 */
-html.za-clean button{box-shadow:none!important;text-shadow:none!important}
+html.za-clean button{box-shadow:none!important;text-shadow:none!important;transition:background-color 150ms ease,color 150ms ease,border-color 150ms ease,box-shadow 150ms ease,opacity 150ms ease}
 html.za-clean .live-refresh-btn{box-shadow:none!important}
-/* 主要按鈕（背景＝重點色）：實心、白字 */
-html.za-clean button[style*="background: var(--z-gold"]{background:var(--c-btn)!important;color:var(--c-btn-ink)!important;border-color:var(--c-btn)!important}
+/* 主要按鈕（背景＝重點色）：實心、白字；hover/active 轉 brand 深藍 */
+html.za-clean button[style*="background: var(--z-gold"]{background:var(--c-btn)!important;color:var(--c-btn-ink)!important;border-color:var(--c-btn)!important;border-radius:calc(var(--radius) - 2px)}
 html.za-clean button[style*="background: var(--z-gold"] *{color:inherit!important}
-html.za-clean button[style*="background: var(--z-gold"]:active{background:var(--c-accent-press)!important}
+html.za-clean button[style*="background: var(--z-gold"]:not(:disabled):hover{background:hsl(var(--brand-btn-hover))!important;border-color:hsl(var(--brand-btn-hover))!important;color:hsl(var(--brand-foreground))!important}
+html.za-clean button[style*="background: var(--z-gold"]:not(:disabled):active{background:hsl(var(--brand-btn-hover))!important;border-color:hsl(var(--brand-btn-hover))!important;color:hsl(var(--brand-foreground))!important;opacity:.92}
 /* 「暫時不能按」只用半透明表示的按鈕，跟真正停用的一樣：平的灰色 */
 html.za-clean button[style*="background: var(--z-gold"][style*="opacity: 0."],
 html.za-clean button[style*="background: var(--z-line"]{
@@ -86,16 +100,16 @@ html.za-clean button:disabled *{color:inherit!important}
 /* ── 輸入框與下拉選單：同一種樣子，17px ── */
 html.za-clean :is(input:not([type=checkbox]):not([type=radio]):not([type=file]):not([type=range]),select,textarea),
 html.za-clean .premium-tab .input,html.za-clean .input{
-  background-color:var(--c-card)!important;color:var(--c-ink)!important;border:1px solid var(--c-line-2)!important;
-  border-radius:12px!important;box-shadow:none!important;font-size:17px!important;font-family:inherit!important;min-height:44px;box-sizing:border-box;
-  font-variant-numeric:tabular-nums}
+  background-color:var(--c-card)!important;color:var(--c-ink)!important;border:1px solid hsl(var(--input))!important;
+  border-radius:calc(var(--radius) - 2px)!important;box-shadow:none!important;font-size:17px!important;font-family:inherit!important;min-height:44px;box-sizing:border-box;
+  font-variant-numeric:tabular-nums;transition:border-color 150ms ease,box-shadow 150ms ease,background-color 150ms ease}
 html.za-clean :is(input,select,textarea)::placeholder{color:var(--c-placeholder)!important;opacity:1}
 html.za-clean :is(input,select,textarea):focus,html.za-clean .premium-tab .input:focus{
-  outline:none!important;border-color:var(--c-accent)!important;box-shadow:0 0 0 3px rgba(47,91,234,.14)!important}
+  outline:none!important;border-color:hsl(var(--brand))!important;box-shadow:0 0 0 2px hsl(var(--brand) / .24)!important}
 html.za-clean select{-webkit-appearance:none!important;appearance:none!important;padding-right:34px!important;
   background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%233a3c40' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m7 10 5 5 5-5'/%3E%3C/svg%3E")!important;
   background-repeat:no-repeat!important;background-position:right 10px center!important;background-size:18px 18px!important}
-html.za-clean input[type=checkbox],html.za-clean input[type=radio]{accent-color:var(--c-accent)}
+html.za-clean input[type=checkbox],html.za-clean input[type=radio]{accent-color:hsl(var(--brand))}
 html.za-clean input[type=date]{-webkit-appearance:none;appearance:none}
 
 /* ── 底部分頁列：白底細線；選中＝重點色文字，不放色塊 ── */
@@ -150,9 +164,20 @@ html.za-clean[data-theme="navy"]{
     --c-line:rgba(255,255,255,.08);--c-line-2:rgba(255,255,255,.16);--c-accent:#a8c2ff;--c-accent-press:#e6ecfa;--c-btn:#ffffff;--c-btn-ink:#1f2b4d;
     --c-good:#00d26a;--c-warn:#f5c26b;--c-bad:#ff9999;--c-disabled-bg:rgba(255,255,255,.08);--c-disabled-ink:#9a9f9c;
     --c-tabbar:#171717;--c-placeholder:#9ba3b0;--c-tick:#b5bcc8;--c-solid-card:#2a2a2a;
+    /* shadcn/ui zinc HSL tokens（深色）；--brand 用原本深色重點藍 #a8c2ff */
+    --background:240 10% 3.9%;--foreground:0 0% 98%;
+    --card:240 6% 10%;--card-foreground:0 0% 98%;
+    --muted:240 3.7% 15.9%;--muted-foreground:240 5% 64.9%;
+    --border:240 3.7% 15.9%;--input:240 3.7% 15.9%;--ring:240 5% 64.9%;
+    --primary:0 0% 98%;--primary-foreground:240 5.9% 10%;
+    --secondary:240 3.7% 15.9%;--accent:240 3.7% 15.9%;
+    --destructive:0 84.2% 60.2%;
+    --brand:222 100% 83%;--brand-ink:222 100% 83%;--brand-btn-hover:222 100% 83%;--brand-foreground:240 10% 3.9%;
+    --shadow-sm:0 1px 2px rgb(0 0 0/.2);
+    --shadow-md:0 4px 6px -1px rgb(0 0 0/.3),0 2px 4px -2px rgb(0 0 0/.2);
     color-scheme:dark;
   }
-  html.za-clean[data-theme="navy"] :is(input,select,textarea):focus,html.za-clean[data-theme="navy"] .premium-tab .input:focus{box-shadow:0 0 0 3px rgba(168,194,255,.3)!important}
+  html.za-clean[data-theme="navy"] :is(input,select,textarea):focus,html.za-clean[data-theme="navy"] .premium-tab .input:focus{border-color:hsl(var(--brand))!important;box-shadow:0 0 0 2px hsl(var(--brand) / .30)!important}
   html.za-clean[data-theme="navy"] select{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23a9b4d0' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m7 10 5 5 5-5'/%3E%3C/svg%3E")!important}
   html.za-clean[data-theme="navy"] .premium-ai-launcher{box-shadow:0 6px 20px -8px rgba(0,0,0,.6)!important}
   html.za-clean[data-theme="navy"] .ai-panel-h{box-shadow:0 -10px 30px -12px rgba(0,0,0,.6)!important}
@@ -168,9 +193,20 @@ html.za-clean[data-theme="navy"]{
     --c-line:rgba(255,255,255,.08);--c-line-2:rgba(255,255,255,.16);--c-accent:#a8c2ff;--c-accent-press:#e6ecfa;--c-btn:#ffffff;--c-btn-ink:#1f2b4d;
     --c-good:#00d26a;--c-warn:#f5c26b;--c-bad:#ff9999;--c-disabled-bg:rgba(255,255,255,.08);--c-disabled-ink:#9a9f9c;
     --c-tabbar:#171717;--c-placeholder:#9ba3b0;--c-tick:#b5bcc8;--c-solid-card:#2a2a2a;
+    /* shadcn/ui zinc HSL tokens（深色預設）；--brand 用原本深色重點藍 #a8c2ff */
+    --background:240 10% 3.9%;--foreground:0 0% 98%;
+    --card:240 6% 10%;--card-foreground:0 0% 98%;
+    --muted:240 3.7% 15.9%;--muted-foreground:240 5% 64.9%;
+    --border:240 3.7% 15.9%;--input:240 3.7% 15.9%;--ring:240 5% 64.9%;
+    --primary:0 0% 98%;--primary-foreground:240 5.9% 10%;
+    --secondary:240 3.7% 15.9%;--accent:240 3.7% 15.9%;
+    --destructive:0 84.2% 60.2%;
+    --brand:222 100% 83%;--brand-ink:222 100% 83%;--brand-btn-hover:222 100% 83%;--brand-foreground:240 10% 3.9%;
+    --shadow-sm:0 1px 2px rgb(0 0 0/.2);
+    --shadow-md:0 4px 6px -1px rgb(0 0 0/.3),0 2px 4px -2px rgb(0 0 0/.2);
     color-scheme:dark;
   }
-  html.za-clean:not([data-theme]) :is(input,select,textarea):focus,html.za-clean:not([data-theme]) .premium-tab .input:focus{box-shadow:0 0 0 3px rgba(168,194,255,.3)!important}
+  html.za-clean:not([data-theme]) :is(input,select,textarea):focus,html.za-clean:not([data-theme]) .premium-tab .input:focus{border-color:hsl(var(--brand))!important;box-shadow:0 0 0 2px hsl(var(--brand) / .30)!important}
   html.za-clean:not([data-theme]) select{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23a9b4d0' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m7 10 5 5 5-5'/%3E%3C/svg%3E")!important}
   html.za-clean:not([data-theme]) .premium-ai-launcher{box-shadow:0 6px 20px -8px rgba(0,0,0,.6)!important}
   html.za-clean:not([data-theme]) .ai-panel-h{box-shadow:0 -10px 30px -12px rgba(0,0,0,.6)!important}
@@ -215,18 +251,18 @@ html.za-clean .premium-header [class~="text-[9px]"]{font-size:14px!important}
 html.za-clean .premium-tabbar [class~="text-[8px]"]{font-size:12px!important;line-height:1.25!important}
 html.za-clean .premium-tabbar svg{width:20px;height:20px}
 
-/* ── 深藍主題的細節：大圓角、幾乎看不到的框線、白色膠囊主要按鈕、半透明圓形圖示鈕 ── */
-html.za-clean[data-theme="navy"] :is(.premium-panel,.premium-asset-hero,.premium-dashboard>.rounded-xl,.premium-tab>.space-y-2>div.rounded-2xl,.premium-tab>.space-y-3>div.rounded-2xl,.trend-radar-shell){border-radius:24px!important;border-color:transparent!important}
-html.za-clean[data-theme="navy"] button[style*="background: var(--z-gold"]{border-radius:999px!important}
+/* ── 深藍主題的細節：shadcn 圓角與細線框、半透明圓形圖示鈕 ── */
+html.za-clean[data-theme="navy"] :is(.premium-panel,.premium-asset-hero,.premium-dashboard>.rounded-xl,.premium-tab>.space-y-2>div.rounded-2xl,.premium-tab>.space-y-3>div.rounded-2xl,.trend-radar-shell){border-radius:var(--radius)!important;border-color:rgba(255,255,255,.10)!important}
+html.za-clean[data-theme="navy"] button[style*="background: var(--z-gold"]{border-radius:calc(var(--radius) - 2px)!important}
 html.za-clean[data-theme="navy"] .premium-ai-launcher{background:#ffffff!important;color:#1f2b4d!important}
 html.za-clean[data-theme="navy"] :is(.za-theme-toggle,.premium-header button){background:rgba(255,255,255,.12)!important;border-color:transparent!important;color:#ffffff!important}
 html.za-clean[data-theme="navy"] .premium-tabbar{border-top-color:rgba(255,255,255,.08)!important}
 html.za-clean[data-theme="navy"] .premium-tabbar button[data-active="false"]{color:#a3aca6!important}
-html.za-clean[data-theme="navy"] .premium-tabbar button[data-active="true"]{color:#ffffff!important}
-/* 目前所在的分頁一眼看得出來：亮藍膠囊底＋頂端亮線＋粗體白字；沒選的維持柔和灰藍（對比 5.6:1）。 */
+html.za-clean[data-theme="navy"] .premium-tabbar button[data-active="true"]{color:hsl(var(--brand))!important}
+/* 目前所在的分頁一眼看得出來：brand 藍 膠囊底＋粗體字；沒選的維持柔和灰藍（對比 5.6:1）。 */
 html.za-clean[data-theme="navy"] .premium-tabbar button{position:relative}
-html.za-clean[data-theme="navy"] .premium-tabbar button[data-active="true"]>span:first-child{background:rgba(168,194,255,.26)!important;box-shadow:inset 0 0 0 1px rgba(168,194,255,.4)!important}
-html.za-clean[data-theme="navy"] .premium-tabbar button[data-active="true"]::before{content:"";position:absolute;top:-1px;left:24%;right:24%;height:3px;border-radius:0 0 3px 3px;background:#a8c2ff}
+html.za-clean[data-theme="navy"] .premium-tabbar button[data-active="true"]>span:first-child{background:hsl(var(--brand) / .18)!important;box-shadow:inset 0 0 0 1px hsl(var(--brand) / .35)!important}
+html.za-clean[data-theme="navy"] .premium-tabbar button[data-active="true"]::before{content:"";position:absolute;top:-1px;left:24%;right:24%;height:3px;border-radius:0 0 3px 3px;background:hsl(var(--brand))}
 @media (prefers-reduced-motion:no-preference){html.za-clean[data-theme="navy"] .premium-tabbar button>span:first-child{transition:background-color .18s ease,box-shadow .18s ease}}
 html.za-clean[data-theme="navy"] .ai-panel-h,html.za-clean[data-theme="navy"] .recharts-default-tooltip{background:var(--c-solid-card)!important}
 html.za-clean[data-theme="navy"] :is(input:not([type=checkbox]):not([type=radio]),select,textarea,.input){background-color:rgba(255,255,255,.06)!important}
@@ -320,14 +356,14 @@ html.za-clean .premium-header .za-cat-pair-bar>button{flex:none}
   html.za-clean .premium-tabbar button>span:last-child{font-size:11px!important;letter-spacing:-.02em!important}
 }
 
-/* 6. 一套卡片：大卡圓角淺色 18px／深色 24px、內距 14px；卡片內小卡 12px */
-html.za-clean .premium-main :is(.premium-panel,.premium-asset-hero,.trend-radar-shell,.forma-expand-card,div.rounded-2xl,.premium-dashboard>.rounded-xl){border-radius:18px!important}
-html.za-clean[data-theme="navy"] .premium-main :is(.premium-panel,.premium-asset-hero,.trend-radar-shell,.forma-expand-card,div.rounded-2xl,.premium-dashboard>.rounded-xl){border-radius:24px!important}
-html.za-clean .premium-main :is(.premium-panel,.premium-asset-hero,.trend-radar-shell,div.rounded-2xl,.premium-dashboard>.rounded-xl){padding:14px!important}
-html.za-clean .premium-main :is(.premium-row,.forma-subcard,[data-backup-card],.trend-radar-card,.premium-tab-holdings .space-y-3>div.rounded-xl){border-radius:12px!important}
+/* 6. 一套卡片：大卡圓角 var(--radius)（10px）、內距 16px；卡片內小卡 calc(var(--radius) - 2px)（8px） */
+html.za-clean .premium-main :is(.premium-panel,.premium-asset-hero,.trend-radar-shell,.forma-expand-card,div.rounded-2xl,.premium-dashboard>.rounded-xl){border-radius:var(--radius)!important}
+html.za-clean[data-theme="navy"] .premium-main :is(.premium-panel,.premium-asset-hero,.trend-radar-shell,.forma-expand-card,div.rounded-2xl,.premium-dashboard>.rounded-xl){border-radius:var(--radius)!important}
+html.za-clean .premium-main :is(.premium-panel,.premium-asset-hero,.trend-radar-shell,div.rounded-2xl,.premium-dashboard>.rounded-xl){padding:16px!important}
+html.za-clean .premium-main :is(.premium-row,.forma-subcard,[data-backup-card],.trend-radar-card,.premium-tab-holdings .space-y-3>div.rounded-xl){border-radius:calc(var(--radius) - 2px)!important}
 
-/* 7. 按鈕：淺色一般按鈕圓角 12px、高 44px；深色維持膠囊，次要鈕（稍後）也是膠囊 */
-html.za-clean[data-theme="grey"] :is(.premium-main,[data-missed-days-banner],[data-closing-reminder-banner]) button:is(.rounded-lg,.rounded-md,.rounded-xl,.premium-add-button,.live-refresh-btn):not([role="tab"]){border-radius:12px!important;min-height:44px}
+/* 7. 按鈕：一般按鈕圓角 calc(var(--radius) - 2px)（8px）、高 44px */
+html.za-clean[data-theme="grey"] :is(.premium-main,[data-missed-days-banner],[data-closing-reminder-banner]) button:is(.rounded-lg,.rounded-md,.rounded-xl,.premium-add-button,.live-refresh-btn):not([role="tab"]){border-radius:calc(var(--radius) - 2px)!important;min-height:44px}
 html.za-clean:not([data-theme="grey"]) .forma-secondary-btn{border-radius:999px!important}
 
 /* 9. 展開／收起：同一個 chevron，展開時轉 180° */
@@ -342,10 +378,10 @@ html.za-clean:not([data-theme="grey"]) .forma-secondary-btn{border-radius:999px!
    跟 SI hub 同一套：淺色暖白頁面 #f1f0ec＋白卡、深色 #171717＋#232323（key 仍叫 navy／grey，
    沒手動選過就跟系統外觀＝跟隨系統；舊的 dark／light 值照舊對應）；藍色重點色不變；
    平面卡片、圓角 18、字體 -apple-system／PingFang TC／Noto Sans TC。 */
-html.za-clean{--c-font:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang TC","Noto Sans TC",sans-serif}
+html.za-clean{--c-font:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI","SF Pro Text","PingFang TC","Noto Sans TC",sans-serif}
 html.za-clean body,html.za-clean :is(button,input,select,textarea){font-family:var(--c-font)}
-html.za-clean[data-theme="navy"] .premium-main :is(.premium-panel,.premium-asset-hero,.trend-radar-shell,.forma-expand-card,div.rounded-2xl,.premium-dashboard>.rounded-xl){border-radius:18px!important}
-html.za-clean[data-theme="navy"] :is(.premium-panel,.premium-asset-hero,.premium-dashboard>.rounded-xl,.premium-tab>.space-y-2>div.rounded-2xl,.premium-tab>.space-y-3>div.rounded-2xl,.trend-radar-shell){border-color:rgba(255,255,255,.06)!important}
+html.za-clean[data-theme="navy"] .premium-main :is(.premium-panel,.premium-asset-hero,.trend-radar-shell,.forma-expand-card,div.rounded-2xl,.premium-dashboard>.rounded-xl){border-radius:var(--radius)!important}
+html.za-clean[data-theme="navy"] :is(.premium-panel,.premium-asset-hero,.premium-dashboard>.rounded-xl,.premium-tab>.space-y-2>div.rounded-2xl,.premium-tab>.space-y-3>div.rounded-2xl,.trend-radar-shell){border-color:rgba(255,255,255,.10)!important}
 html.za-clean .premium-tabbar{box-shadow:0 -1px 2px rgba(20,40,30,.03),0 -8px 24px rgba(20,40,30,.04)}
 
 /* Portfolio layout — scoped presentation only; reuse the existing theme tokens.
@@ -413,7 +449,7 @@ html.za-clean [data-forma-theme="portfolio"] .premium-tabbar>div{max-width:960px
 html.za-clean [data-forma-theme="portfolio"] .premium-tabbar button{min-height:56px!important;position:relative;gap:4px!important}
 html.za-clean [data-forma-theme="portfolio"] .premium-tabbar button>span:last-child{font-size:11px!important;line-height:16px!important}
 html.za-clean [data-forma-theme="portfolio"] .premium-tabbar button[data-active="true"]::before{
-  content:"";position:absolute;top:0;left:28%;right:28%;height:3px;border-radius:0 0 3px 3px;background:var(--c-accent);
+  content:"";position:absolute;top:0;left:28%;right:28%;height:3px;border-radius:0 0 3px 3px;background:hsl(var(--brand));
 }
 html.za-clean [data-forma-theme="portfolio"] .premium-ai-launcher{bottom:calc(76px + env(safe-area-inset-bottom,0px))!important}
 @media(max-width:359px){
@@ -441,11 +477,12 @@ html .live-q-sum{appearance:none;-webkit-appearance:none;border:0;background:tra
 html .live-q-sum::after{content:"";width:14px;height:14px;margin-top:4px;justify-self:end;background:var(--c-muted);opacity:.65;
   -webkit-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") center/14px 14px no-repeat;
   mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") center/14px 14px no-repeat}
-html .live-q-sum[aria-expanded="true"]::after{transform:rotate(180deg);opacity:1;background:var(--c-accent)}
-html .live-q-sum:active{background:color-mix(in srgb,var(--c-accent) 8%,transparent)!important}
+html .live-q-sum[aria-expanded="true"]::after{transform:rotate(180deg);opacity:1;background:hsl(var(--brand))}
+html .live-q-sum:hover{background:hsl(var(--muted) / .5)!important}
+html .live-q-sum:active{background:hsl(var(--brand) / .10)!important}
 @media (prefers-reduced-motion:no-preference){html .live-q-sum::after{transition:transform .18s ease,opacity .18s ease}}
-html .live-q-sum:focus-visible{outline:2px solid currentColor;outline-offset:2px;border-radius:8px}
-html .live-q-sym,html .live-q-price,html .live-q-chg{display:flex;flex-direction:column;font-size:15px;line-height:1.35;font-weight:650;min-width:0}
+html .live-q-sum:focus-visible{outline:2px solid hsl(var(--brand));outline-offset:2px;border-radius:calc(var(--radius) - 2px)}
+html .live-q-sym,html .live-q-price,html .live-q-chg{display:flex;flex-direction:column;font-size:15px;line-height:1.35;font-weight:650;min-width:0;font-variant-numeric:tabular-nums;font-feature-settings:"tnum" 1}
 html .live-q-price,html .live-q-chg{align-items:flex-end;text-align:right;white-space:nowrap}
 html .live-q-weight{font-size:12px;font-weight:500;line-height:1.4}
 html .live-q-sub{font-size:13px;margin-top:2px}
@@ -492,6 +529,9 @@ html.za-clean .premium-main{padding-bottom:calc(96px + 72px + env(safe-area-inse
 html.za-clean .premium-tabbar{opacity:1!important;-webkit-backdrop-filter:none!important;backdrop-filter:none!important}
 /* 深色選中分頁：只留膠囊底＋粗體白字，拿掉會疊在圖示上的頂端亮線。 */
 html.za-clean[data-theme="navy"] .premium-tabbar button[data-active="true"]::before{content:none!important;display:none!important}
+
+/* 偏好減少動態時停止所有互動過場 */
+@media (prefers-reduced-motion:reduce){html.za-clean :is(button,a,input,select,textarea,.live-q-sum,.premium-row){transition:none!important}}
 
 /* ════ AI 浮動按鈕：白貓鈴鐺吊牌（2026-11-11 設計 C；只改外觀） ════ */
 /* 60×60、位置沿用 .premium-ai-launcher 的 bottom 規則；圓底與圓形陰影拿掉，由 SVG 本身（米白貼紙邊＋深棕描邊）畫出外形。 */
