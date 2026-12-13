@@ -16,9 +16,10 @@ function load(store = {}) {
     "const COLORS = { sub: 'SUB', gain: 'GAIN', loss: 'LOSS' };",
     line("const HIDE_AMOUNTS_KEY = "), line("const AMOUNT_MASK = "), line("let HIDE_AMOUNTS = "), line("const maskAmt = "),
     line("const nfRaw = "), line("const nf = "),
-    line("const pnlTone = "), line("const pnlMark = "), line("const signedNf = "),
+    line("const pnlTone = "), line("const pnlMark = "), line("const pnlSign = "), line("const signedFixed = "),
+    line("const signedPct = "), line("const markSigned = "), line("const signedNf = "),
     block("function concentrationView(", "\n}\n"),
-    "this.api = { nf, nfRaw, maskAmt, pnlTone, pnlMark, signedNf, concentrationView, setHidden: (v) => { HIDE_AMOUNTS = v; } };",
+    "this.api = { nf, nfRaw, maskAmt, pnlTone, pnlMark, pnlSign, signedFixed, signedPct, markSigned, signedNf, concentrationView, setHidden: (v) => { HIDE_AMOUNTS = v; } };",
   ].join("\n"), { presets: ["react"] }).code;
   const ctx = { localStorage: { getItem: (k) => store[k] ?? null } };
   vm.runInNewContext(code, ctx);
@@ -32,6 +33,32 @@ test("漲跌：紅漲綠跌、0 與非數字是中性灰且沒有符號", () => 
   assert.equal(a.pnlMark(1), "▲"); assert.equal(a.pnlMark(-1), "▼"); assert.equal(a.pnlMark(0), "");
   assert.equal(a.signedNf(1234.4), "+1,234"); assert.equal(a.signedNf(-1234.6), "-1,235");
   assert.equal(a.signedNf(0), "0"); assert.equal(a.signedNf("x"), "—");
+  assert.equal(a.pnlSign(3), "+"); assert.equal(a.pnlSign(-3, "−"), "−"); assert.equal(a.pnlSign(0), "");
+  // 依顯示位數判斷：0.004% 顯示成 0.00% 就是平盤，不加 +、不加 ▲
+  assert.equal(a.signedPct(0.004), "0.00%"); assert.equal(a.signedPct(-0.004), "0.00%");
+  assert.equal(a.signedPct(1.234), "+1.23%"); assert.equal(a.signedPct(-1.235, 1), "-1.2%");
+  assert.equal(a.signedPct(null), "0.00%"); assert.equal(a.signedPct(undefined), "—");
+  assert.equal(a.markSigned(0, a.signedPct(0)), "0.00%"); assert.equal(a.markSigned(-2, "-2.00%"), "▼ -2.00%");
+});
+
+test("平盤：畫面上的漲跌不再用 >= 0 判兩態，走勢線平盤不畫成上漲色", () => {
+  const panel = block("function LivePricePanel(", "\n}\n");
+  assert.doesNotMatch(panel, />= ?0 \? "[+▲]/);
+  assert.match(panel, /tone=\{pnlTone\(portfolioDayDelta\)\}/);
+  assert.match(panel, /\{pnlSign\(Math\.round\(diff\)\)\}NT\$ \{maskAmt\(formatNtdPrice\(Math\.abs\(diff\), 0\)\)\}/, "較昨日的負號留在遮罩外");
+  for (const fn of ["function MiniSparkline(", "function SessionSparkline("]) {
+    const sp = block(fn, "\n}\n");
+    assert.match(sp, /const stroke=tone \|\| pnlTone\(delta\);/);
+    assert.doesNotMatch(sp, /up\?COLORS\.gain/);
+  }
+  for (const fn of ["function PeriodStat(", "function DailyRecordCard(", "function DividendReport("]) assert.doesNotMatch(block(fn, "\n}\n"), />= ?0 \? "\+"/);
+});
+
+test("隱藏金額：公開市場數據（融資融券張數）不遮，股數一律遮", () => {
+  assert.match(src, /\{nfRaw\(r\.margin\.marginBal\)\}/);
+  assert.match(src, /\{nfRaw\(r\.margin\.shortBal\)\}/);
+  assert.match(src, /\{maskAmt\(Number\(t\.shares\)\.toLocaleString/);
+  assert.match(src, /\{maskAmt\(Number\(d\.shares\)\.toLocaleString/);
 });
 
 test("隱藏金額：localStorage 是 1 時一載入就遮；nfRaw 永遠是真數字", () => {
@@ -49,8 +76,12 @@ test("隱藏金額：存檔的收盤報告與 AI 工具文字只用 nfRaw，不�
   const report = block("  const buildAndAsk = async (force = false) => {", "await saveKey(reportKeyFor(day), saved);");
   const ai = src.slice(src.indexOf("// ---------------- AI 聊天/問答（浮動按鈕"), src.indexOf("function cleanAiDisplayText(text) {"));
   for (const part of [report, ai]) assert.doesNotMatch(part, /(?<![\w.])nf\(/);
-  assert.match(html, /localStorage\.getItem\("zaHideAmounts"\) === "1"\) root\.setAttribute\("data-hide-amounts", "1"\)/);
-  assert.ok(html.indexOf('data-hide-amounts') < html.indexOf('<script src="/app.js'), "head script runs before the app");
+  // 不閃現靠的是 app.js 載入時就讀 localStorage（第一次 render 前），不需要 <html> 屬性
+  assert.doesNotMatch(html, /data-hide-amounts/);
+  assert.doesNotMatch(src, /^\s*HIDE_AMOUNTS = hideAmounts;/m, "render 期間不改全域變數");
+  const toggle = block("  const toggleHideAmounts = () => {", "\n  };");
+  assert.ok(toggle.indexOf("HIDE_AMOUNTS = next") < toggle.indexOf("setHideAmounts(next)"));
+  assert.doesNotMatch(toggle, /setHideAmounts\(\(/, "localStorage 不寫在 setState updater 裡");
   assert.match(src, /aria-pressed=\{hidden \? "true" : "false"\}/);
 });
 

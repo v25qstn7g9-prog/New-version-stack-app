@@ -29,7 +29,7 @@ html.za-clean{
   --secondary:240 4.8% 95.9%;--accent:240 4.8% 95.9%;
   --destructive:0 84.2% 60.2%;
   /* 品牌色偏藍青（v2.1，避開綠跌）：--brand #0891b2 只給圖示與大字；文字與按鈕用 --brand-ink #0e7490（白 5.36:1、暖白 4.70:1）；hover #155e75 */
-  --brand:192 91% 36%;--brand-ink:192 82% 31%;--brand-btn-hover:194 70% 27%;--brand-foreground:0 0% 100%;
+  --brand:192 91% 36%;--brand-ink:193 82% 31%;--brand-btn-hover:194 70% 27%;--brand-foreground:0 0% 100%;
   --radius:0.625rem;
   --shadow-sm:0 1px 2px rgb(0 0 0/.05);
   --shadow-md:0 4px 6px -1px rgb(0 0 0/.1),0 2px 4px -2px rgb(0 0 0/.1);
@@ -337,7 +337,7 @@ html.za-clean .premium-tab-trades select.input{
 html.za-clean .forma-tap{min-height:44px!important}
 html.za-clean .forma-tap[role="tab"]{min-width:44px}
 html.za-clean .forma-check-row{min-height:44px}
-html.za-clean .premium-header :is(#themeToggle,.za-lang-toggle),
+html.za-clean .premium-header :is(#themeToggle,#hideAmountsToggle,.za-lang-toggle),
 html.za-clean .premium-header .za-cat-pair-bar :is(button.za-pair-pause,button.za-cat-control){
   position:relative!important;isolation:isolate;min-height:44px!important;
   background:transparent!important;border-color:transparent!important;--forma-pill-h:30px;
@@ -346,12 +346,12 @@ html.za-clean .premium-header :is(#themeToggle,#hideAmountsToggle).za-theme-togg
 html.za-clean .premium-header .za-lang-toggle{--forma-pill-h:32px}
 html.za-clean .premium-header .za-cat-pair-bar :is(button.za-pair-pause,button.za-cat-control){--forma-pill-line:currentColor;min-width:44px!important;padding:0 10px!important}
 html.za-clean .premium-header .za-cat-pair-bar button.za-cat-control{--forma-pill-h:34px}
-html.za-clean .premium-header :is(#themeToggle,.za-lang-toggle)::before,
+html.za-clean .premium-header :is(#themeToggle,#hideAmountsToggle,.za-lang-toggle)::before,
 html.za-clean .premium-header .za-cat-pair-bar :is(button.za-pair-pause,button.za-cat-control)::before{
   content:"";position:absolute;left:0;right:0;top:50%;height:var(--forma-pill-h);transform:translateY(-50%);
   border:1px solid var(--forma-pill-line);border-radius:999px;background:var(--forma-pill-bg);z-index:-1;pointer-events:none}
-html.za-clean .premium-header #themeToggle::before{left:7px;right:7px}
-html.za-clean[data-theme="navy"] .premium-header :is(#themeToggle,.za-lang-toggle),
+html.za-clean .premium-header :is(#themeToggle,#hideAmountsToggle)::before{left:7px;right:7px}
+html.za-clean[data-theme="navy"] .premium-header :is(#themeToggle,#hideAmountsToggle,.za-lang-toggle),
 html.za-clean[data-theme="navy"] .premium-header .za-cat-pair-bar :is(button.za-pair-pause,button.za-cat-control){--forma-pill-line:transparent;--forma-pill-bg:rgba(255,255,255,.12)}
 /* 小貓列：說明字可以換行，三顆按鈕固定同一行（320px 標題區不再多出第 3 行） */
 html.za-clean .premium-header .za-cat-pair-bar{flex-wrap:nowrap!important;gap:6px!important}
@@ -545,6 +545,8 @@ html.za-clean .za-more-backdrop{position:fixed;inset:0;z-index:70;background:rgb
 html.za-clean .za-more-sheet{position:fixed;z-index:71;right:max(12px,env(safe-area-inset-right,0px));left:auto;width:min(240px,calc(100vw - 24px));
   bottom:calc(var(--forma-m-tab,58px) + env(safe-area-inset-bottom,0px) + 8px);display:flex;flex-direction:column;gap:2px;padding:6px;
   background:var(--c-card);color:var(--c-ink);border:1px solid var(--c-line);border-radius:14px;box-shadow:0 8px 24px rgba(15,23,42,.18)}
+html.za-clean[data-theme="navy"] .za-more-backdrop{background:rgba(0,0,0,.55)}
+html.za-clean[data-theme="navy"] .za-more-sheet{box-shadow:0 12px 32px rgba(0,0,0,.6),0 0 0 1px rgba(255,255,255,.06)}
 html.za-clean .za-more-item{display:flex;align-items:center;gap:12px;min-height:48px;padding:0 14px;border-radius:10px;font-size:15px;font-weight:500;
   color:var(--c-ink);background:transparent;text-align:left}
 html.za-clean .za-more-item svg{color:var(--c-muted)}

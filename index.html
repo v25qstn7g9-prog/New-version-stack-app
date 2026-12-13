@@ -26,8 +26,6 @@
       window.zaGetTheme = function () { return root.getAttribute("data-theme") === "grey" ? "grey" : "navy"; };
       window.zaSetTheme = function (t) { t = t === "grey" ? "grey" : "navy"; try { localStorage.setItem(K, t); localStorage.setItem(KS, sysTheme()); } catch (e) {} apply(t); };
       apply(saved() || sysTheme());
-      /* 隱藏金額（v2.1）：畫面畫出來之前先標上，重新整理不會先閃出金額 */
-      try { if (localStorage.getItem("zaHideAmounts") === "1") root.setAttribute("data-hide-amounts", "1"); } catch (e) {}
       if (mq) { var onSys = function () { try { localStorage.removeItem(K); localStorage.removeItem(KS); } catch (e) {} apply(sysTheme()); }; if (mq.addEventListener) mq.addEventListener("change", onSys); else if (mq.addListener) mq.addListener(onSys); }
     })();
   </script>
@@ -896,7 +894,7 @@
       line-height:17px!important;
     }
 </style>
-  <link rel="stylesheet" href="/clean.css?v=ui-v21-1" />
+  <link rel="stylesheet" href="/clean.css?v=ui-v21-2" />
 
   <script>
     /* boot-error-start */
@@ -944,7 +942,7 @@
   <div id="root"></div>
   <div id="boot-error"></div>
 
-  <script src="/app.js?v=18"></script>
+  <script src="/app.js?v=19"></script>
   <script src="/za-cat.js?v=17" defer></script>
   <script src="/clean-ui.js?v=4" defer></script>
 </body>

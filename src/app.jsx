@@ -276,6 +276,7 @@ const UI_EN = {
   "今日 vs 大盤": "Today vs Market",
   "贏大盤": "Beat Market",
   "輸大盤": "Lag Market",
+  "與大盤持平": "Even with market",
   "AI 今日／明日趨勢雷達": "AI Today / Tomorrow Trend Radar",
   "今日": "Today",
   "明日": "Tomorrow",
@@ -529,6 +530,8 @@ const UI_EN = {
   "收起市值明細": "Hide market value details",
   "市值": "Value",
   "上升趨勢": "Uptrend",
+  "持平": "Flat",
+  "與計畫同步": "On plan",
   "下降趨勢": "Downtrend",
   "抓取失敗（來源可能暫時壅塞），稍後再試或改用券商 App 查詢": "Fetch failed (source may be busy). Try again later or check via your broker's app.",
   "會跳到「每日紀錄」並自動填好台股市值，美股記得手動補上再儲存": "This jumps to Daily Record and fills in the TW value automatically — remember to add the US value before saving.",
@@ -855,6 +858,11 @@ const pf = (n) => `${n > 0 ? "+" : ""}${(n ?? 0).toFixed(2)}%`;
 // 漲跌顯示（v2.1）：紅漲綠跌、平盤中性灰；另加 ▲▼，不靠顏色也分得出方向。
 const pnlTone = (v) => { const n = Number(v); return !Number.isFinite(n) || n === 0 ? COLORS.sub : n > 0 ? COLORS.gain : COLORS.loss; };
 const pnlMark = (v) => { const n = Number(v); return !Number.isFinite(n) || n === 0 ? "" : n > 0 ? "▲" : "▼"; };
+const pnlSign = (v, minus = "-") => { const n = Number(v); return !Number.isFinite(n) || n === 0 ? "" : n > 0 ? "+" : minus; };
+// 依顯示位數判斷正負：0.004% 四捨五入成 0.00 時算平盤，不顯示 +。
+const signedFixed = (v, d = 2) => { const r = Number(Number(v).toFixed(d)); return Number.isFinite(r) ? `${pnlSign(r)}${Math.abs(r).toFixed(d)}` : "—"; };
+const signedPct = (v, d = 2) => { const t = signedFixed(v, d); return t === "—" ? t : `${t}%`; };
+const markSigned = (v, text) => { const m = pnlMark(v); return m ? `${m} ${text}` : text; };
 const signedNf = (v) => { const n = Math.round(Number(v)); return !Number.isFinite(n) ? "—" : `${n > 0 ? "+" : n < 0 ? "-" : ""}${nf(Math.abs(n))}`; };
 function PnlMark({ v }) { const m = pnlMark(v); return m ? <span className="za-pnl-mark" aria-hidden="true">{m}</span> : null; }
 
@@ -1750,15 +1758,12 @@ function AssetTracker() {
   });
   UI_SHOW_ENGLISH = showEnglish;
   const [hideAmounts, setHideAmounts] = useState(HIDE_AMOUNTS);
-  HIDE_AMOUNTS = hideAmounts;
+  // 全域旗標在事件處理裡先改好，下一次 render 的 nf／maskAmt 才會讀到新值。
   const toggleHideAmounts = () => {
-    setHideAmounts((prev) => {
-      const next = !prev;
-      try { localStorage.setItem(HIDE_AMOUNTS_KEY, next ? "1" : "0"); } catch {}
-      if (next) document.documentElement.setAttribute("data-hide-amounts", "1");
-      else document.documentElement.removeAttribute("data-hide-amounts");
-      return next;
-    });
+    const next = !HIDE_AMOUNTS;
+    HIDE_AMOUNTS = next;
+    try { localStorage.setItem(HIDE_AMOUNTS_KEY, next ? "1" : "0"); } catch {}
+    setHideAmounts(next);
   };
   const toggleBilingual = () => {
     setShowEnglish((prev) => {
@@ -3733,11 +3738,11 @@ function MiniSparkline({ values, width=120, height=18, tone=null, showArea=true,
   });
   const coords=xy.map(p=>`${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ");
   const areaCoords=`0,${height} ${coords} ${width},${height}`;
-  const up=pts[pts.length-1]>=pts[0];
-  const stroke=tone || (up?COLORS.gain:COLORS.loss);
+  const delta=pts[pts.length-1]-pts[0];
+  const stroke=tone || pnlTone(delta);
   const last=xy[xy.length-1];
   return (
-    <svg width="100%" height={height} viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" aria-label={uiText(up?"上升趨勢":"下降趨勢")}>
+    <svg width="100%" height={height} viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" aria-label={uiText(delta>0?"上升趨勢":delta<0?"下降趨勢":"持平")}>
       {showArea && <polygon points={areaCoords} fill={stroke} opacity="0.09" />}
       <polyline points={coords} fill="none" stroke={stroke} strokeWidth="1.8" vectorEffect="non-scaling-stroke" strokeLinecap="round" strokeLinejoin="round" />
       {showDot && <circle cx={last.x} cy={last.y} r="2.2" fill={stroke} stroke={COLORS.panel} strokeWidth="1" vectorEffect="non-scaling-stroke" />}
@@ -3776,8 +3781,8 @@ function SessionSparkline({ points, baseline=null, width=300, height=34, tone=nu
   const xy=raw.map(p=>({x:xFor(p.minute),y:yFor(p.value),value:p.value}));
   const coords=xy.map(p=>`${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ");
   const first=raw[0].value,lastValue=raw[raw.length-1].value;
-  const up=Number.isFinite(base)&&base>0?lastValue>=base:lastValue>=first;
-  const stroke=tone || (up?COLORS.gain:COLORS.loss);
+  const delta=Number.isFinite(base)&&base>0?lastValue-base:lastValue-first;
+  const stroke=tone || pnlTone(delta);
   const last=xy[xy.length-1];
   const baseY=Number.isFinite(base)&&base>0?yFor(base):null;
   const closeX=xFor(closeMin);
@@ -3788,7 +3793,7 @@ function SessionSparkline({ points, baseline=null, width=300, height=34, tone=nu
   // on the narrower per-holding charts, ran "13:30" into "14:00".
   return (
     <div style={{ position:"relative", width:"100%", height }}>
-      <svg width="100%" height={height} viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" aria-label={uiText(up?"上升趨勢":"下降趨勢")}>
+      <svg width="100%" height={height} viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" aria-label={uiText(delta>0?"上升趨勢":delta<0?"下降趨勢":"持平")}>
         {baseY!=null&&<line x1="0" y1={baseY} x2={width} y2={baseY} stroke={COLORS.sub} strokeWidth="1" strokeDasharray="3 3" opacity="0.5" vectorEffect="non-scaling-stroke" />}
         <line x1={closeX} y1="1" x2={closeX} y2={plotBottom} stroke={COLORS.sub} strokeWidth="0.8" strokeDasharray="2 3" opacity="0.25" vectorEffect="non-scaling-stroke" />
         <polyline points={coords} fill="none" stroke={stroke} strokeWidth="1.8" vectorEffect="non-scaling-stroke" strokeLinecap="round" strokeLinejoin="round" />
@@ -4128,9 +4133,9 @@ function LivePricePanel({ holdings, usLive, onFillDailyTw, yesterdayTwValue, yes
     return complete?{ts:Number(p?.ts),value:total}:null;
   }).filter(p=>p && Number.isFinite(p.ts) && Number.isFinite(p.value) && p.value>0), quoteComplete ? totalValue : null);
   const indexSpark = withLive(sparkFor("TAIEX"), hasMarketIndex && !marketIndex?.isStale ? indexPrice : null);
-  const portfolioDayUp = rowDay ? rowDay.change >= 0 : yesterdayTwValue != null
-    ? totalValue >= Number(yesterdayTwValue || 0) + Number(yesterdayUsValue || 0)
-    : (portfolioSpark.length>1 ? portfolioSpark[portfolioSpark.length-1].value >= portfolioSpark[0].value : true);
+  const portfolioDayDelta = rowDay ? rowDay.change : yesterdayTwValue != null
+    ? totalValue - (Number(yesterdayTwValue || 0) + Number(yesterdayUsValue || 0))
+    : (portfolioSpark.length>1 ? portfolioSpark[portfolioSpark.length-1].value - portfolioSpark[0].value : 0);
 
   const recordToday = () => {
     if (!onFillDailyTw) return;
@@ -4187,18 +4192,18 @@ function LivePricePanel({ holdings, usLive, onFillDailyTw, yesterdayTwValue, yes
                 <span className="live-q-sym"><UiLabel zh="加權指數" /></span>
                 <span className="live-q-price mono">{formatQuotePrice(indexPrice)}</span>
                 <span className="live-q-chg mono" style={{ color: pnlTone(indexChange) }}>
-                  {indexChange >= 0 ? "▲" : "▼"} {indexChangePct >= 0 ? "+" : ""}{indexChangePct.toFixed(2)}%
+                  {markSigned(indexChange, signedPct(indexChangePct))}
                 </span>
               </button>
               <div className="flex justify-between items-baseline gap-2 mono live-q-sub">
                 {indexPrevCloseOk ? (
                   <span style={{ color: pnlTone(indexChange) }}>
-                    <UiLabel zh="漲跌" inline /> {indexChange >= 0 ? "+" : "−"}{fmt2(Math.abs(indexChange))} <UiLabel zh="點" inline />
+                    <UiLabel zh="漲跌" inline /> {pnlSign(indexChange, "−")}{fmt2(Math.abs(indexChange))} <UiLabel zh="點" inline />
                   </span>
                 ) : <span />}
                 {vsMarketPct != null && (
                   <span style={{ color: pnlTone(vsMarketPct) }}>
-                    <UiLabel zh={vsMarketPct >= 0 ? "贏大盤" : "輸大盤"} inline /> {vsMarketPct >= 0 ? "+" : ""}{vsMarketPct.toFixed(2)}%
+                    <UiLabel zh={Number(vsMarketPct.toFixed(2)) > 0 ? "贏大盤" : Number(vsMarketPct.toFixed(2)) < 0 ? "輸大盤" : "與大盤持平"} inline /> {signedPct(vsMarketPct)}
                   </span>
                 )}
               </div>
@@ -4242,8 +4247,8 @@ function LivePricePanel({ holdings, usLive, onFillDailyTw, yesterdayTwValue, yes
                     {r.isUS && quoteNtd(r, r.price) != null && <span className="live-q-weight" style={{ color: COLORS.sub }}>≈ NT$ {formatNtdPrice(quoteNtd(r, r.price))}</span>}
                   </span>
                   <span className="live-q-chg mono" style={{ color: tone }}>
-                    {stalePending ? <UiLabel zh="待更新" /> : r.prevCloseOk ? <>{r.chgPct >= 0 ? "+" : ""}{r.chgPct.toFixed(2)}%</> : "—"}
-                    {!r.quoteIsStale && r.prevCloseOk && <span className="live-q-weight" data-live-amount style={{ color: tone }}>{r.chg >= 0 ? "+" : "-"}{maskAmt(pnl.text)}</span>}
+                    {stalePending ? <UiLabel zh="待更新" /> : r.prevCloseOk ? <>{signedPct(r.chgPct)}</> : "—"}
+                    {!r.quoteIsStale && r.prevCloseOk && <span className="live-q-weight" data-live-amount style={{ color: tone }}>{pnlSign(r.chg)}{maskAmt(pnl.text)}</span>}
                   </span>
                 </button>
                 {rowSpark.length >= 2 && (
@@ -4265,7 +4270,7 @@ function LivePricePanel({ holdings, usLive, onFillDailyTw, yesterdayTwValue, yes
                   <div className="text-right">
                     <div style={{ color: COLORS.sub }}><UiLabel zh="漲跌" inline /></div>
                     <div style={{ color: tone }}>
-                      {stalePending ? <UiLabel zh="待更新" /> : r.prevCloseOk ? <>{r.chg >= 0 ? "▲ +" : "▼ -"}{quotePriceText(Math.abs(r.chg), r.isUS)}</> : "—"}
+                      {stalePending ? <UiLabel zh="待更新" /> : r.prevCloseOk ? <>{markSigned(r.chg, `${pnlSign(r.chg)}${quotePriceText(Math.abs(r.chg), r.isUS)}`)}</> : "—"}
                     </div>
                   </div>
                   <div className="text-right">
@@ -4310,18 +4315,17 @@ function LivePricePanel({ holdings, usLive, onFillDailyTw, yesterdayTwValue, yes
               const recBase = Number(yesterdayTwValue || 0) + Number(yesterdayUsValue || 0);
               const diff = rowDay ? rowDay.change : totalValue - recBase;
               const diffPct = rowDay ? rowDay.pct : recBase ? (diff / recBase) * 100 : 0;
-              const dUp = diff >= 0;
               return (
                 <div className="flex justify-between items-baseline gap-2 text-[11px] mono mt-0.5" data-day-change={rowDay ? "quotes" : "record"}>
                   <span style={{ color: pnlTone(diff) }}>
-                    {UI_SHOW_ENGLISH ? "vs yesterday " : "較昨日 "}{dUp ? "+" : ""}NT$ {maskAmt(formatNtdPrice(diff, 0))}（{dUp ? "+" : ""}{diffPct.toFixed(2)}%）
+                    {UI_SHOW_ENGLISH ? "vs yesterday " : "較昨日 "}{pnlSign(Math.round(diff))}NT$ {maskAmt(formatNtdPrice(Math.abs(diff), 0))}（{signedPct(diffPct)}）
                   </span>
                   <span style={{ color: COLORS.sub }}>{rowDay ? (UI_SHOW_ENGLISH ? "At yesterday's close " : "昨收市值 ") : (UI_SHOW_ENGLISH ? "Yesterday " : "昨日 ")}NT$ {maskAmt(formatNtdPrice(rowDay ? rowDay.base : recBase, 0))}</span>
                 </div>
               );
             })()}
             <div className="h-[24px] mt-1 opacity-85">
-              <SessionSparkline points={portfolioSpark} baseline={(Number(yesterdayTwValue || 0) + Number(yesterdayUsValue || 0))} width={300} height={24} tone={portfolioDayUp?COLORS.gain:COLORS.loss} />
+              <SessionSparkline points={portfolioSpark} baseline={(Number(yesterdayTwValue || 0) + Number(yesterdayUsValue || 0))} width={300} height={24} tone={pnlTone(portfolioDayDelta)} />
             </div>
             </>)}
           </div>
@@ -6126,14 +6130,14 @@ function TrendRadar({ holdings, embedded = false, onAddHolding = null }) {
         <div className="trend-radar-card trend-radar-global rounded-xl px-3 py-2 text-[9px] mono" style={{background:COLORS.bg,border:"1px solid "+COLORS.panelBorder,color:COLORS.sub}}>
           <div className="flex justify-between"><span><UiLabel zh="隔夜訊號" /></span><span><UiLabel zh={globalRow?"已取得":"資料累積中"} /></span></div>
           <div className="trend-radar-global-row flex justify-between mt-0.5">
-            <span><UiLabel zh="台指近月" inline /> {globalRow?.txfPct!=null?(globalRow.txfPct>=0?"+":"")+globalRow.txfPct.toFixed(2)+"%":"—"}</span>
+            <span><UiLabel zh="台指近月" inline /> {globalRow?.txfPct!=null?signedPct(globalRow.txfPct):"—"}</span>
             <span>{globalRow?.txfPrice!=null?globalRow.txfPrice.toLocaleString("zh-TW"):"—"}{globalRow?.txfExpiry?" · "+globalRow.txfExpiry:""}</span>
             <span><UiLabel zh={globalRow?.txfSession==="after_hours"?"夜盤":"日盤"} /></span>
           </div>
           <div className="trend-radar-global-row flex justify-between mt-0.5">
-            <span><UiLabel zh="S&P500" inline /> {globalRow?.spxPct!=null?(globalRow.spxPct>=0?"+":"")+globalRow.spxPct.toFixed(2)+"%":"—"}</span>
-            <span><UiLabel zh="費半SOX" inline /> {globalRow?.soxPct!=null?(globalRow.soxPct>=0?"+":"")+globalRow.soxPct.toFixed(2)+"%":"—"}</span>
-            <span><UiLabel zh="美元/台幣" inline /> {globalRow?.usdtwdPct!=null?(globalRow.usdtwdPct>=0?"+":"")+globalRow.usdtwdPct.toFixed(2)+"%":"—"}</span>
+            <span><UiLabel zh="S&P500" inline /> {globalRow?.spxPct!=null?signedPct(globalRow.spxPct):"—"}</span>
+            <span><UiLabel zh="費半SOX" inline /> {globalRow?.soxPct!=null?signedPct(globalRow.soxPct):"—"}</span>
+            <span><UiLabel zh="美元/台幣" inline /> {globalRow?.usdtwdPct!=null?signedPct(globalRow.usdtwdPct):"—"}</span>
           </div>
         </div>
         {marketRow&&(()=>{
@@ -6145,7 +6149,7 @@ function TrendRadar({ holdings, embedded = false, onAddHolding = null }) {
             <div className="trend-radar-card-head">
               <div className="min-w-0">
                 <div className="text-xs font-bold mono">TAIEX <span className="font-normal" style={{color:COLORS.sub}}><UiLabel zh="加權指數" /></span></div>
-                <div className="trend-radar-current text-[9px]" style={{color:COLORS.sub}}><UiLabel zh="目前" inline /> {marketRow.indexPct>=0?"+":""}{marketRow.indexPct.toFixed(2)}%</div>
+                <div className="trend-radar-current text-[9px]" style={{color:COLORS.sub}}><UiLabel zh="目前" inline /> {signedPct(marketRow.indexPct)}</div>
               </div>
               <div className="text-right flex-shrink-0">
                 <div className="text-[8px]" style={{color:COLORS.sub}}><UiLabel zh="盤中狀態" /></div>
@@ -6189,7 +6193,7 @@ function TrendRadar({ holdings, embedded = false, onAddHolding = null }) {
             <div className="trend-radar-card-head">
               <div className="min-w-0">
                 <div className="text-xs font-bold mono">{r.symbol}<span className="ml-1 font-normal" style={{color:COLORS.sub}}>{r.name}</span></div>
-                <div className="trend-radar-current text-[9px]" style={{color:COLORS.sub}}><UiLabel zh="目前" inline /> {r.stockPct>=0?"+":""}{r.stockPct.toFixed(2)}%</div>
+                <div className="trend-radar-current text-[9px]" style={{color:COLORS.sub}}><UiLabel zh="目前" inline /> {signedPct(r.stockPct)}</div>
               </div>
               <div className="text-right flex-shrink-0">
                 <div className="text-[8px]" style={{color:COLORS.sub}}><UiLabel zh="盤中狀態" /></div>
@@ -6221,7 +6225,7 @@ function TrendRadar({ holdings, embedded = false, onAddHolding = null }) {
               <div className="flex justify-between"><span><UiLabel zh="KD 月線" /></span><span>{kdCell(r.kdMonthly)}</span></div>
               <div className="flex justify-between"><span><UiLabel zh="隔夜曝險係數（對TAIEX的beta）" /></span><span>{tomorrowMap[r.symbol]?.factors?.beta!=null?tomorrowMap[r.symbol].factors.beta.toFixed(2):"—"}</span></div>
               <div className="flex justify-between"><span>RVOL</span><span>{r.volumePrice?.rvol!=null?r.volumePrice.rvol.toFixed(2)+"x":"累積中"}</span></div>
-              <div className="flex justify-between"><span>VWAP</span><span>{r.volumePrice?.vwap!=null?"NT$ "+formatNtdPrice(r.volumePrice.vwap)+" ("+(r.volumePrice.distPct>=0?"+":"")+r.volumePrice.distPct.toFixed(2)+"%)":"累積中"}</span></div>
+              <div className="flex justify-between"><span>VWAP</span><span>{r.volumePrice?.vwap!=null?"NT$ "+formatNtdPrice(r.volumePrice.vwap)+" ("+signedPct(r.volumePrice.distPct)+")":"累積中"}</span></div>
               <div className="flex justify-between"><span><UiLabel zh={r.breadthSource==="market"?"全市場上漲廣度":"持股上漲廣度"} /></span><span>{(r.breadth*100).toFixed(0)}%</span></div>
             </div>
             {r.flows.length>0&&<div className="mt-1.5 pt-1.5 text-[9px] mono" style={{color:COLORS.sub,borderTop:"1px solid "+COLORS.panelBorder}}>
@@ -6231,11 +6235,11 @@ function TrendRadar({ holdings, embedded = false, onAddHolding = null }) {
             </div>}
             {r.margin&&<div className="mt-1.5 pt-1.5 text-[9px] mono" style={{color:COLORS.sub,borderTop:"1px solid "+COLORS.panelBorder}}>
               {(()=>{
-                const sp=(v)=>v==null?"—":(v>=0?"+":"")+v.toFixed(1)+"%";
+                const sp=(v)=>v==null?"—":signedPct(v,1);
                 return <>
-                  <div className="flex justify-between"><span><UiLabel zh="融資餘額（張）" /></span><span>{nf(r.margin.marginBal)}</span></div>
+                  <div className="flex justify-between"><span><UiLabel zh="融資餘額（張）" /></span><span>{nfRaw(r.margin.marginBal)}</span></div>
                   <div className="flex justify-between"><span><UiLabel zh="融資 1/3日增減" /></span><span>{sp(r.margin.chg1)} / {sp(r.margin.chg3)}</span></div>
-                  <div className="flex justify-between"><span><UiLabel zh="融券餘額／券資比" /></span><span>{nf(r.margin.shortBal)} / {r.margin.shortRatio==null?"—":r.margin.shortRatio.toFixed(1)+"%"}</span></div>
+                  <div className="flex justify-between"><span><UiLabel zh="融券餘額／券資比" /></span><span>{nfRaw(r.margin.shortBal)} / {r.margin.shortRatio==null?"—":r.margin.shortRatio.toFixed(1)+"%"}</span></div>
                   <div className="mt-0.5 leading-snug"><UiLabel zh="融資融券只記錄、尚未計入機率，累積樣本後由因子回測驗證" /></div>
                 </>;
               })()}
@@ -7713,47 +7717,55 @@ function ConcentrationCard({ token }) {
       if (idle) window.cancelIdleCallback?.(handle); else clearTimeout(handle);
     };
   }, [token, attempt]);
-  if (!token || view.kind === "hidden") return null;
-  const pct = (v) => (Number.isFinite(Number(v)) ? `${Number(v).toFixed(1)}%` : "—");
+  // 第一次讀取時先不佔版面：token 無效（401）會直接隱藏，不會先閃「讀取中」再消失。重試時才顯示讀取中。
+  if (!token || view.kind === "hidden" || (view.kind === "loading" && attempt === 0)) return null;
+  const M = (en, zh) => UI_SHOW_ENGLISH ? en : zh;
+  const pct = (v) => (v != null && Number.isFinite(Number(v)) ? `${Number(v).toFixed(1)}%` : "—");
   const stamp = taipeiStamp(view.asOf);
+  const missingText = () => {
+    const list = view.missing.slice(0, 4).join(M(", ", "、"));
+    const more = view.missing.length > 4 ? M(` and ${view.missing.length - 4} more`, ` 等 ${view.missing.length} 項`) : "";
+    return M(`Not enough data: ${list}${more} have no quote yet, so weights are not calculated.`, `資料不足：${list}${more}缺少報價，先不算比例。`);
+  };
+  const insufficientText = () => {
+    if (view.reason === "incomplete_valuation") return view.missing.length ? missingText() : M("Not enough data: some holdings have no quote yet, so weights are not calculated.", "資料不足：部分持股缺少報價，先不算比例。");
+    if (view.reason === "no_holdings") return M("Not enough data: the synced data has no holdings yet.", "資料不足：同步資料裡還沒有持股。");
+    if (view.reason === "expired") return M("Synced data is over 14 days old. It syncs again while the app is open.", "同步資料超過 14 天沒更新，App 開著時會自動重新同步。");
+    if (view.reason === "token_mismatch") return M("This device's sync token differs from the one that uploaded recently. Check Plan → Z∞ Sync.", "這台裝置的同步 token 和最近上傳的不同，請到「計畫 → Z∞ 同步」確認。");
+    return M("Holdings have not been synced yet. Turn on Plan → Z∞ Sync.", "還沒有同步過持股資料，請到「計畫 → Z∞ 同步」開啟。");
+  };
   return (
     <section className="za-conc-card rounded-xl px-3.5 py-3" data-concentration={view.kind} aria-live="polite"
       style={{ background: COLORS.panel, border: `1px solid ${COLORS.panelBorder}` }}>
       <div className="flex items-baseline justify-between gap-3">
         <h3 className="text-sm font-semibold" style={{ color: COLORS.text }}><UiLabel zh="持股集中度" inline /></h3>
-        {stamp && <span className="text-[11px] mono" style={{ color: COLORS.sub }}>資料時間 {stamp}</span>}
+        {stamp && <span className="text-[11px] mono" style={{ color: COLORS.sub }}>{M("As of", "資料時間")} {stamp}</span>}
       </div>
-      {view.kind === "loading" && <p className="text-[12px] mt-1.5" style={{ color: COLORS.sub }}>讀取中…</p>}
+      {view.kind === "loading" && <p className="text-[12px] mt-1.5" style={{ color: COLORS.sub }}>{M("Loading…", "讀取中…")}</p>}
       {view.kind === "error" && (
         <div className="flex items-center justify-between gap-3 mt-1.5">
-          <p className="text-[12px]" style={{ color: COLORS.sub }}>暫時讀不到集中度，其他數字不受影響。</p>
+          <p className="text-[12px]" style={{ color: COLORS.sub }}>{M("Concentration is unavailable right now. Other numbers are not affected.", "暫時讀不到集中度，其他數字不受影響。")}</p>
           <button type="button" className="forma-tap text-[12px] font-semibold px-3 rounded-lg" style={{ color: COLORS.gold, minHeight: 44 }}
-            onClick={() => setAttempt((n) => n + 1)}>重試</button>
+            onClick={() => setAttempt((n) => n + 1)}>{M("Retry", "重試")}</button>
         </div>
       )}
-      {view.kind === "insufficient" && (
-        <p className="text-[12px] mt-1.5" style={{ color: COLORS.sub }}>
-          {view.reason === "incomplete_valuation" && view.missing.length
-            ? `資料不足：${view.missing.slice(0, 4).join("、")}${view.missing.length > 4 ? ` 等 ${view.missing.length} 項` : ""}缺少報價，先不算比例。`
-            : view.reason === "no_holdings" ? "資料不足：同步資料裡還沒有持股。" : "資料不足：還沒有同步過持股資料。"}
-        </p>
-      )}
+      {view.kind === "insufficient" && <p className="text-[12px] mt-1.5" style={{ color: COLORS.sub }}>{insufficientText()}</p>}
       {view.kind === "complete" && (
         <div className="mt-2 grid grid-cols-3 gap-2">
           <div className="min-w-0">
-            <div className="text-[11px] leading-[17px]" style={{ color: COLORS.sub }}>最大單一（{view.top?.symbol || "—"}）</div>
+            <div className="text-[11px] leading-[17px]" style={{ color: COLORS.sub }}>{M("Largest", "最大單一")}（{view.top?.symbol || "—"}）</div>
             <div className="text-sm font-semibold mono" style={{ color: view.top?.exceedsSingle ? "var(--c-warn)" : COLORS.text }}>{pct(view.top?.weightPct)}</div>
           </div>
           <div className="min-w-0">
-            <div className="text-[11px] leading-[17px]" style={{ color: COLORS.sub }}>前三大合計</div>
+            <div className="text-[11px] leading-[17px]" style={{ color: COLORS.sub }}>{M("Top 3", "前三大合計")}</div>
             <div className="text-sm font-semibold mono" style={{ color: view.top3?.exceeds ? "var(--c-warn)" : COLORS.text }}>{pct(view.top3?.weightPct)}</div>
           </div>
           <div className="min-w-0">
-            <div className="text-[11px] leading-[17px]" style={{ color: COLORS.sub }}>超過門檻</div>
-            <div className="text-sm font-semibold mono" style={{ color: view.breaches ? "var(--c-warn)" : COLORS.text }}>{view.breaches} 項</div>
+            <div className="text-[11px] leading-[17px]" style={{ color: COLORS.sub }}>{M("Over limit", "超過門檻")}</div>
+            <div className="text-sm font-semibold mono" style={{ color: view.breaches ? "var(--c-warn)" : COLORS.text }}>{view.breaches} {M("", "項")}</div>
           </div>
           <p className="col-span-3 text-[11px] leading-[17px]" style={{ color: COLORS.sub }}>
-            門檻：單一 {view.thresholds.singlePct}%、前三大 {view.thresholds.top3Pct}%。{view.breaches ? "" : "目前都沒有超過。"}
+            {M(`Limits: single ${view.thresholds.singlePct}%, top 3 ${view.thresholds.top3Pct}%.`, `門檻：單一 ${view.thresholds.singlePct}%、前三大 ${view.thresholds.top3Pct}%。`)}{view.breaches ? "" : M(" None are over.", "目前都沒有超過。")}
           </p>
         </div>
       )}
@@ -8395,7 +8407,7 @@ function DailyPanel({ records, setRecords, prefill, form, setForm, autoFrom, set
             <div className="flex justify-between">
               <span style={{ color: COLORS.sub }}><UiLabel zh="總本金變化" /></span>
               <span className="font-bold" style={{ color: COLORS.gold }}>
-                {rangeResult.costChange >= 0 ? "+" : ""}{nf(rangeResult.costChange)}
+                {pnlSign(Math.round(rangeResult.costChange))}{nf(Math.abs(rangeResult.costChange))}
               </span>
             </div>
             <div className="flex justify-between">
@@ -8414,7 +8426,7 @@ function DailyPanel({ records, setRecords, prefill, form, setForm, autoFrom, set
             <div className="flex justify-between">
               <span style={{ color: COLORS.sub }}><UiLabel zh="台股本金變化" /></span>
               <span className="font-bold" style={{ color: COLORS.gold }}>
-                {rangeResult.twCostChange >= 0 ? "+" : ""}{nf(rangeResult.twCostChange)}
+                {pnlSign(Math.round(rangeResult.twCostChange))}{nf(Math.abs(rangeResult.twCostChange))}
               </span>
             </div>
             {showUsFields && (<>
@@ -8427,7 +8439,7 @@ function DailyPanel({ records, setRecords, prefill, form, setForm, autoFrom, set
             <div className="flex justify-between">
               <span style={{ color: COLORS.sub }}><UiLabel zh="美股本金變化" /></span>
               <span className="font-bold" style={{ color: COLORS.gold }}>
-                {rangeResult.usCostChange >= 0 ? "+" : ""}{nf(rangeResult.usCostChange)}
+                {pnlSign(Math.round(rangeResult.usCostChange))}{nf(Math.abs(rangeResult.usCostChange))}
               </span>
             </div>
             </>)}
@@ -8521,7 +8533,7 @@ function PeriodStat({ label, stat, emptyText, bare = false }) {
           <span style={{ color: COLORS.sub, fontSize: 14 }}>
             {stat.contribution != null && stat.contribution !== 0 ? <>{M("New contribution", "新增投入")} {formatSignedNtd(stat.contribution)}</> : null}
           </span>
-          <span style={{ color: tone, fontSize: 14, fontWeight: 600 }}>{stat.pct >= 0 ? "+" : ""}{stat.pct.toFixed(2)}%</span>
+          <span style={{ color: tone, fontSize: 14, fontWeight: 600 }}>{signedPct(stat.pct)}</span>
         </div>
       )}
     </div>
@@ -8531,7 +8543,7 @@ function PeriodStat({ label, stat, emptyText, bare = false }) {
 // 歷史紀錄一筆：1 日期｜總資產；2 當日變化｜損益；3 市值（台／美）；4 成本（台／美）。每行都不換行。
 function DailyRecordCard({ r, diff, total, totalCost, showUsFields, onDelete }) {
   const M = (en, zh) => UI_SHOW_ENGLISH ? en : zh;
-  const signed = (v) => `${v >= 0 ? "+" : "-"}${nf(Math.abs(v))}`;
+  const signed = (v) => `${pnlSign(Math.round(v))}${nf(Math.abs(v))}`;
   const line = { display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: 10, whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" };
   const small = { color: COLORS.sub, fontSize: 14, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", fontVariantNumeric: "tabular-nums", marginTop: 2 };
   const pl = total - totalCost;
@@ -9265,7 +9277,7 @@ function TradesPanel({ highlightId = null, onHighlightDone, trades, setTrades, h
                   </span> {t.symbol}
                 </div>
                 <div className="text-[11px]" style={{ color: COLORS.sub }}>
-                  {Number(t.shares).toLocaleString("en-US", { maximumFractionDigits: 6 })}{M("sh", "股")} @ {t.currency === "USD" ? quotePriceText(t.price, true) : quotePriceText(t.price, false)}
+                  {maskAmt(Number(t.shares).toLocaleString("en-US", { maximumFractionDigits: 6 }))}{M("sh", "股")} @ {t.currency === "USD" ? quotePriceText(t.price, true) : quotePriceText(t.price, false)}
                 </div>
               </div>
               <div className="text-right mono text-sm font-bold">
@@ -9525,7 +9537,7 @@ function DividendReport({ dividends, holdings }) {
   if (!r.hasData) return null;
   const line = { display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: 10, whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" };
   const growth = (pct) => pct == null ? null : (
-    <span style={{ color: pnlTone(pct), fontSize: 14, fontWeight: 600 }}>{pct >= 0 ? "+" : ""}{pct.toFixed(1)}%</span>
+    <span style={{ color: pnlTone(pct), fontSize: 14, fontWeight: 600 }}>{signedPct(pct, 1)}</span>
   );
   const Stat = ({ label, value, subLabel, subValue, pct, first = false }) => (
     <div className="forma-subcard" data-dividend-stat style={{ borderTop: first ? "none" : `1px solid ${COLORS.panelBorder}`, padding: first ? "0 0 8px" : "8px 0" }}>
@@ -9702,7 +9714,7 @@ function DividendsPanel({ dividends, setDividends, holdings, usLive }) {
               <div className="flex-1">
                 <div className="text-sm mono">{d.date} · {d.symbol}</div>
                 <div className="text-[11px]" style={{ color: COLORS.sub }}>
-                  {Number(d.shares).toLocaleString("en-US", { maximumFractionDigits: 6 })}{M("sh", "股")} × {d.currency === "USD" ? quotePriceText(d.perShare, true) : quotePriceText(d.perShare, false)}
+                  {maskAmt(Number(d.shares).toLocaleString("en-US", { maximumFractionDigits: 6 }))}{M("sh", "股")} × {d.currency === "USD" ? quotePriceText(d.perShare, true) : quotePriceText(d.perShare, false)}
                 </div>
               </div>
               <div className="text-right mono text-sm font-bold" style={{ color: COLORS.gold }}>
@@ -10037,18 +10049,18 @@ function ProgressPanel({ planSchedule, setPlanSchedule, planTotal, schedule, tot
     const text = !pr || pr.status === "unknown" ? "—"
       : pr.status === "beyond_horizon" ? M("Past horizon", "已超出推算年限")
       : pr.status === "ahead_beyond_horizon" ? M(`> +${pr.leadAtLeast.toFixed(1)} mo`, `領先超過 ${pr.leadAtLeast.toFixed(1)} 個月`)
-      : M(`${pr.lead >= 0 ? "+" : ""}${pr.lead.toFixed(1)} mo`, `${pr.lead >= 0 ? "+" : ""}${pr.lead.toFixed(1)} 個月`);
+      : M(`${signedFixed(pr.lead, 1)} mo`, `${signedFixed(pr.lead, 1)} 個月`);
     const note = !pr || pr.status === "unknown"
       ? ({ no_date: "沒有可比較的實際資料", no_value: "沒有可比較的實際資料", incomplete: "資料不完整，不比較", before_start: "計畫尚未開始", no_plan: "尚未設定計畫" })[pr?.reason] || "沒有可比較的實際資料"
       : pr.status === "beyond_horizon" ? "請拉長下方「推算年限」"
       : pr.status === "ahead_beyond_horizon" ? "超過推算年限，沒有精確月數"
-      : pr.lead >= 0 ? aheadZh : behindZh;
+      : Number(pr.lead.toFixed(1)) > 0 ? aheadZh : Number(pr.lead.toFixed(1)) < 0 ? behindZh : "與計畫同步";
     return (
       <div className="py-2" data-progress-card={pr?.status || "unknown"} style={{ borderTop: `1px solid ${COLORS.panelBorder}` }}>
         <div className="flex items-baseline justify-between gap-2">
           <span className="min-w-0 flex-1 text-[12px]" style={{ color: COLORS.sub }}><UiLabel zh={title} /></span>
           <span className="text-sm font-semibold mono shrink-0 whitespace-nowrap text-right"
-            style={{ color: !exact ? COLORS.text : (pnlTone(pr.lead)) }}>{text}</span>
+            style={{ color: !exact ? COLORS.text : pnlTone(Number(pr.lead.toFixed(1))) }}>{text}</span>
         </div>
         <div className="flex items-baseline justify-between gap-2 text-[11px] mt-0.5" style={{ color: COLORS.sub }}>
           <span className="min-w-0 flex-1"><UiLabel zh={note} /></span>
@@ -10163,7 +10175,7 @@ function ProgressPanel({ planSchedule, setPlanSchedule, planTotal, schedule, tot
                 <div className="text-right" style={{ color: COLORS.sub }}>{nf(row.principal)}</div>
                 <div className="text-right">{nf(row.assets)}</div>
                 <div className="text-right" style={{ color: pnlTone(gap) }}>
-                  {gap >= 0 ? "+" : ""}{nf(gap)}
+                  {pnlSign(Math.round(gap))}{nf(Math.abs(gap))}
                 </div>
               </div>
             );
@@ -13389,10 +13401,18 @@ function TabBar({ tabs = TABS, tab, setTab, rootRef, showEnglish }) {
   const mobile = useIsMobileLayout();
   const [moreOpen, setMoreOpen] = useState(false);
   const sheetRef = useRef(null);
+  const moreBtnRef = useRef(null);
+  const wasOpen = useRef(false);
   const primary = mobile ? tabs.filter((t) => MOBILE_PRIMARY_TABS.includes(t.id)) : tabs;
   const overflow = mobile ? tabs.filter((t) => !MOBILE_PRIMARY_TABS.includes(t.id)) : [];
   const moreActive = overflow.some((t) => t.id === tab);
   useEffect(() => { if (!mobile) setMoreOpen(false); }, [mobile]);
+  // 換頁（含左右滑動）時自動收起；關閉時焦點還給「更多」按鈕。
+  useEffect(() => { setMoreOpen(false); }, [tab]);
+  useEffect(() => {
+    if (wasOpen.current && !moreOpen) moreBtnRef.current?.focus({ preventScroll: true });
+    wasOpen.current = moreOpen;
+  }, [moreOpen]);
   useEffect(() => {
     if (!moreOpen) return undefined;
     sheetRef.current?.querySelector("button")?.focus();
@@ -13452,7 +13472,7 @@ function TabBar({ tabs = TABS, tab, setTab, rootRef, showEnglish }) {
             const current = overflow.find((t) => t.id === tab);
             const active = moreActive || moreOpen;
             return (
-              <button type="button" onClick={() => setMoreOpen((v) => !v)} data-active={active ? "true" : "false"} data-tab="more"
+              <button ref={moreBtnRef} type="button" onClick={() => setMoreOpen((v) => !v)} data-active={active ? "true" : "false"} data-tab="more"
                 aria-haspopup="dialog" aria-expanded={moreOpen ? "true" : "false"} aria-controls="za-more-sheet"
                 aria-label={showEnglish ? "More" : (current ? `更多（目前：${current.label}）` : "更多")}
                 className={tabClass} style={{ color: active ? COLORS.gold : COLORS.sub }}>

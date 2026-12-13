@@ -92,11 +92,14 @@ test('the floating AI launcher is the white bell-tag cat (design C): 60px, same 
   assert.doesNotMatch(cat, /filter:drop-shadow\(|za-ai-cat-sway|animation:za-ai-cat/);
   assert.doesNotMatch(cat, /url\(|https?:/);
   // 新貓咪樣式排在舊的深藍白圓底規則後面（才蓋得掉）
-  assert.ok(css.indexOf('html.za-clean .premium-ai-launcher.za-ai-cat{') > css.lastIndexOf('.premium-ai-launcher{background:#ffffff!important'));
+  const catRule = css.indexOf('html.za-clean .premium-ai-launcher.za-ai-cat{');
+  const lastBase = css.lastIndexOf(' .premium-ai-launcher{background:');
+  assert.ok(catRule >= 0 && lastBase >= 0, 'both rules exist');
+  assert.ok(catRule > lastBase);
   // 快取參數
   const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
-  assert.match(html, /href="\/clean\.css\?v=ui-v21-1"/);
-  assert.match(html, /<script src="\/app\.js\?v=18"><\/script>/);
+  assert.match(html, /href="\/clean\.css\?v=ui-v21-2"/);
+  assert.match(html, /<script src="\/app\.js\?v=19"><\/script>/);
 });
 
 // 「即時股價」重新整理鈕不能落在右下角 AI 按鈕那一欄（捲到同高時會被蓋住、點不到）。
