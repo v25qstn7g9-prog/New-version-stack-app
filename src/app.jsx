@@ -109,6 +109,7 @@ const COLORS = {
 };
 
 const UI_EN = {
+  "持股集中度": "Concentration",
   // 波浪圖層
   "波浪圖層": "Wave layer",
   "加權指數・0050・0056 日線艾略特波浪": "TAIEX · 0050 · 0056 daily Elliott waves",
@@ -3330,6 +3331,7 @@ function AssetTracker() {
               case "dashboard":
                 return (
                   <Dashboard
+                    syncToken={zinfSyncToken}
                     ledger={ledgerValuation} ledgerChange={ledgerChange} onQuickTrade={openQuickTrade} onOpenSource={() => setSourceOpen(true)}
                     totalToday={totalToday} currentTwValue={currentTwValue} currentUsValue={currentUsValue}
                     dailyChange={dailyChange} dailyChangePct={dailyChangePct}
@@ -7645,10 +7647,106 @@ function FirstRunGuide({ onAddHolding, onOpenBackup }) {
   );
 }
 
+// <concentration-card>
+// 持股集中度（v2.1）：只讀 /api/portfolio-risk 算好的結果，前端不自己算。
+// 沒有同步金鑰或金鑰無效（401）就整張不出現；首屏畫完才去抓，不拖慢第一眼。
+// 三種狀態要分清楚：讀取失敗、資料不足（缺報價／還沒同步），以及真的是 0（沒有超過門檻）。
+function concentrationView(status, body) {
+  if (status === 401) return { kind: "hidden" };
+  if (status !== 200 || !body || body.ok !== true) return { kind: "error" };
+  const c = body.concentration;
+  if (body.found === false || !c) return { kind: "insufficient", reason: body.reason || "no_snapshot", missing: [], asOf: null };
+  if (c.status !== "complete") return { kind: "insufficient", reason: c.reason || "incomplete_valuation", missing: Array.isArray(c.missingSymbols) ? c.missingSymbols : [], asOf: c.asOf || null };
+  const top = Array.isArray(c.holdings) && c.holdings[0] ? c.holdings[0] : null;
+  const breaches = [c.breaches?.single, c.breaches?.top3].filter((b) => b === true).length;
+  return { kind: "complete", top, top3: c.top3 || null, thresholds: c.thresholds || { singlePct: 30, top3Pct: 60 }, breaches, asOf: c.asOf || null };
+}
+const taipeiStamp = (iso) => {
+  const t = Date.parse(iso || "");
+  if (!Number.isFinite(t)) return "";
+  const d = new Date(t + 8 * 3600000).toISOString();
+  return `${d.slice(5, 7)}/${d.slice(8, 10)} ${d.slice(11, 16)}`;
+};
+
+function ConcentrationCard({ token }) {
+  const [view, setView] = useState({ kind: "loading" });
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    if (!token) return undefined;
+    const controller = new AbortController();
+    let alive = true;
+    setView({ kind: "loading" });
+    const run = async () => {
+      try {
+        const res = await fetchWithTimeout("/api/portfolio-risk", { cache: "no-store", headers: { authorization: "Bearer " + token }, signal: controller.signal }, 8000);
+        let body = null;
+        try { body = await res.json(); } catch { body = null; }
+        if (alive) setView(concentrationView(res.status, body));
+      } catch {
+        if (alive) setView({ kind: "error" });
+      }
+    };
+    const idle = typeof window !== "undefined" && window.requestIdleCallback;
+    const handle = idle ? idle(run, { timeout: 2500 }) : setTimeout(run, 600);
+    return () => {
+      alive = false;
+      controller.abort();
+      if (idle) window.cancelIdleCallback?.(handle); else clearTimeout(handle);
+    };
+  }, [token, attempt]);
+  if (!token || view.kind === "hidden") return null;
+  const pct = (v) => (Number.isFinite(Number(v)) ? `${Number(v).toFixed(1)}%` : "—");
+  const stamp = taipeiStamp(view.asOf);
+  return (
+    <section className="za-conc-card rounded-xl px-3.5 py-3" data-concentration={view.kind} aria-live="polite"
+      style={{ background: COLORS.panel, border: `1px solid ${COLORS.panelBorder}` }}>
+      <div className="flex items-baseline justify-between gap-3">
+        <h3 className="text-sm font-semibold" style={{ color: COLORS.text }}><UiLabel zh="持股集中度" inline /></h3>
+        {stamp && <span className="text-[11px] mono" style={{ color: COLORS.sub }}>資料時間 {stamp}</span>}
+      </div>
+      {view.kind === "loading" && <p className="text-[12px] mt-1.5" style={{ color: COLORS.sub }}>讀取中…</p>}
+      {view.kind === "error" && (
+        <div className="flex items-center justify-between gap-3 mt-1.5">
+          <p className="text-[12px]" style={{ color: COLORS.sub }}>暫時讀不到集中度，其他數字不受影響。</p>
+          <button type="button" className="forma-tap text-[12px] font-semibold px-3 rounded-lg" style={{ color: COLORS.gold, minHeight: 44 }}
+            onClick={() => setAttempt((n) => n + 1)}>重試</button>
+        </div>
+      )}
+      {view.kind === "insufficient" && (
+        <p className="text-[12px] mt-1.5" style={{ color: COLORS.sub }}>
+          {view.reason === "incomplete_valuation" && view.missing.length
+            ? `資料不足：${view.missing.slice(0, 4).join("、")}${view.missing.length > 4 ? ` 等 ${view.missing.length} 項` : ""}缺少報價，先不算比例。`
+            : view.reason === "no_holdings" ? "資料不足：同步資料裡還沒有持股。" : "資料不足：還沒有同步過持股資料。"}
+        </p>
+      )}
+      {view.kind === "complete" && (
+        <div className="mt-2 grid grid-cols-3 gap-2">
+          <div className="min-w-0">
+            <div className="text-[11px] leading-[17px]" style={{ color: COLORS.sub }}>最大單一（{view.top?.symbol || "—"}）</div>
+            <div className="text-sm font-semibold mono" style={{ color: view.top?.exceedsSingle ? "var(--c-warn)" : COLORS.text }}>{pct(view.top?.weightPct)}</div>
+          </div>
+          <div className="min-w-0">
+            <div className="text-[11px] leading-[17px]" style={{ color: COLORS.sub }}>前三大合計</div>
+            <div className="text-sm font-semibold mono" style={{ color: view.top3?.exceeds ? "var(--c-warn)" : COLORS.text }}>{pct(view.top3?.weightPct)}</div>
+          </div>
+          <div className="min-w-0">
+            <div className="text-[11px] leading-[17px]" style={{ color: COLORS.sub }}>超過門檻</div>
+            <div className="text-sm font-semibold mono" style={{ color: view.breaches ? "var(--c-warn)" : COLORS.text }}>{view.breaches} 項</div>
+          </div>
+          <p className="col-span-3 text-[11px] leading-[17px]" style={{ color: COLORS.sub }}>
+            門檻：單一 {view.thresholds.singlePct}%、前三大 {view.thresholds.top3Pct}%。{view.breaches ? "" : "目前都沒有超過。"}
+          </p>
+        </div>
+      )}
+    </section>
+  );
+}
+// </concentration-card>
+
 function Dashboard({ totalToday, currentTwValue, currentUsValue, dailyChange, dailyChangePct, capitalGain, totalDividends,
   totalReturn, totalReturnPct, twTotalReturn, twTotalReturnPct, usTotalReturn, usTotalReturnPct, hasUsAssets, showUsFields = false, showGoal = false,
   highPoint, drawdown, ytdGain, ytdPct, chartData, goal, goalDate, totalInvested, holdings, ledger = null, ledgerChange = null, onQuickTrade, onOpenSource,
-  dailyRecords, dividends, yesterdayTwValue, yesterdayUsValue, onFillDailyTw, onFillDailyUs, usHoldings = [], usLive, onGoUsSettings, onGoDaily, firstRun = false, firstRunAlert = null, onAddHolding, onOpenBackup }) {
+  dailyRecords, dividends, yesterdayTwValue, yesterdayUsValue, onFillDailyTw, onFillDailyUs, usHoldings = [], usLive, onGoUsSettings, onGoDaily, firstRun = false, firstRunAlert = null, onAddHolding, onOpenBackup, syncToken = "" }) {
   // dailyChange：交易日是每檔「(現價 − 昨收) × 股數」的加總（App 的 quoteDay，和下面每檔的今日損益加起來一樣），標「今日」；
   // 盤前或報價不全時才是「現在的總資產 − 今天之前最近一筆紀錄」；
   // 週末／休市日沒有今天的行情，標「較 M/D」說清楚是跟哪一天比。
@@ -7836,6 +7934,8 @@ function Dashboard({ totalToday, currentTwValue, currentUsValue, dailyChange, da
           <span><UiLabel zh="去記錄 →" inline /></span>
         </button>
       )}
+
+      <ConcentrationCard token={syncToken} />
 
       <LivePricePanel holdings={holdings} usLive={usLive} onFillDailyTw={onFillDailyTw} yesterdayTwValue={yesterdayTwValue} yesterdayUsValue={yesterdayUsValue} hasUsAssets={showUsFields && hasUsAssets} />
 
