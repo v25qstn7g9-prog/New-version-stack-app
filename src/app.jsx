@@ -60,6 +60,12 @@ const APP_VERSION = "4.7-personal-advisor-v2.47.28-closing-sync";
 const APP_DISPLAY_VERSION = APP_VERSION.match(/v(\d+\.\d+\.\d+)/i)?.[1] || APP_VERSION.match(/(\d+\.\d+(?:\.\d+)?)/)?.[1] || APP_VERSION;
 const BACKUP_SCHEMA_VERSION = 2;
 let UI_SHOW_ENGLISH = false;
+// 隱藏金額（v2.1）：只改畫面上的數字，計算、存檔、AI 用的文字一律走 nfRaw，不受影響。
+// 模組載入時就讀 localStorage，第一次畫面就是遮好的，重新整理不會先閃出金額。
+const HIDE_AMOUNTS_KEY = "zaHideAmounts";
+const AMOUNT_MASK = "••••";
+let HIDE_AMOUNTS = (() => { try { return localStorage.getItem(HIDE_AMOUNTS_KEY) === "1"; } catch { return false; } })();
+const maskAmt = (text) => (HIDE_AMOUNTS ? AMOUNT_MASK : text);
 
 const TABS = [
   // short：手機（≤767px）分頁列用的兩字標籤；完整名稱留在頁面標題與 aria-label。沒寫 short 就沿用 label。
@@ -804,7 +810,8 @@ const isUsRegularTradingHours = (date = new Date()) => {
     return false;
   }
 };
-const nf = (n) => (n ?? 0).toLocaleString("zh-TW", { maximumFractionDigits: 0 });
+const nfRaw = (n) => (n ?? 0).toLocaleString("zh-TW", { maximumFractionDigits: 0 });
+const nf = (n) => maskAmt(nfRaw(n));
 function formatSignedNtd(value) {
   const amount = Math.round(Number(value));
   return Number.isFinite(amount) ? `NT$ ${amount < 0 ? "-" : amount > 0 ? "+" : ""}${nf(Math.abs(amount))}` : "—";
@@ -1742,6 +1749,17 @@ function AssetTracker() {
     } catch { return false; }
   });
   UI_SHOW_ENGLISH = showEnglish;
+  const [hideAmounts, setHideAmounts] = useState(HIDE_AMOUNTS);
+  HIDE_AMOUNTS = hideAmounts;
+  const toggleHideAmounts = () => {
+    setHideAmounts((prev) => {
+      const next = !prev;
+      try { localStorage.setItem(HIDE_AMOUNTS_KEY, next ? "1" : "0"); } catch {}
+      if (next) document.documentElement.setAttribute("data-hide-amounts", "1");
+      else document.documentElement.removeAttribute("data-hide-amounts");
+      return next;
+    });
+  };
   const toggleBilingual = () => {
     setShowEnglish((prev) => {
       const next = !prev;
@@ -3308,7 +3326,7 @@ function AssetTracker() {
       )}
 
       <div ref={headerRef}>
-        <Header goal={goal} totalToday={totalToday} goalDate={goalDate} backupOverdue={showBackupBanner} hideBackupBanner={isMobile} backupAgeDays={backupAgeDays} showEnglish={showEnglish} onToggleBilingual={toggleBilingual} onOpenBackup={openBackup} />
+        <Header goal={goal} totalToday={totalToday} goalDate={goalDate} backupOverdue={showBackupBanner} hideBackupBanner={isMobile} backupAgeDays={backupAgeDays} hideAmounts={hideAmounts} onToggleHideAmounts={toggleHideAmounts} showEnglish={showEnglish} onToggleBilingual={toggleBilingual} onOpenBackup={openBackup} />
         {/* 手機：一條提醒列（首次使用時只有「總覽」改放在歡迎卡下面，其他分頁照常顯示）；≥768px：原本的三張橫幅。 */}
         <CorruptLoadBanner items={corruptLoads} onOpenBackup={openBackup} syncPaused={!!zinfSyncToken} />
         <SaveFailBanner keys={saveFailKeys} onOpenBackup={openBackup} />
@@ -3512,7 +3530,7 @@ function AssetTracker() {
 // 來自 Atlas（Claude 聊天）的交易提案：只在你按「加入」時才真的寫進 trades。
 function PendingTradesBanner({ trades, onApply, onDismiss, showEnglish }) {
   const M = (en, zh) => (showEnglish ? en : zh);
-  const nf = (v) => Number(v || 0).toLocaleString("en-US");
+  const nf = (v) => maskAmt(Number(v || 0).toLocaleString("en-US"));
   return (
     <div className="mx-4 mb-3 rounded-xl p-3" style={{ background: COLORS.panel, border: `1px solid ${COLORS.gold}` }}>
       <div className="text-[11px] font-bold mb-2" style={{ color: COLORS.gold }}>
@@ -3549,7 +3567,7 @@ function PendingTradesBanner({ trades, onApply, onDismiss, showEnglish }) {
 }
 
 // ---------------- Header ----------------
-function Header({ goal, totalToday, goalDate, backupOverdue, hideBackupBanner = false, backupAgeDays, showEnglish, onToggleBilingual, onOpenBackup }) {
+function Header({ goal, totalToday, goalDate, backupOverdue, hideBackupBanner = false, backupAgeDays, showEnglish, onToggleBilingual, onOpenBackup, hideAmounts = false, onToggleHideAmounts }) {
   return (
     <div
       className="premium-header px-4 pb-3"
@@ -3571,6 +3589,7 @@ function Header({ goal, totalToday, goalDate, backupOverdue, hideBackupBanner = 
           <div className="flex items-center gap-1 flex-shrink-0">
           {/* 小貓選單（za-catlife.js 會把「🐱」按鈕放進這個空位；React 不管裡面的內容） */}
           <span className="za-cat-slot" />
+          {onToggleHideAmounts && <HideAmountsToggle hidden={hideAmounts} onToggle={onToggleHideAmounts} showEnglish={showEnglish} />}
           <ThemeToggle showEnglish={showEnglish} />
           <button onClick={onToggleBilingual}
             className="za-lang-toggle rounded-full px-2.5 py-1 text-[9px] font-bold leading-none flex-shrink-0"
@@ -4224,7 +4243,7 @@ function LivePricePanel({ holdings, usLive, onFillDailyTw, yesterdayTwValue, yes
                   </span>
                   <span className="live-q-chg mono" style={{ color: tone }}>
                     {stalePending ? <UiLabel zh="待更新" /> : r.prevCloseOk ? <>{r.chgPct >= 0 ? "+" : ""}{r.chgPct.toFixed(2)}%</> : "—"}
-                    {!r.quoteIsStale && r.prevCloseOk && <span className="live-q-weight" data-live-amount style={{ color: tone }}>{r.chg >= 0 ? "+" : "-"}{pnl.text}</span>}
+                    {!r.quoteIsStale && r.prevCloseOk && <span className="live-q-weight" data-live-amount style={{ color: tone }}>{r.chg >= 0 ? "+" : "-"}{maskAmt(pnl.text)}</span>}
                   </span>
                 </button>
                 {rowSpark.length >= 2 && (
@@ -4251,7 +4270,7 @@ function LivePricePanel({ holdings, usLive, onFillDailyTw, yesterdayTwValue, yes
                   </div>
                   <div className="text-right">
                     <div style={{ color: COLORS.sub }}><UiLabel zh="市值" inline /></div>
-                    {(() => { const a = ntdAmount(r.value, UI_SHOW_ENGLISH); return <div className="font-bold whitespace-nowrap" data-live-amount style={a.small ? { fontSize: 12 } : undefined}>{a.text}</div>; })()}
+                    {(() => { const a = ntdAmount(r.value, UI_SHOW_ENGLISH); return <div className="font-bold whitespace-nowrap" data-live-amount style={a.small ? { fontSize: 12 } : undefined}>{maskAmt(a.text)}</div>; })()}
                   </div>
                 </div>
                 )}
@@ -4273,18 +4292,18 @@ function LivePricePanel({ holdings, usLive, onFillDailyTw, yesterdayTwValue, yes
             <div className="space-y-1 mono">
               <div className="flex justify-between items-baseline gap-2 text-xs">
                 <span style={{ color: COLORS.sub }}><UiLabel zh="台股持股市值" /></span>
-                <span className="font-bold" style={{ color: COLORS.gold }}>NT$ {formatNtdPrice(twLiveValue, 0)}</span>
+                <span className="font-bold" style={{ color: COLORS.gold }}>NT$ {maskAmt(formatNtdPrice(twLiveValue, 0))}</span>
               </div>
               {hasUsLiveRows && (
                 <div className="flex justify-between items-baseline gap-2 text-xs">
                   <span style={{ color: COLORS.sub }}><UiLabel zh="美股持股市值" /></span>
-                  <span className="font-bold" style={{ color: COLORS.gold }}>NT$ {formatNtdPrice(usLiveValue, 0)}</span>
+                  <span className="font-bold" style={{ color: COLORS.gold }}>NT$ {maskAmt(formatNtdPrice(usLiveValue, 0))}</span>
                 </div>
               )}
               <div className="flex justify-between items-baseline gap-2 text-[11px] pt-1"
                 style={{ borderTop: `1px dashed ${COLORS.panelBorder}` }}>
                 <span style={{ color: COLORS.sub }}><UiLabel zh={quoteComplete ? "合計市值" : "目前可得市值（部分）"} /></span>
-                <span style={{ color: COLORS.text }}>NT$ {formatNtdPrice(totalValue, 0)}</span>
+                <span style={{ color: COLORS.text }}>NT$ {maskAmt(formatNtdPrice(totalValue, 0))}</span>
               </div>
             </div>
             {(rowDay || yesterdayTwValue != null || yesterdayUsValue != null) && (() => {
@@ -4295,9 +4314,9 @@ function LivePricePanel({ holdings, usLive, onFillDailyTw, yesterdayTwValue, yes
               return (
                 <div className="flex justify-between items-baseline gap-2 text-[11px] mono mt-0.5" data-day-change={rowDay ? "quotes" : "record"}>
                   <span style={{ color: pnlTone(diff) }}>
-                    {UI_SHOW_ENGLISH ? "vs yesterday " : "較昨日 "}{dUp ? "+" : ""}NT$ {formatNtdPrice(diff, 0)}（{dUp ? "+" : ""}{diffPct.toFixed(2)}%）
+                    {UI_SHOW_ENGLISH ? "vs yesterday " : "較昨日 "}{dUp ? "+" : ""}NT$ {maskAmt(formatNtdPrice(diff, 0))}（{dUp ? "+" : ""}{diffPct.toFixed(2)}%）
                   </span>
-                  <span style={{ color: COLORS.sub }}>{rowDay ? (UI_SHOW_ENGLISH ? "At yesterday's close " : "昨收市值 ") : (UI_SHOW_ENGLISH ? "Yesterday " : "昨日 ")}NT$ {formatNtdPrice(rowDay ? rowDay.base : recBase, 0)}</span>
+                  <span style={{ color: COLORS.sub }}>{rowDay ? (UI_SHOW_ENGLISH ? "At yesterday's close " : "昨收市值 ") : (UI_SHOW_ENGLISH ? "Yesterday " : "昨日 ")}NT$ {maskAmt(formatNtdPrice(rowDay ? rowDay.base : recBase, 0))}</span>
                 </div>
               );
             })()}
@@ -6846,7 +6865,7 @@ function DailyClosingAiReport({ holdings, dailyRecords }) {
         const price = Number(q.price);
         const prev = Number(q.prevClose);
         const pct = price > 0 && prev > 0 ? ((price - prev) / prev) * 100 : null;
-        return `${h.symbol} ${h.name || ""}：${pct == null ? "漲跌未知" : (pct>=0?"+":"")+pct.toFixed(2)+"%"}，持股 ${nf(h.current)} 股`;
+        return `${h.symbol} ${h.name || ""}：${pct == null ? "漲跌未知" : (pct>=0?"+":"")+pct.toFixed(2)+"%"}，持股 ${nfRaw(h.current)} 股`;
       });
 
       const r = radar || {};
@@ -6915,7 +6934,7 @@ function DailyClosingAiReport({ holdings, dailyRecords }) {
         const a=Math.abs(n);
         if(a>=100000000) return `${sign}${(a/100000000).toFixed(a>=1000000000?1:2)} 億`;
         if(a>=10000) return `${sign}${(a/10000).toFixed(a>=1000000?0:1)} 萬`;
-        return `${sign}${nf(Math.round(a))}`;
+        return `${sign}${nfRaw(Math.round(a))}`;
       };
       const kdHuman = (s) => {
         const parts=String(s||"").split("/");
@@ -6945,7 +6964,7 @@ function DailyClosingAiReport({ holdings, dailyRecords }) {
       const text = [
         `【${day} 程式收盤分析】`,
         `一、今日盤勢\n大盤 ${numPct(marketPct)}，系統判定「${marketState}」。${breadth==null?"":`持股上漲家數 ${valid.filter(x=>x.changePct>0).length}/${valid.length}，上漲廣度 ${(breadth*100).toFixed(0)}%。`}`,
-        `二、持股表現\n${holdingText || "持股收盤資料尚不足。"}${known.some(x=>Number.isFinite(x.pnl))?`\n依收盤/即時價與昨收估算，今日台股持股價格變動約 NT$ ${nf(Math.round(totalPnl))}。`:""}${sorted.length?`\n相對強勢：${sorted[0].symbol} ${numPct(sorted[0].changePct)}；相對弱勢：${sorted[sorted.length-1].symbol} ${numPct(sorted[sorted.length-1].changePct)}。`:""}`,
+        `二、持股表現\n${holdingText || "持股收盤資料尚不足。"}${known.some(x=>Number.isFinite(x.pnl))?`\n依收盤/即時價與昨收估算，今日台股持股價格變動約 NT$ ${nfRaw(Math.round(totalPnl))}。`:""}${sorted.length?`\n相對強勢：${sorted[0].symbol} ${numPct(sorted[0].changePct)}；相對弱勢：${sorted[sorted.length-1].symbol} ${numPct(sorted[sorted.length-1].changePct)}。`:""}`,
         `三、相對大盤\n${relativeText}`,
         `四、訊號交叉判讀\n${crossText || "目前有效訊號不足。"}\n\n判讀原則：價格相對大盤、Trend Radar、KD 與法人訊號同向越多，確認度越高；互相背離則視為震盪或尚待確認。`,
         `五、明日觀察\n${tomorrowText}\n最近準確度：上午 ${recentAccuracy(instHist,"morning")}；收盤前 ${recentAccuracy(instHist,"closeLock")}；明日模型 ${recentAccuracy(tomorrowHist,"final")}。`,
@@ -7887,6 +7906,7 @@ function Dashboard({ totalToday, currentTwValue, currentUsValue, dailyChange, da
                       108–119萬 range into a straight line at the top. */}
                   <YAxis tick={{ fontSize: 9, fill: COLORS.sub }} domain={["auto", "auto"]} axisLine={false} tickLine={false}
                     tickFormatter={(v) => {
+                      if (HIDE_AMOUNTS) return AMOUNT_MASK;
                       const unit = UI_SHOW_ENGLISH ? 1000 : 10000;
                       const n = v / unit;
                       return `${Number.isInteger(n) ? n : n.toFixed(1)}${UI_SHOW_ENGLISH ? "K" : "萬"}`;
@@ -9434,7 +9454,7 @@ function DividendHistoryChart({ dividends }) {
             <CartesianGrid stroke={COLORS.panelBorder} strokeDasharray="3 3" vertical={false} />
             <XAxis dataKey="year" tick={{ fontSize: 9, fill: COLORS.sub }} />
             <YAxis tick={{ fontSize: 9, fill: COLORS.sub }}
-              tickFormatter={(v) => `${(v / 1000).toFixed(0)}k`} width={40} />
+              tickFormatter={(v) => maskAmt(`${(v / 1000).toFixed(0)}k`)} width={40} />
             <Tooltip
               cursor={false}
               contentStyle={{ background: COLORS.bg, border: `1px solid ${COLORS.panelBorder}`, fontSize: 12 }}
@@ -9523,7 +9543,7 @@ function DividendReport({ dividends, holdings }) {
   );
   const maxMonth = Math.max(...r.months, 0);
   const monthNow = Number(taipeiDateKey(new Date()).slice(5, 7));
-  const kText = (v) => v >= 10000 ? `${(v / 1000).toFixed(0)}k` : v >= 1000 ? `${(v / 1000).toFixed(1)}k` : nf(v);
+  const kText = (v) => maskAmt(v >= 10000 ? `${(v / 1000).toFixed(0)}k` : v >= 1000 ? `${(v / 1000).toFixed(1)}k` : nfRaw(v));
   return (
     <Panel title="股息報表">
       <div>
@@ -10980,14 +11000,14 @@ function describeToolCall(tc, holdings) {
         case "add_trade":
           return `Add trade: ${a.date || "Today"} ${a.action === "sell" ? "Sell" : "Buy"} ${a.symbol} ${a.shares} shares @NT$ ${formatNtdPrice(a.price)}, fee ${a.fee}, tax ${a.tax}${note ? `, note: ${note}` : ", no note"}`;
         case "update_holding_target":
-          return `Change ${a.symbol}'s target shares to ${nf(a.target)}`;
+          return `Change ${a.symbol}'s target shares to ${nfRaw(a.target)}`;
         case "update_manual_avg_cost":
           return a.clear
             ? `Clear ${a.symbol}'s manually-set average cost, revert to auto-calculated`
             : `Manually set ${a.symbol}'s average cost to NT$ ${formatNtdPrice(a.avgCost)}`;
         case "update_goal": {
           const parts = [];
-          if (a.targetAmount != null) parts.push(`Change target amount to NT$ ${nf(a.targetAmount)}`);
+          if (a.targetAmount != null) parts.push(`Change target amount to NT$ ${nfRaw(a.targetAmount)}`);
           if (a.targetYear != null) parts.push(`Change target year to ${a.targetYear}`);
           return parts.join(", ");
         }
@@ -10999,14 +11019,14 @@ function describeToolCall(tc, holdings) {
       case "add_trade":
         return `新增交易：${a.date || "今天"} ${a.action === "sell" ? "賣出" : "買進"} ${a.symbol} ${a.shares} 股 @NT$ ${formatNtdPrice(a.price)}，手續費 ${a.fee}，證交稅 ${a.tax}${note ? `，備註：${note}` : "，無備註"}`;
       case "update_holding_target":
-        return `把 ${a.symbol} 的目標股數改成 ${nf(a.target)} 股`;
+        return `把 ${a.symbol} 的目標股數改成 ${nfRaw(a.target)} 股`;
       case "update_manual_avg_cost":
         return a.clear
           ? `清除 ${a.symbol} 手動設定的平均成本，改回自動計算`
           : `把 ${a.symbol} 的平均成本手動設定為 NT$ ${formatNtdPrice(a.avgCost)}`;
       case "update_goal": {
         const parts = [];
-        if (a.targetAmount != null) parts.push(`目標金額改成 NT$ ${nf(a.targetAmount)}`);
+        if (a.targetAmount != null) parts.push(`目標金額改成 NT$ ${nfRaw(a.targetAmount)}`);
         if (a.targetYear != null) parts.push(`目標年份改成 ${a.targetYear}`);
         return parts.join("，");
       }
@@ -11053,7 +11073,7 @@ function dailyRecordFields(r, fieldsFilter) {
   return all;
 }
 const fmtFieldLine = (obj, signed) => Object.entries(obj)
-  .map(([k, v]) => `${k}=${signed && v >= 0 ? "+" : ""}${nf(Math.round(v))}`)
+  .map(([k, v]) => `${k}=${signed && v >= 0 ? "+" : ""}${nfRaw(Math.round(v))}`)
   .join(", ");
 
 // 唯讀查詢工具的實際執行：直接從目前 App 的資料裡撈、用程式碼算，完全不會動到任何資料，
@@ -11136,8 +11156,8 @@ function executeReadTool(tc, { trades, dailyRecords, dividends, holdings }) {
       if (!changes.length) return "這個區間沒有足夠的資料可以比較（至少要橫跨兩個月）";
       const max = changes.reduce((m, c) => (c.change > m.change ? c : m));
       const min = changes.reduce((m, c) => (c.change < m.change ? c : m));
-      return `區間內依「${field}」比較：\n漲最多：${max.mk}（${max.change >= 0 ? "+" : ""}${nf(Math.round(max.change))}）\n` +
-        `跌最多：${min.mk}（${min.change >= 0 ? "+" : ""}${nf(Math.round(min.change))}）`;
+      return `區間內依「${field}」比較：\n漲最多：${max.mk}（${max.change >= 0 ? "+" : ""}${nfRaw(Math.round(max.change))}）\n` +
+        `跌最多：${min.mk}（${min.change >= 0 ? "+" : ""}${nfRaw(Math.round(min.change))}）`;
     }
 
     if (agg === "summary") {
@@ -11146,7 +11166,7 @@ function executeReadTool(tc, { trades, dailyRecords, dividends, holdings }) {
       if (!inRange.length) return "這個範圍沒有每日紀錄";
       const first = dailyRecordFields(inRange[0], a.fields);
       const last = dailyRecordFields(inRange[inRange.length - 1], a.fields);
-      const lines = Object.keys(last).map((k) => `${k}：${nf(Math.round(first[k]))} → ${nf(Math.round(last[k]))}`);
+      const lines = Object.keys(last).map((k) => `${k}：${nfRaw(Math.round(first[k]))} → ${nfRaw(Math.round(last[k]))}`);
       return `共 ${inRange.length} 筆紀錄，${inRange[0].date} → ${inRange[inRange.length - 1].date}\n${lines.join("\n")}`;
     }
 
@@ -11167,15 +11187,15 @@ function executeReadTool(tc, { trades, dailyRecords, dividends, holdings }) {
       const sellShares = sells.reduce((s, t) => s + t.shares, 0);
       const buyAmount = buys.reduce((s, t) => s + (aiTradeAmountNtd(t) || 0), 0);
       const sellAmount = sells.reduce((s, t) => s + (aiTradeAmountNtd(t) || 0), 0);
-      return `共${list.length}筆交易：買進${buys.length}筆共${aiShares(buyShares)}股（金額NT$ ${nf(Math.round(buyAmount))}），` +
-        `賣出${sells.length}筆共${aiShares(sellShares)}股（金額NT$ ${nf(Math.round(sellAmount))}）`;
+      return `共${list.length}筆交易：買進${buys.length}筆共${aiShares(buyShares)}股（金額NT$ ${nfRaw(Math.round(buyAmount))}），` +
+        `賣出${sells.length}筆共${aiShares(sellShares)}股（金額NT$ ${nfRaw(Math.round(sellAmount))}）`;
     }
     const shown = list.length > limit ? list.slice(-limit) : list;
     const lines = shown.map((t) => {
       const fee = t.fee ? `，手續費${recordValueNtd(t, t.fee) ?? "--"}` : "";
       const tax = t.tax ? `，證交稅${recordValueNtd(t, t.tax) ?? "--"}` : "";
       const amt = aiTradeAmountNtd(t);
-      return `${t.date} ${t.symbol} ${t.action === "buy" ? "買進" : "賣出"} ${aiShares(t.shares)}股 @NT$ ${formatNtdPrice(recordValueNtd(t, t.price))}${amt != null ? `，金額NT$ ${nf(Math.round(amt))}` : ""}${fee}${tax}`;
+      return `${t.date} ${t.symbol} ${t.action === "buy" ? "買進" : "賣出"} ${aiShares(t.shares)}股 @NT$ ${formatNtdPrice(recordValueNtd(t, t.price))}${amt != null ? `，金額NT$ ${nfRaw(Math.round(amt))}` : ""}${fee}${tax}`;
     });
     return (list.length > limit ? [`（共 ${list.length} 筆，只列最近 ${limit} 筆，其餘已截斷）`, ...lines] : lines).join("\n");
   }
@@ -11188,10 +11208,10 @@ function executeReadTool(tc, { trades, dailyRecords, dividends, holdings }) {
 
     if (a.aggregation === "summary") {
       const total = list.reduce((s, d) => s + (Number(d.amount) || 0), 0);
-      return `共${list.length}筆配息，總金額NT$ ${nf(total)}`;
+      return `共${list.length}筆配息，總金額NT$ ${nfRaw(total)}`;
     }
     const shown = list.length > limit ? list.slice(-limit) : list;
-    const lines = shown.map((d) => `${d.date} ${d.symbol} ${aiShares(d.shares)}股 @NT$ ${formatNtdPrice(recordValueNtd(d, d.perShare))}/股 = NT$ ${nf(d.amount)}`);
+    const lines = shown.map((d) => `${d.date} ${d.symbol} ${aiShares(d.shares)}股 @NT$ ${formatNtdPrice(recordValueNtd(d, d.perShare))}/股 = NT$ ${nfRaw(d.amount)}`);
     return (list.length > limit ? [`（共 ${list.length} 筆，只列最近 ${limit} 筆，其餘已截斷）`, ...lines] : lines).join("\n");
   }
 
@@ -11201,7 +11221,7 @@ function executeReadTool(tc, { trades, dailyRecords, dividends, holdings }) {
     const { current: shares, estCostBasis: cost, avgCost, missingInitialCost } = holdingCostAt(h, trades, date);
     const caveat = missingInitialCost ? "（期初股數的成本沒有記錄，成本可能不完整）" : "";
     if (shares <= 0) return `截至${date}：${a.symbol} 股數為0或查無資料${caveat}`;
-    return `截至${date}：${a.symbol} 股數${aiShares(shares)}股，每股平均成本NT$ ${formatNtdPrice(avgCost)}/股，總持有成本NT$ ${nf(cost)}${caveat}`;
+    return `截至${date}：${a.symbol} 股數${aiShares(shares)}股，每股平均成本NT$ ${formatNtdPrice(avgCost)}/股，總持有成本NT$ ${nfRaw(cost)}${caveat}`;
   }
 
   return `不支援的 source：${a.source}`;
@@ -13323,6 +13343,22 @@ function AiChatWidget({ advancedUse = true, holdings, goal, totalToday, totalInv
 }
 
 // 深藍／淺色切換鈕（只管外觀；主題記在 localStorage 的 zaTheme，由 <head> 的小程式套用；沒選過就跟著 iPhone 外觀）
+// 隱藏金額開關：眼睛圖示，aria-pressed 表示目前是否遮住；所有分頁的金額一起遮。
+function HideAmountsToggle({ hidden, onToggle, showEnglish }) {
+  const label = hidden ? (showEnglish ? "Show amounts" : "顯示金額") : (showEnglish ? "Hide amounts" : "隱藏金額");
+  return (
+    <button type="button" id="hideAmountsToggle" className="za-theme-toggle za-hide-toggle rounded-full flex items-center justify-center flex-shrink-0"
+      aria-label={label} title={label} aria-pressed={hidden ? "true" : "false"} onClick={onToggle}
+      style={{ color: COLORS.gold, border: "1px solid color-mix(in srgb, var(--c-accent) 45%, transparent)", background: "transparent" }}>
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z" />
+        <circle cx="12" cy="12" r="3" />
+        {hidden && <path d="M3 3l18 18" />}
+      </svg>
+    </button>
+  );
+}
+
 function ThemeToggle({ showEnglish }) {
   const [theme, setTheme] = useState(() => (window.zaGetTheme ? window.zaGetTheme() : "navy"));
   useEffect(() => {

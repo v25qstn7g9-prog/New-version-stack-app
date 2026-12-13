@@ -176,7 +176,7 @@ test("progress rows allow labels to wrap while values retain right alignment", (
 });
 
 test("changed assets have updated cache keys and preserve stylesheet order", () => {
-  for (const [asset, version] of [["app.js", "17"], ["tw.css", "5"], ["forma-ledger.css", "3"], ["forma-plain.css", "10"], ["forma-hero.css", "3"], ["clean.css", "ui-polish-6"]]) {
+  for (const [asset, version] of [["app.js", "18"], ["tw.css", "6"], ["forma-ledger.css", "3"], ["forma-plain.css", "11"], ["forma-hero.css", "3"], ["clean.css", "ui-v21-1"]]) {
     assert.ok(html.includes(`/${asset}?v=${version}"`), asset);
   }
   const sheets = ["clean.css", "tw.css", "forma-hero.css", "forma-ledger.css", "forma-plain.css"].map((name) => html.indexOf(`href="/${name}?v=`));
@@ -212,7 +212,7 @@ const renderDashboard = (props, { english = false } = {}) => {
   const Babel = createRequire(import.meta.url)("@babel/standalone");
   const parts = [
     block(jsx, "const COLORS = {"), block(jsx, "const UI_EN = {"), block(jsx, "const CHART_RANGES = [", "\n];\n"),
-    fnSrc(jsx, "uiText"), fnSrc(jsx, "UiLabel"), lineOf(jsx, "const nf = "), lineOf(jsx, "const pf = "),
+    fnSrc(jsx, "uiText"), fnSrc(jsx, "UiLabel"), lineOf(jsx, "const HIDE_AMOUNTS_KEY = "), lineOf(jsx, "const AMOUNT_MASK = "), lineOf(jsx, "let HIDE_AMOUNTS = "), lineOf(jsx, "const maskAmt = "), lineOf(jsx, "const nfRaw = "), lineOf(jsx, "const nf = "), lineOf(jsx, "const pf = "),
     lineOf(jsx, "const pnlTone = "), lineOf(jsx, "const pnlMark = "), lineOf(jsx, "const signedNf = "), lineOf(jsx, "function PnlMark("),
     fnSrc(jsx, "Dashboard"),
   ];
@@ -224,7 +224,7 @@ const renderDashboard = (props, { english = false } = {}) => {
     useMemo: (fn) => fn(), useCallback: (fn) => fn, useRef: (v) => ({ current: v }), useEffect: () => {}, useLayoutEffect: () => {},
   };
   const stubCalls = [];
-  const known = { React, ...hooks, UI_SHOW_ENGLISH: english, window: {}, performance: { now: () => 0 }, requestAnimationFrame: () => 0, cancelAnimationFrame: () => {} };
+  const known = { React, ...hooks, UI_SHOW_ENGLISH: english, localStorage: { getItem: () => null }, window: {}, performance: { now: () => 0 }, requestAnimationFrame: () => 0, cancelAnimationFrame: () => {} };
   const stub = (name) => (p) => { stubCalls.push([name, p]); return null; };
   const stubs = new Map(DASHBOARD_STUBS.map((name) => [name, stub(name)]));
   // 只有明確列在 DASHBOARD_STUBS 的依賴會換成回傳 null 的替身；JS 內建（Math、Number…）照用。

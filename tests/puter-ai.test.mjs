@@ -725,7 +725,8 @@ function loadReadTool() {
   const b = src.indexOf('\n}', src.indexOf('function tradeAmountNtd(', a)) + 2;
   const s1 = src.indexOf('function dailyRecordFields(');
   const e1 = src.indexOf('// AI 助手專用：查即時股價', s1);
-  const ctx = { todayStr: () => TODAY, nf: (x) => Number(x).toLocaleString('en-US', { maximumFractionDigits: 6 }) };
+  const fmt = (x) => Number(x).toLocaleString('en-US', { maximumFractionDigits: 6 });
+  const ctx = { todayStr: () => TODAY, nf: fmt, nfRaw: fmt };
   vm.runInNewContext(src.slice(a, b) + '\n' + src.slice(s1, e1) + '\nthis.run = executeReadTool;', ctx);
   return ctx.run;
 }
@@ -1214,7 +1215,7 @@ function mountComponent(componentName, props, extraEnv = {}) {
   const take = (start, end) => { const a = src.indexOf(start); assert.ok(a >= 0, start); return src.slice(a, src.indexOf(end, a) + end.length); };
   const parts = [
     take('const COLORS = {', '\n};\n'), take('const UI_EN = {', '\n};\n'),
-    take('function uiText(', '\n}\n'), take('function UiLabel(', '\n}\n'), take('const pf = ', '\n'), take('const nf = ', '\n'), take('const pnlTone = ', '\n'), take('const pnlMark = ', '\n'), take('const signedNf = ', '\n'), take('function PnlMark(', '\n'),
+    take('function uiText(', '\n}\n'), take('function UiLabel(', '\n}\n'), take('const pf = ', '\n'), take('const HIDE_AMOUNTS_KEY = ', '\n'), take('const AMOUNT_MASK = ', '\n'), take('let HIDE_AMOUNTS = ', '\n'), take('const maskAmt = ', '\n'), take('const nfRaw = ', '\n'), take('const nf = ', '\n'), take('const pnlTone = ', '\n'), take('const pnlMark = ', '\n'), take('const signedNf = ', '\n'), take('function PnlMark(', '\n'),
     take('function cleanAiDisplayText(', '\n}\n'),
     helpers, src.slice(src.indexOf(END), src.indexOf('// AI 問答裡的 Puter 帳號區塊')),
     take(`function ${componentName}(`, '\n}\n'),
