@@ -509,9 +509,10 @@ test('手機版面：可點區域用 forma-tap（≥44px）、不用固定寬度
   assert.match(ui, /role="tab"[\s\S]*?className="forma-tap flex-1/);
   assert.doesNotMatch(ui, /w-\[\d{3,}px\]|width: ?[3-9]\d\d\b|minWidth: ?[3-9]\d\d/);
   assert.equal((ui.match(/<Line /g) || []).length, (ui.match(/isAnimationActive=\{false\}/g) || []).length);
-  const gainUses = ui.match(/COLORS\.(gain|loss)/g) || [];
-  assert.equal(gainUses.length, 2);
-  assert.match(ui, /color: w\.pct >= 0 \? COLORS\.gain : COLORS\.loss/);
+  // v2.1：漲跌色統一走 pnlTone（紅漲綠跌、平盤灰），只用在漲跌幅這一處。
+  assert.equal((ui.match(/COLORS\.(gain|loss)/g) || []).length, 0);
+  assert.equal((ui.match(/pnlTone\(/g) || []).length, 1);
+  assert.match(ui, /color: pnlTone\(w\.pct\)/);
   assert.match(ui, /text-\[11px\] leading-\[17px\]/);
 });
 

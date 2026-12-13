@@ -176,7 +176,7 @@ test("progress rows allow labels to wrap while values retain right alignment", (
 });
 
 test("changed assets have updated cache keys and preserve stylesheet order", () => {
-  for (const [asset, version] of [["app.js", "17"], ["tw.css", "5"], ["forma-ledger.css", "2"], ["forma-plain.css", "9"], ["forma-hero.css", "2"], ["clean.css", "ui-polish-5"]]) {
+  for (const [asset, version] of [["app.js", "19"], ["tw.css", "6"], ["forma-ledger.css", "3"], ["forma-plain.css", "11"], ["forma-hero.css", "3"], ["clean.css", "ui-v21-2"]]) {
     assert.ok(html.includes(`/${asset}?v=${version}"`), asset);
   }
   const sheets = ["clean.css", "tw.css", "forma-hero.css", "forma-ledger.css", "forma-plain.css"].map((name) => html.indexOf(`href="/${name}?v=`));
@@ -203,9 +203,7 @@ const DASHBOARD_STUBS = [
   // 日期／交易日工具
   "changeLabelDate", "todayStr", "isNonTradingDay",
   // hero 以外的子區塊（另有各自的測試）
-  "DashboardCollapsibleSection", "FactorBacktest", "LivePricePanel", "NewsCarousel", "PortfolioPerformanceCard", "TrendRadar", "ElliottWaveCard",
-  // lucide 圖示
-  "TrendingUp", "TrendingDown",
+  "DashboardCollapsibleSection", "ConcentrationCard", "FactorBacktest", "LivePricePanel", "NewsCarousel", "PortfolioPerformanceCard", "TrendRadar", "ElliottWaveCard",
   // 資產曲線（Recharts 與刻度工具；圖表本身不在本測試驗證範圍）
   "ResponsiveContainer", "AreaChart", "Area", "CartesianGrid", "XAxis", "YAxis", "Tooltip", "ReferenceLine", "pickEvenTimeTicks", "formatTickDate",
 ];
@@ -214,7 +212,8 @@ const renderDashboard = (props, { english = false } = {}) => {
   const Babel = createRequire(import.meta.url)("@babel/standalone");
   const parts = [
     block(jsx, "const COLORS = {"), block(jsx, "const UI_EN = {"), block(jsx, "const CHART_RANGES = [", "\n];\n"),
-    fnSrc(jsx, "uiText"), fnSrc(jsx, "UiLabel"), lineOf(jsx, "const nf = "), lineOf(jsx, "const pf = "),
+    fnSrc(jsx, "uiText"), fnSrc(jsx, "UiLabel"), lineOf(jsx, "const HIDE_AMOUNTS_KEY = "), lineOf(jsx, "const AMOUNT_MASK = "), lineOf(jsx, "let HIDE_AMOUNTS = "), lineOf(jsx, "const maskAmt = "), lineOf(jsx, "const nfRaw = "), lineOf(jsx, "const nf = "), lineOf(jsx, "const pf = "),
+    lineOf(jsx, "const pnlTone = "), lineOf(jsx, "const pnlMark = "), lineOf(jsx, "const signedNf = "), lineOf(jsx, "function PnlMark("),
     fnSrc(jsx, "Dashboard"),
   ];
   const code = Babel.transform(parts.join("\n"), { presets: ["react"] }).code;
@@ -225,7 +224,7 @@ const renderDashboard = (props, { english = false } = {}) => {
     useMemo: (fn) => fn(), useCallback: (fn) => fn, useRef: (v) => ({ current: v }), useEffect: () => {}, useLayoutEffect: () => {},
   };
   const stubCalls = [];
-  const known = { React, ...hooks, UI_SHOW_ENGLISH: english, window: {}, performance: { now: () => 0 }, requestAnimationFrame: () => 0, cancelAnimationFrame: () => {} };
+  const known = { React, ...hooks, UI_SHOW_ENGLISH: english, localStorage: { getItem: () => null }, window: {}, performance: { now: () => 0 }, requestAnimationFrame: () => 0, cancelAnimationFrame: () => {} };
   const stub = (name) => (p) => { stubCalls.push([name, p]); return null; };
   const stubs = new Map(DASHBOARD_STUBS.map((name) => [name, stub(name)]));
   // 只有明確列在 DASHBOARD_STUBS 的依賴會換成回傳 null 的替身；JS 內建（Math、Number…）照用。
