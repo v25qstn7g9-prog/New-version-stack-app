@@ -540,6 +540,17 @@ html.za-clean[data-theme="navy"] .premium-tabbar button[data-active="true"]::bef
 /* 偏好減少動態時停止所有互動過場 */
 @media (prefers-reduced-motion:reduce){html.za-clean :is(button,a,input,select,textarea,.live-q-sum,.premium-row){transition:none!important}}
 
+/* 手機底部「更多」面板（v2.1）：交易／計畫／設定收在這；實心卡片，不用毛玻璃 */
+html.za-clean .za-more-backdrop{position:fixed;inset:0;z-index:70;background:rgba(15,23,42,.32)}
+html.za-clean .za-more-sheet{position:fixed;z-index:71;right:max(12px,env(safe-area-inset-right,0px));left:auto;width:min(240px,calc(100vw - 24px));
+  bottom:calc(var(--forma-m-tab,58px) + env(safe-area-inset-bottom,0px) + 8px);display:flex;flex-direction:column;gap:2px;padding:6px;
+  background:var(--c-card);color:var(--c-ink);border:1px solid var(--c-line);border-radius:14px;box-shadow:0 8px 24px rgba(15,23,42,.18)}
+html.za-clean .za-more-item{display:flex;align-items:center;gap:12px;min-height:48px;padding:0 14px;border-radius:10px;font-size:15px;font-weight:500;
+  color:var(--c-ink);background:transparent;text-align:left}
+html.za-clean .za-more-item svg{color:var(--c-muted)}
+html.za-clean .za-more-item[data-active="true"]{color:var(--c-accent);font-weight:700;background:color-mix(in srgb,var(--c-accent) 10%,var(--c-card))}
+html.za-clean .za-more-item[data-active="true"] svg{color:var(--c-accent)}
+html.za-clean .za-more-item:focus-visible{outline:2px solid var(--c-accent);outline-offset:-2px}
 /* 漲跌方向符號（v2.1）：數字前的 ▲▼，顏色跟著數字走 */
 .za-pnl-mark{display:inline-block;margin-right:2px;font-size:.8em;line-height:1;vertical-align:.08em}
 

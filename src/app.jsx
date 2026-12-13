@@ -32,6 +32,7 @@ const Send = LR.Send || FallbackIcon;
 const CalendarDays = LR.CalendarDays || FallbackIcon;
 const Bell = LR.Bell || FallbackIcon;
 const ChevronDown = LR.ChevronDown || FallbackIcon;
+const MoreHorizontal = LR.MoreHorizontal || FallbackIcon;
 
 // Drawn inline instead of pulled from the lucide-react CDN, specifically for
 // edit/delete controls — if that CDN ever fails to load, every icon above
@@ -13244,35 +13245,88 @@ function ThemeToggle({ showEnglish }) {
   );
 }
 
+// 手機底部列只放這 4 個常用分頁，其餘（交易／計畫／設定）收進「更多」；桌面照舊全部攤開。
+// 分頁順序與左右滑動用的 visibleTabs 不變，這裡只改手機的呈現。
+const MOBILE_PRIMARY_TABS = ["dashboard", "holdings", "daily", "dividends"];
+
 function TabBar({ tabs = TABS, tab, setTab, rootRef, showEnglish }) {
   const mobile = useIsMobileLayout();
+  const [moreOpen, setMoreOpen] = useState(false);
+  const sheetRef = useRef(null);
+  const primary = mobile ? tabs.filter((t) => MOBILE_PRIMARY_TABS.includes(t.id)) : tabs;
+  const overflow = mobile ? tabs.filter((t) => !MOBILE_PRIMARY_TABS.includes(t.id)) : [];
+  const moreActive = overflow.some((t) => t.id === tab);
+  useEffect(() => { if (!mobile) setMoreOpen(false); }, [mobile]);
+  useEffect(() => {
+    if (!moreOpen) return undefined;
+    sheetRef.current?.querySelector("button")?.focus();
+    const onKey = (e) => { if (e.key === "Escape") setMoreOpen(false); };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [moreOpen]);
+  const pick = (id) => { setMoreOpen(false); setTab(id); };
+  const tabInner = (Icon, shown) => (<>
+    <span className="flex items-center justify-center rounded-full"
+      style={{ width: 36, height: 20, background: "transparent", transition: "background-color .15s ease" }}>
+      <Icon size={13} />
+    </span>
+    <span className="text-[8px] font-medium whitespace-nowrap leading-[1.05] text-center">
+      <span className="block">{shown}</span>
+    </span>
+  </>);
+  const tabClass = "flex-1 flex flex-col items-center justify-center gap-0.5 py-0.5 px-0.5 min-w-0";
   return (
-    <div ref={rootRef} className="fixed bottom-0 left-0 right-0 premium-tabbar"
-      style={{
-        background: COLORS.panel, borderTop: `1px solid ${COLORS.panelBorder}`,
-        paddingBottom: "env(safe-area-inset-bottom, 4px)",
-      }}>
-      <div className="max-w-none mx-auto flex px-0">
-        {tabs.map(({ id, label, short, en, icon: Icon }) => {
-          const active = tab === id;
-          const shown = showEnglish ? en : (mobile ? (short || label) : label);
-          return (
-            <button key={id} onClick={() => setTab(id)} data-active={active ? "true" : "false"} data-tab={id}
-              aria-current={active ? "page" : undefined} aria-label={showEnglish ? en : label}
-              className="flex-1 flex flex-col items-center justify-center gap-0.5 py-0.5 px-0.5 min-w-0"
-              style={{ color: active ? COLORS.gold : COLORS.sub }}>
-              <span className="flex items-center justify-center rounded-full"
-                style={{ width: 36, height: 20, background: active ? "transparent" : "transparent", transition: "background-color .15s ease" }}>
-                <Icon size={13} />
-              </span>
-              <span className="text-[8px] font-medium whitespace-nowrap leading-[1.05] text-center">
-                <span className="block">{shown}</span>
-              </span>
-            </button>
-          );
-        })}
+    <>
+      {moreOpen && (
+        <div className="za-more-backdrop" onClick={() => setMoreOpen(false)} aria-hidden="true" />
+      )}
+      {moreOpen && (
+        <div ref={sheetRef} id="za-more-sheet" className="za-more-sheet" role="dialog" aria-modal="true"
+          aria-label={showEnglish ? "More tabs" : "更多分頁"}>
+          {overflow.map(({ id, label, en, icon: Icon }) => {
+            const active = tab === id;
+            return (
+              <button key={id} type="button" className="za-more-item" data-tab={id} data-active={active ? "true" : "false"}
+                aria-current={active ? "page" : undefined} onClick={() => pick(id)}>
+                <Icon size={18} aria-hidden="true" />
+                <span>{showEnglish ? en : label}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+      <div ref={rootRef} className="fixed bottom-0 left-0 right-0 premium-tabbar"
+        style={{
+          background: COLORS.panel, borderTop: `1px solid ${COLORS.panelBorder}`,
+          paddingBottom: "env(safe-area-inset-bottom, 4px)",
+        }}>
+        <div className="max-w-none mx-auto flex px-0">
+          {primary.map(({ id, label, short, en, icon: Icon }) => {
+            const active = tab === id;
+            const shown = showEnglish ? en : (mobile ? (short || label) : label);
+            return (
+              <button key={id} onClick={() => pick(id)} data-active={active ? "true" : "false"} data-tab={id}
+                aria-current={active ? "page" : undefined} aria-label={showEnglish ? en : label}
+                className={tabClass} style={{ color: active ? COLORS.gold : COLORS.sub }}>
+                {tabInner(Icon, shown)}
+              </button>
+            );
+          })}
+          {overflow.length > 0 && (() => {
+            const current = overflow.find((t) => t.id === tab);
+            const active = moreActive || moreOpen;
+            return (
+              <button type="button" onClick={() => setMoreOpen((v) => !v)} data-active={active ? "true" : "false"} data-tab="more"
+                aria-haspopup="dialog" aria-expanded={moreOpen ? "true" : "false"} aria-controls="za-more-sheet"
+                aria-label={showEnglish ? "More" : (current ? `更多（目前：${current.label}）` : "更多")}
+                className={tabClass} style={{ color: active ? COLORS.gold : COLORS.sub }}>
+                {tabInner(MoreHorizontal, showEnglish ? "More" : "更多")}
+              </button>
+            );
+          })()}
+        </div>
       </div>
-    </div>
+    </>
   );
 }
 
