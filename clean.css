@@ -41,13 +41,6 @@ html.za-clean .premium-app-shell{background:var(--c-bg)!important;color:var(--c-
 html.za-clean #boot-error{background:var(--c-bg);color:var(--c-ink)}
 html.za-clean #boot-error h2{color:var(--c-bad)}
 html.za-clean :where(button,a,input,select,textarea):focus-visible{outline:2px solid hsl(var(--brand));outline-offset:2px}
-/* 選取反白與捲軸（跟隨深淺主題） */
-html.za-clean ::selection{background:hsl(var(--brand) / .20);color:inherit}
-html.za-clean *{scrollbar-color:hsl(var(--border)) transparent;scrollbar-width:thin}
-html.za-clean ::-webkit-scrollbar{width:8px;height:8px}
-html.za-clean ::-webkit-scrollbar-track{background:transparent}
-html.za-clean ::-webkit-scrollbar-thumb{background:hsl(var(--border));border-radius:999px;border:2px solid transparent;background-clip:content-box}
-html.za-clean ::-webkit-scrollbar-thumb:hover{background:hsl(var(--muted-foreground) / .5);border:2px solid transparent;background-clip:content-box}
 
 /* ── 不要漸層、裝飾陰影與發光線 ── */
 html.za-clean :is(.premium-asset-hero,.premium-panel,.rounded-xl,.rounded-2xl,.trend-radar-shell,.shadow-lg,.shadow-xl,.shadow-md,.shadow){box-shadow:none!important}
