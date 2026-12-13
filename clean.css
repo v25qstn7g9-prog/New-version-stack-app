@@ -8,9 +8,9 @@
    ════════════════════════════════════════════════════════════════════ */
 html.za-clean{
   /* 淺色主題（切換鈕的另一個選項，key 仍叫 grey）：Forma portfolio-light「霧藍白」（forma-design-system@ebb5155，色票 FM-146）。
-     暖白頁面 #f1f0ec（SI hub）＋白卡片、霧藍重點色；紅漲綠跌只用在文字。對比（直接在 #f1f0ec 頁面上／白卡上，2026-10-18 重算）：文字 13.7／15.6:1、次要字 5.0／5.7:1、重點色 #3f6b91 4.95／5.64:1、紅 #cf1d19 4.79／5.46:1、綠 #007a38 4.79／5.47:1、警示 #8f6300 4.66／5.31:1（皆 ≥4.5，WCAG AA）；紅綠用一般看盤軟體的正紅／正綠 */
+     暖白頁面 #f1f0ec（SI hub）＋白卡片、偏藍青重點色（2026-12-13 v2.1 由霧藍 #3f6b91 換成 #0e7490）；紅漲綠跌只用在文字。對比（直接在 #f1f0ec 頁面上／白卡上，2026-10-18 重算）：文字 13.7／15.6:1、次要字 5.0／5.7:1、重點色 #0e7490 4.70／5.36:1、紅 #cf1d19 4.79／5.46:1、綠 #007a38 4.79／5.47:1、警示 #8f6300 4.66／5.31:1（皆 ≥4.5，WCAG AA）；紅綠用一般看盤軟體的正紅／正綠 */
   --c-bg:#f1f0ec;--c-card:#ffffff;--c-ink:#19233d;--c-ink-2:#2e3a55;--c-muted:#5b6780;
-  --c-line:#e4e7e2;--c-line-2:#d6dcd5;--c-accent:#3f6b91;--c-accent-press:#19233d;
+  --c-line:#e4e7e2;--c-line-2:#d6dcd5;--c-accent:#0e7490;--c-accent-press:#164e63;
   --c-good:#007a38;--c-warn:#8f6300;--c-bad:#cf1d19;--c-disabled-bg:#eef2f7;--c-disabled-ink:#5b6780;
   /* 舊的 premium 變數改成淺色，沿用它們的規則會自動變成淺色 */
   --premium-bg:var(--c-bg);--premium-panel:var(--c-card);--premium-panel-soft:var(--c-card);
@@ -20,7 +20,7 @@ html.za-clean{
   --z-bg:var(--c-card);--z-panel:var(--c-card);--z-line:var(--c-line);--z-line-2:var(--c-line-2);
   --z-text:var(--c-ink);--z-sub:var(--c-muted);--z-gain:var(--c-bad);--z-loss:var(--c-good);--z-gold:var(--c-accent);
   --c-btn:var(--c-accent);--c-btn-ink:#ffffff;--c-solid-card:var(--c-card);--c-tabbar:#ffffff;--c-placeholder:#5b6780;--c-tick:#5b6780;
-  /* shadcn/ui zinc HSL tokens（淺色）＋ 持股品牌色 --brand（原本的重點藍）＋ 圓角與陰影 */
+  /* shadcn/ui zinc HSL tokens（淺色）＋ 持股品牌色 --brand（偏藍青）＋ 圓角與陰影 */
   --background:0 0% 100%;--foreground:240 10% 3.9%;
   --card:0 0% 100%;--card-foreground:240 10% 3.9%;
   --muted:240 4.8% 95.9%;--muted-foreground:240 3.8% 46.1%;
@@ -28,8 +28,8 @@ html.za-clean{
   --primary:240 5.9% 10%;--primary-foreground:0 0% 98%;
   --secondary:240 4.8% 95.9%;--accent:240 4.8% 95.9%;
   --destructive:0 84.2% 60.2%;
-  /* --brand 用 App 原本的重點藍（#3f6b91／深色 #a8c2ff），不用綠色：台股綠色代表跌 */
-  --brand:208 39% 41%;--brand-ink:208 39% 41%;--brand-btn-hover:208 39% 33%;--brand-foreground:0 0% 100%;
+  /* 品牌色偏藍青（v2.1，避開綠跌）：--brand #0891b2 只給圖示與大字；文字與按鈕用 --brand-ink #0e7490（白 5.36:1、暖白 4.70:1）；hover #155e75 */
+  --brand:192 91% 36%;--brand-ink:193 82% 31%;--brand-btn-hover:194 70% 27%;--brand-foreground:0 0% 100%;
   --radius:0.625rem;
   --shadow-sm:0 1px 2px rgb(0 0 0/.05);
   --shadow-md:0 4px 6px -1px rgb(0 0 0/.1),0 2px 4px -2px rgb(0 0 0/.1);
@@ -79,12 +79,12 @@ html.za-clean .ai-panel-h [role="status"]{color:hsl(var(--brand-ink))}
 html.za-clean .rounded-full[style*="border"]:not(button){background:transparent!important;border-radius:999px!important}
 
 /* ── 按鈕 ──
-   主要：實心重點色（COLORS.gold 已改成重點色，原本的實心金色按鈕自動變成實心藍；hover/active 套用 brand 深藍）。
+   主要：實心重點色（COLORS.gold 已改成重點色，原本的實心金色按鈕自動變成實心偏藍青；hover/active 深一階）。
    次要：白底外框（原本 COLORS.bg 底＋框線的按鈕自動變成白底）。
    停用：平的灰色。 */
 html.za-clean button{box-shadow:none!important;text-shadow:none!important;transition:background-color 150ms ease,color 150ms ease,border-color 150ms ease,box-shadow 150ms ease,opacity 150ms ease}
 html.za-clean .live-refresh-btn{box-shadow:none!important}
-/* 主要按鈕（背景＝重點色）：實心、白字；hover/active 轉 brand 深藍 */
+/* 主要按鈕（背景＝重點色）：實心；hover/active 深一階（深色亮一階） */
 html.za-clean button[style*="background: var(--z-gold"]{background:var(--c-btn)!important;color:var(--c-btn-ink)!important;border-color:var(--c-btn)!important;border-radius:calc(var(--radius) - 2px)}
 html.za-clean button[style*="background: var(--z-gold"] *{color:inherit!important}
 html.za-clean button[style*="background: var(--z-gold"]:not(:disabled):hover{background:hsl(var(--brand-btn-hover))!important;border-color:hsl(var(--brand-btn-hover))!important;color:hsl(var(--brand-foreground))!important}
@@ -161,10 +161,10 @@ html.za-clean :is(div,h2,h3,p):is(.font-bold,.font-black):is(.text-xs,.text-sm,.
 /* 由右上角切換鈕決定：<html data-theme="navy">（預設）或 grey */
 html.za-clean[data-theme="navy"]{
     --c-bg:#171717;--c-card:#232323;--c-ink:#ffffff;--c-ink-2:#ffffff;--c-muted:#b5bcc8;
-    --c-line:rgba(255,255,255,.08);--c-line-2:rgba(255,255,255,.16);--c-accent:#a8c2ff;--c-accent-press:#e6ecfa;--c-btn:#ffffff;--c-btn-ink:#1f2b4d;
+    --c-line:rgba(255,255,255,.08);--c-line-2:rgba(255,255,255,.16);--c-accent:#22d3ee;--c-accent-press:#a5f3fc;--c-btn:#22d3ee;--c-btn-ink:#171717;
     --c-good:#00d26a;--c-warn:#f5c26b;--c-bad:#ff9999;--c-disabled-bg:rgba(255,255,255,.08);--c-disabled-ink:#9a9f9c;
     --c-tabbar:#171717;--c-placeholder:#9ba3b0;--c-tick:#b5bcc8;--c-solid-card:#2a2a2a;
-    /* shadcn/ui zinc HSL tokens（深色）；--brand 用原本深色重點藍 #a8c2ff */
+    /* shadcn/ui zinc HSL tokens（深色）；--brand 用 #22d3ee（#171717 上 9.9:1） */
     --background:240 10% 3.9%;--foreground:0 0% 98%;
     --card:240 6% 10%;--card-foreground:0 0% 98%;
     --muted:240 3.7% 15.9%;--muted-foreground:240 5% 64.9%;
@@ -172,7 +172,7 @@ html.za-clean[data-theme="navy"]{
     --primary:0 0% 98%;--primary-foreground:240 5.9% 10%;
     --secondary:240 3.7% 15.9%;--accent:240 3.7% 15.9%;
     --destructive:0 84.2% 60.2%;
-    --brand:222 100% 83%;--brand-ink:222 100% 83%;--brand-btn-hover:222 100% 83%;--brand-foreground:240 10% 3.9%;
+    --brand:188 86% 53%;--brand-ink:188 86% 53%;--brand-btn-hover:187 92% 69%;--brand-foreground:0 0% 9%;
     --shadow-sm:0 1px 2px rgb(0 0 0/.2);
     --shadow-md:0 4px 6px -1px rgb(0 0 0/.3),0 2px 4px -2px rgb(0 0 0/.2);
     color-scheme:dark;
@@ -190,10 +190,10 @@ html.za-clean[data-theme="navy"]{
 @media all{
   html.za-clean:not([data-theme]){
     --c-bg:#171717;--c-card:#232323;--c-ink:#ffffff;--c-ink-2:#ffffff;--c-muted:#b5bcc8;
-    --c-line:rgba(255,255,255,.08);--c-line-2:rgba(255,255,255,.16);--c-accent:#a8c2ff;--c-accent-press:#e6ecfa;--c-btn:#ffffff;--c-btn-ink:#1f2b4d;
+    --c-line:rgba(255,255,255,.08);--c-line-2:rgba(255,255,255,.16);--c-accent:#22d3ee;--c-accent-press:#a5f3fc;--c-btn:#22d3ee;--c-btn-ink:#171717;
     --c-good:#00d26a;--c-warn:#f5c26b;--c-bad:#ff9999;--c-disabled-bg:rgba(255,255,255,.08);--c-disabled-ink:#9a9f9c;
     --c-tabbar:#171717;--c-placeholder:#9ba3b0;--c-tick:#b5bcc8;--c-solid-card:#2a2a2a;
-    /* shadcn/ui zinc HSL tokens（深色預設）；--brand 用原本深色重點藍 #a8c2ff */
+    /* shadcn/ui zinc HSL tokens（深色預設）；--brand 用 #22d3ee */
     --background:240 10% 3.9%;--foreground:0 0% 98%;
     --card:240 6% 10%;--card-foreground:0 0% 98%;
     --muted:240 3.7% 15.9%;--muted-foreground:240 5% 64.9%;
@@ -201,7 +201,7 @@ html.za-clean[data-theme="navy"]{
     --primary:0 0% 98%;--primary-foreground:240 5.9% 10%;
     --secondary:240 3.7% 15.9%;--accent:240 3.7% 15.9%;
     --destructive:0 84.2% 60.2%;
-    --brand:222 100% 83%;--brand-ink:222 100% 83%;--brand-btn-hover:222 100% 83%;--brand-foreground:240 10% 3.9%;
+    --brand:188 86% 53%;--brand-ink:188 86% 53%;--brand-btn-hover:187 92% 69%;--brand-foreground:0 0% 9%;
     --shadow-sm:0 1px 2px rgb(0 0 0/.2);
     --shadow-md:0 4px 6px -1px rgb(0 0 0/.3),0 2px 4px -2px rgb(0 0 0/.2);
     color-scheme:dark;
@@ -254,12 +254,12 @@ html.za-clean .premium-tabbar svg{width:20px;height:20px}
 /* ── 深藍主題的細節：shadcn 圓角與細線框、半透明圓形圖示鈕 ── */
 html.za-clean[data-theme="navy"] :is(.premium-panel,.premium-asset-hero,.premium-dashboard>.rounded-xl,.premium-tab>.space-y-2>div.rounded-2xl,.premium-tab>.space-y-3>div.rounded-2xl,.trend-radar-shell){border-radius:var(--radius)!important;border-color:rgba(255,255,255,.10)!important}
 html.za-clean[data-theme="navy"] button[style*="background: var(--z-gold"]{border-radius:calc(var(--radius) - 2px)!important}
-html.za-clean[data-theme="navy"] .premium-ai-launcher{background:#ffffff!important;color:#1f2b4d!important}
+html.za-clean[data-theme="navy"] .premium-ai-launcher{background:var(--c-btn)!important;color:var(--c-btn-ink)!important}
 html.za-clean[data-theme="navy"] :is(.za-theme-toggle,.premium-header button){background:rgba(255,255,255,.12)!important;border-color:transparent!important;color:#ffffff!important}
 html.za-clean[data-theme="navy"] .premium-tabbar{border-top-color:rgba(255,255,255,.08)!important}
 html.za-clean[data-theme="navy"] .premium-tabbar button[data-active="false"]{color:#a3aca6!important}
 html.za-clean[data-theme="navy"] .premium-tabbar button[data-active="true"]{color:hsl(var(--brand))!important}
-/* 目前所在的分頁一眼看得出來：brand 藍 膠囊底＋粗體字；沒選的維持柔和灰藍（對比 5.6:1）。 */
+/* 目前所在的分頁一眼看得出來：品牌色膠囊底＋粗體字；沒選的維持柔和灰藍（對比 5.6:1）。 */
 html.za-clean[data-theme="navy"] .premium-tabbar button{position:relative}
 html.za-clean[data-theme="navy"] .premium-tabbar button[data-active="true"]>span:first-child{background:hsl(var(--brand) / .18)!important;box-shadow:inset 0 0 0 1px hsl(var(--brand) / .35)!important}
 html.za-clean[data-theme="navy"] .premium-tabbar button[data-active="true"]::before{content:"";position:absolute;top:-1px;left:24%;right:24%;height:3px;border-radius:0 0 3px 3px;background:hsl(var(--brand))}
@@ -330,21 +330,21 @@ html.za-clean .premium-tab-trades select.input{
 html.za-clean .forma-tap{min-height:44px!important}
 html.za-clean .forma-tap[role="tab"]{min-width:44px}
 html.za-clean .forma-check-row{min-height:44px}
-html.za-clean .premium-header :is(#themeToggle,.za-lang-toggle),
+html.za-clean .premium-header :is(#themeToggle,#hideAmountsToggle,.za-lang-toggle),
 html.za-clean .premium-header .za-cat-pair-bar :is(button.za-pair-pause,button.za-cat-control){
   position:relative!important;isolation:isolate;min-height:44px!important;
   background:transparent!important;border-color:transparent!important;--forma-pill-h:30px;
   --forma-pill-line:color-mix(in srgb,var(--c-accent) 45%,transparent);--forma-pill-bg:transparent}
-html.za-clean .premium-header #themeToggle.za-theme-toggle{width:44px!important;min-width:44px!important;max-width:44px!important;height:44px!important}
+html.za-clean .premium-header :is(#themeToggle,#hideAmountsToggle).za-theme-toggle{width:44px!important;min-width:44px!important;max-width:44px!important;height:44px!important}
 html.za-clean .premium-header .za-lang-toggle{--forma-pill-h:32px}
 html.za-clean .premium-header .za-cat-pair-bar :is(button.za-pair-pause,button.za-cat-control){--forma-pill-line:currentColor;min-width:44px!important;padding:0 10px!important}
 html.za-clean .premium-header .za-cat-pair-bar button.za-cat-control{--forma-pill-h:34px}
-html.za-clean .premium-header :is(#themeToggle,.za-lang-toggle)::before,
+html.za-clean .premium-header :is(#themeToggle,#hideAmountsToggle,.za-lang-toggle)::before,
 html.za-clean .premium-header .za-cat-pair-bar :is(button.za-pair-pause,button.za-cat-control)::before{
   content:"";position:absolute;left:0;right:0;top:50%;height:var(--forma-pill-h);transform:translateY(-50%);
   border:1px solid var(--forma-pill-line);border-radius:999px;background:var(--forma-pill-bg);z-index:-1;pointer-events:none}
-html.za-clean .premium-header #themeToggle::before{left:7px;right:7px}
-html.za-clean[data-theme="navy"] .premium-header :is(#themeToggle,.za-lang-toggle),
+html.za-clean .premium-header :is(#themeToggle,#hideAmountsToggle)::before{left:7px;right:7px}
+html.za-clean[data-theme="navy"] .premium-header :is(#themeToggle,#hideAmountsToggle,.za-lang-toggle),
 html.za-clean[data-theme="navy"] .premium-header .za-cat-pair-bar :is(button.za-pair-pause,button.za-cat-control){--forma-pill-line:transparent;--forma-pill-bg:rgba(255,255,255,.12)}
 /* 小貓列：說明字可以換行，三顆按鈕固定同一行（320px 標題區不再多出第 3 行） */
 html.za-clean .premium-header .za-cat-pair-bar{flex-wrap:nowrap!important;gap:6px!important}
@@ -533,6 +533,22 @@ html.za-clean[data-theme="navy"] .premium-tabbar button[data-active="true"]::bef
 /* 偏好減少動態時停止所有互動過場 */
 @media (prefers-reduced-motion:reduce){html.za-clean :is(button,a,input,select,textarea,.live-q-sum,.premium-row){transition:none!important}}
 
+/* 手機底部「更多」面板（v2.1）：交易／計畫／設定收在這；實心卡片，不用毛玻璃 */
+html.za-clean .za-more-backdrop{position:fixed;inset:0;z-index:70;background:rgba(15,23,42,.32)}
+html.za-clean .za-more-sheet{position:fixed;z-index:71;right:max(12px,env(safe-area-inset-right,0px));left:auto;width:min(240px,calc(100vw - 24px));
+  bottom:calc(var(--forma-m-tab,58px) + env(safe-area-inset-bottom,0px) + 8px);display:flex;flex-direction:column;gap:2px;padding:6px;
+  background:var(--c-card);color:var(--c-ink);border:1px solid var(--c-line);border-radius:14px;box-shadow:0 8px 24px rgba(15,23,42,.18)}
+html.za-clean[data-theme="navy"] .za-more-backdrop{background:rgba(0,0,0,.55)}
+html.za-clean[data-theme="navy"] .za-more-sheet{box-shadow:0 12px 32px rgba(0,0,0,.6),0 0 0 1px rgba(255,255,255,.06)}
+html.za-clean .za-more-item{display:flex;align-items:center;gap:12px;min-height:48px;padding:0 14px;border-radius:10px;font-size:15px;font-weight:500;
+  color:var(--c-ink);background:transparent;text-align:left}
+html.za-clean .za-more-item svg{color:var(--c-muted)}
+html.za-clean .za-more-item[data-active="true"]{color:var(--c-accent);font-weight:700;background:color-mix(in srgb,var(--c-accent) 10%,var(--c-card))}
+html.za-clean .za-more-item[data-active="true"] svg{color:var(--c-accent)}
+html.za-clean .za-more-item:focus-visible{outline:2px solid var(--c-accent);outline-offset:-2px}
+/* 漲跌方向符號（v2.1）：數字前的 ▲▼，顏色跟著數字走 */
+.za-pnl-mark{display:inline-block;margin-right:2px;font-size:.8em;line-height:1;vertical-align:.08em}
+
 /* ════ AI 浮動按鈕：白貓鈴鐺吊牌（2026-11-11 設計 C；只改外觀） ════ */
 /* 60×60、位置沿用 .premium-ai-launcher 的 bottom 規則；圓底與圓形陰影拿掉，由 SVG 本身（米白貼紙邊＋深棕描邊）畫出外形。 */
 /* 2026-11-26：靜止時微降透明度至 .88 減少對最右側數值的視覺干擾，觸碰或聚焦時回復 100%。 */
@@ -637,7 +653,7 @@ html.za-clean .premium-ai-launcher.za-ai-cat:focus-visible{outline:2px solid var
   html.za-clean [data-forma-theme="portfolio"] .forma-composer-plus{
     width:32px;height:32px;min-width:32px;max-width:32px;min-height:32px;max-height:32px;aspect-ratio:1;border-radius:50%;
     flex:0 0 32px;display:grid;place-items:center;padding:0;box-sizing:border-box;
-    background:var(--c-accent);color:var(--c-bg);box-shadow:0 2px 6px rgba(63,107,145,.28)}
+    background:var(--c-accent);color:var(--c-bg);box-shadow:0 2px 6px rgba(14,116,144,.28)}
   html.za-clean [data-forma-theme="portfolio"] .forma-composer-plus svg{width:18px;height:18px;stroke-width:2.2}
   html.za-clean [data-forma-theme="portfolio"] .forma-composer.is-open .forma-composer-plus{background:var(--forma-m-tint);color:var(--c-accent);box-shadow:none;transform:rotate(45deg)}
   html.za-clean [data-forma-theme="portfolio"] .forma-composer-title{flex:none;font-size:15px;line-height:22px;font-weight:700;white-space:nowrap}
