@@ -15,7 +15,7 @@ test('總覽今日變化：交易日標「今日」，休市日標「較 M/D」�
   assert.equal(ctx.changeLabelDate(recs, '2026-09-26', true), '9/23', 'weekend: compare with the last record');
   assert.equal(ctx.changeLabelDate([...recs, { date: '2026-09-26' }], '2026-09-26', true), '9/23', 'a record dated today is not the baseline');
   assert.equal(ctx.changeLabelDate([], '2026-09-26', true), null);
-  assert.match(src, /changeDateLabel \? `較 \$\{changeDateLabel\}` : "今日"/);
+  assert.match(src, /changeDateLabel \? .*?`較 \$\{changeDateLabel\}`\) : uiText\("今日損益"\)/);
   assert.doesNotMatch(src, /\$\{changeDateLabel\} 紀錄/);
 });
 

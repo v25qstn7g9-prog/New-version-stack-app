@@ -295,6 +295,7 @@
       border-radius:999px;padding:2px 0;
       transition:background-color .15s ease,color .15s ease;
     }
+    .live-status-text{display:block;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
     .live-status-line.is-closed{
       padding:3px 8px;
       background:rgba(201,162,75,.09);
@@ -936,13 +937,13 @@
   <link rel="stylesheet" href="/forma-hero.css?v=3" />
   <!-- Issue #90：首頁資料來源列、記交易面板與來源抽屜（只管外觀）。 -->
   <link rel="stylesheet" href="/forma-ledger.css?v=3" />
-  <link rel="stylesheet" href="/forma-plain.css?v=11" />
+  <link rel="stylesheet" href="/forma-plain.css?v=12" />
 </head>
 <body>
   <div id="root"></div>
   <div id="boot-error"></div>
 
-  <script src="/app.js?v=19"></script>
+  <script src="/app.js?v=20"></script>
   <script src="/za-cat.js?v=17" defer></script>
   <script src="/clean-ui.js?v=4" defer></script>
 </body>

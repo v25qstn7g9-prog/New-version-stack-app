@@ -107,7 +107,7 @@ test("集中度卡：401 不顯示、失敗、資料不足、完整（含真的 
 });
 
 test("手機分頁：4 個常用＋更多；7 頁都在、順序與滑動仍用 visibleTabs", () => {
-  assert.match(src, /const MOBILE_PRIMARY_TABS = \["dashboard", "holdings", "daily", "dividends"\];/);
+  assert.match(src, /const MOBILE_PRIMARY_TABS = \["dashboard", "holdings", "trades", "dividends"\];/);
   const bar = block("function TabBar(", "\n}\n");
   assert.match(bar, /const overflow = mobile \? tabs\.filter\(\(t\) => !MOBILE_PRIMARY_TABS\.includes\(t\.id\)\) : \[\];/);
   assert.match(bar, /aria-haspopup="dialog"/);
