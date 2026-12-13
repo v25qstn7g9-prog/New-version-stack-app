@@ -3515,7 +3515,7 @@ function AssetTracker() {
         })()}
       </main>
 
-      <AiChatWidget launcherSlot={tab === "dashboard" && isMobile ? assistantSlot : null} advancedUse={advanced} holdings={holdingsWithShares} goal={goal} totalToday={totalToday} totalInvested={totalInvested}
+      <AiChatWidget launcherSlot={isMobile ? assistantSlot : null} advancedUse={advanced} holdings={holdingsWithShares} goal={goal} totalToday={totalToday} totalInvested={totalInvested}
         trades={trades} setTrades={setTrades} setHoldings={setHoldings} setGoal={(v) => { setGoal(v); setAdvancedMode(true); }}
         dailyRecords={dailyRecords} dividends={dividends} planItems={planItems} planSchedule={planSchedule}
         goalDate={goalDate}
@@ -4180,16 +4180,18 @@ function LivePricePanel({ onGoHoldings, holdings, usLive, onFillDailyTw, yesterd
           )}
         </button>
         <div className={`live-status-line text-[11px] ${marketClosedNow ? "is-closed" : ""}`} style={{ color: COLORS.sub, minWidth: 0, flex: "1 1 auto" }}>
-          {/* 休市日（週末、國定假日、補假）提醒：v2.46 原有，10/05 美股改版時被拿掉，這裡補回 */}
-          {marketClosedNow && <span className="live-closed-note">{UI_SHOW_ENGLISH
-            ? `${todayClosure?.name || "Market holiday"} · Taiwan market closed, auto refresh paused${staleOne ? ` · showing ${staleOne.asOfDate.getMonth() + 1}/${staleOne.asOfDate.getDate()} close` : ""}`
-            : `${todayClosure?.name || "今日休市"}・台股休市，已停止自動更新${staleOne ? `・顯示 ${staleOne.asOfDate.getMonth() + 1}/${staleOne.asOfDate.getDate()} 收盤價` : ""}`}</span>}
-          {!marketClosedNow && <span>{UI_SHOW_ENGLISH ? "TW: 15s when open" : "台股開盤每 15 秒"}</span>}
-          {activeHoldings.some((h) => !isTaiwanSymbol(h.symbol)) && <span>{UI_SHOW_ENGLISH ? " · US: 30s when open" : "・美股開盤每 30 秒"}</span>}
-          {liveAt && <span>・{liveAt.toLocaleTimeString("zh-TW", { hour12: false })}</span>}
-          {liveStatus === "error" && <span>・{UI_SHOW_ENGLISH ? "TW quote unavailable" : "台股報價暫時失敗"}</span>}
-          {liveStatus === "done" && failedSymbols.length > 0 && <span>・{UI_SHOW_ENGLISH ? "TW: previous price used" : "台股部分沿用上次報價"}</span>}
-          {usLive?.state?.failed?.length > 0 && <span>・{UI_SHOW_ENGLISH ? "US: previous price used" : "美股部分沿用上次報價"}</span>}
+          <span className="live-status-text">
+            {/* 休市日（週末、國定假日、補假）提醒：v2.46 原有，10/05 美股改版時被拿掉，這裡補回 */}
+            {marketClosedNow && <span className="live-closed-note">{UI_SHOW_ENGLISH
+              ? `${todayClosure?.name || "Market holiday"} · Taiwan market closed, auto refresh paused${staleOne ? ` · showing ${staleOne.asOfDate.getMonth() + 1}/${staleOne.asOfDate.getDate()} close` : ""}`
+              : `${todayClosure?.name || "今日休市"}・台股休市，已停止自動更新${staleOne ? `・顯示 ${staleOne.asOfDate.getMonth() + 1}/${staleOne.asOfDate.getDate()} 收盤價` : ""}`}</span>}
+            {!marketClosedNow && <span>{UI_SHOW_ENGLISH ? "TW: 15s when open" : "台股開盤每 15 秒"}</span>}
+            {activeHoldings.some((h) => !isTaiwanSymbol(h.symbol)) && <span>{UI_SHOW_ENGLISH ? " · US: 30s when open" : "・美股開盤每 30 秒"}</span>}
+            {liveAt && <span>・{liveAt.toLocaleTimeString("zh-TW", { hour12: false })}</span>}
+            {liveStatus === "error" && <span>・{UI_SHOW_ENGLISH ? "TW quote unavailable" : "台股報價暫時失敗"}</span>}
+            {liveStatus === "done" && failedSymbols.length > 0 && <span>・{UI_SHOW_ENGLISH ? "TW: previous price used" : "台股部分沿用上次報價"}</span>}
+            {usLive?.state?.failed?.length > 0 && <span>・{UI_SHOW_ENGLISH ? "US: previous price used" : "美股部分沿用上次報價"}</span>}
+          </span>
         </div>
       </div>
 
@@ -4201,10 +4203,11 @@ function LivePricePanel({ onGoHoldings, holdings, usLive, onFillDailyTw, yesterd
             </div>
             {[...rows].sort((x, y) => y.value - x.value).map((r) => {
               const open = Boolean(openRows[r.id]);
-              const stalePending = r.quoteIsStale && isTwseTradingHours() && !isMarketClosedToday();
-              const tone = r.quoteIsStale ? COLORS.sub : (pnlTone(r.chg));
-              const pnlAbs = Math.abs(r.chg * r.current * (r.isUS ? Number(usLive?.state?.fx || 0) * Number(usLive?.calibrationFactor || 1) : 1));
-              const showDay = r.value != null && r.prevCloseOk && !r.quoteIsStale && !r.isFromCache;
+              const stalePending = r.quoteIsStale && isTwseTradingHours() && !marketClosedNow;
+              const dayValue = r.chg * r.current * (r.isUS ? Number(usLive?.state?.fx || 0) * Number(usLive?.calibrationFactor || 1) : 1);
+              const dayAmount = Math.sign(dayValue) * Math.round(Math.abs(dayValue));
+              const showDay = r.value != null && r.prevCloseOk && !r.quoteIsStale && !r.isFromCache && (r.isUS || !marketClosedNow);
+              const tone = showDay ? pnlTone(r.chg) : COLORS.sub;
               const rowSpark = withLive(sparkFor(r.symbol), r.quoteIsStale || r.isFromCache ? null : r.price);
               return (
               <div key={r.id} className="live-quote-row">
@@ -4214,16 +4217,16 @@ function LivePricePanel({ onGoHoldings, holdings, usLive, onFillDailyTw, yesterd
                     {r.name && <small>{r.symbol}</small>}
                   </span>
                   <span data-live-amount>{r.value == null ? "—" : nf(r.value)}</span>
-                  <span style={{ color: showDay ? tone : COLORS.sub }}>
+                  <span style={{ color: showDay ? pnlTone(dayAmount) : COLORS.sub }}>
                     {showDay ? <>
-                      <span data-live-amount>{markSigned(r.chg, pnlSign(r.chg) + nf(pnlAbs))}</span>
+                      <span data-live-amount>{markSigned(dayAmount, signedNf(dayAmount))}</span>
                       <small>{signedPct(r.chgPct)}</small>
                     </> : stalePending ? uiText("待更新") : "—"}
                   </span>
                 </button>
                 {open && rowSpark.length >= 2 && (
                 <div className="h-[20px] mt-1 opacity-80">
-                  <SessionSparkline points={rowSpark} baseline={r.prevClose} width={240} height={20} tone={pnlTone(r.chg)} placeholder={false} />
+                  <SessionSparkline points={rowSpark} baseline={r.prevClose} width={240} height={20} tone={tone} placeholder={false} />
                 </div>
                 )}
                 {open && (
@@ -4243,7 +4246,7 @@ function LivePricePanel({ onGoHoldings, holdings, usLive, onFillDailyTw, yesterd
                   <div className="text-right">
                     <div style={{ color: COLORS.sub }}><UiLabel zh="漲跌" inline /></div>
                     <div style={{ color: tone }}>
-                      {stalePending ? <UiLabel zh="待更新" /> : r.prevCloseOk ? <>{markSigned(r.chg, `${pnlSign(r.chg)}${quotePriceText(Math.abs(r.chg), r.isUS)}`)}</> : "—"}
+                      {stalePending ? <UiLabel zh="待更新" /> : showDay ? <>{markSigned(r.chg, `${pnlSign(r.chg)}${quotePriceText(Math.abs(r.chg), r.isUS)}`)}</> : "—"}
                     </div>
                   </div>
                   <div className="text-right">
@@ -4260,7 +4263,7 @@ function LivePricePanel({ onGoHoldings, holdings, usLive, onFillDailyTw, yesterd
             })}
           </div>
           {hasMarketIndex && (
-            <div className="mb-2 pb-2" style={{ borderBottom: `1px solid ${COLORS.panelBorder}` }}>
+            <div className="mb-2">
               <button type="button" className="live-q-sum" onClick={() => setIndexOpen((v) => !v)} aria-expanded={indexOpen}
                 aria-label={UI_SHOW_ENGLISH ? "TAIEX details" : "加權指數：點一下看高低與昨收"}>
                 <span className="live-q-sym"><UiLabel zh="加權指數" /></span>
@@ -7797,7 +7800,9 @@ function Dashboard({ totalToday, onGoHoldings, currentTwValue, currentUsValue, d
   // 週末／休市日沒有今天的行情，標「較 M/D」說清楚是跟哪一天比。
   const today = todayStr();
   const changeDateLabel = changeLabelDate(dailyRecords, today, isNonTradingDay());
-  const trendColor = ledgerChange && !ledgerChange.comparable ? COLORS.sub : pnlTone(dailyChange);
+  const displayChange = Math.round(dailyChange);
+  const trendColor = ledgerChange && !ledgerChange.comparable ? COLORS.sub : pnlTone(displayChange);
+  const [returnsOpen, setReturnsOpen] = useState(false);
   const paidThisYear = useMemo(() => dividendReport(dividends, [], today).thisYear, [dividends, today]);
   const [chartRangeId, setChartRangeId] = useState("1m");
   const rangedChartData = useMemo(() => {
@@ -7842,10 +7847,10 @@ function Dashboard({ totalToday, onGoHoldings, currentTwValue, currentUsValue, d
           </div>
         ) : (
         <div className="forma-hero-change inline-flex items-center" data-ledger-change="comparable"
-          style={{ color: pnlTone(dailyChange), background: "transparent" }}>
+          style={{ color: trendColor, background: "transparent" }}>
           <span className="portfolio-change-label">{changeDateLabel ? (UI_SHOW_ENGLISH ? `vs ${changeDateLabel}` : `較 ${changeDateLabel}`) : uiText("今日損益")}</span>
-          <span><PnlMark v={dailyChange} /> {signedNf(dailyChange)}</span>
-          <span>{pf(dailyChangePct)}</span>
+          <span><PnlMark v={displayChange} /> {signedNf(displayChange)}</span>
+          <span>{signedPct(dailyChangePct)}</span>
         </div>
         )}
         <div className="portfolio-metrics">
@@ -7905,13 +7910,18 @@ function Dashboard({ totalToday, onGoHoldings, currentTwValue, currentUsValue, d
           </div>
         )}
 
-        {onQuickTrade && !firstRun && (
-          <button type="button" onClick={onQuickTrade} className="forma-ledger-cta forma-tap" data-quick-trade-btn>
-            <Plus size={18} /> <UiLabel zh="記交易" inline />
+        <div className="portfolio-actions">
+          <button type="button" className="portfolio-returns" aria-expanded={returnsOpen} aria-controls="portfolio-return-details"
+            onClick={() => setReturnsOpen(v => !v)}>
+            <span aria-hidden="true">{returnsOpen ? "▾" : "▸"}</span> <UiLabel zh={showGoal ? "報酬與目標" : "報酬明細"} inline />
           </button>
-        )}
-        <details className="portfolio-details">
-          <summary><UiLabel zh={showGoal ? "報酬與目標" : "報酬明細"} inline /></summary>
+          {onQuickTrade && !firstRun && (
+            <button type="button" onClick={onQuickTrade} className="forma-ledger-cta forma-tap" data-quick-trade-btn>
+              <Plus size={18} /> <UiLabel zh="記交易" inline />
+            </button>
+          )}
+        </div>
+        <div id="portfolio-return-details" className="portfolio-details" hidden={!returnsOpen}>
           {Number.isFinite(Number(totalReturn)) && (
             <div className="mt-1.5 text-[11px] mono" style={{ color: COLORS.sub }}>
               <UiLabel zh="累積報酬" inline /> <span style={{ color: pnlTone(totalReturn) }}><PnlMark v={totalReturn} />NT$ {signedNf(totalReturn)}（{pf(totalReturnPct)}）</span>
@@ -7962,7 +7972,7 @@ function Dashboard({ totalToday, onGoHoldings, currentTwValue, currentUsValue, d
               </div>
             </div>
           )}
-        </details>
+        </div>
 
       </div>
 
@@ -10977,7 +10987,7 @@ function SourceDrawer({ valuation: v, change, totalToday, dailyChange, dailyChan
       <section className="forma-ledger-sec" data-ledger-flow>
         <h3><UiLabel zh="漲跌與買賣分開看" inline /></h3>
         <div className="forma-ledger-kv"><span>{uiText("當日漲跌（價格變動）")}</span>
-          <b className="mono">{change?.comparable ? `NT$ ${nf(dailyChange)}（${pf(dailyChangePct)}）` : "—"}</b></div>
+          <b className="mono">{change?.comparable ? `NT$ ${nf(dailyChange)}（${signedPct(dailyChangePct)}）` : "—"}</b></div>
         {change && !change.comparable && <p className="forma-ledger-note is-warn">{uiText(ZinfLedger.CHANGE_REASON[change.reason] || "無法比較")}</p>}
         {change?.comparable && <p className="forma-ledger-note">{change.basis === "prevClose" ? uiText("算法：每檔（現價 − 昨收）× 目前股數，不含今天買賣的錢。") : `${uiText("算法：現在的總市值 − ")}${change.vsDate} ${uiText("每日紀錄；這段期間沒有買賣。")}`}</p>}
         <div className="forma-ledger-kv"><span>{uiText("今天買進付出")}</span><b className="mono">NT$ {nf(flow.paidNtd)}</b></div>
@@ -13151,6 +13161,7 @@ function AiChatWidget({ launcherSlot, advancedUse = true, holdings, goal, totalT
 
   const launcher = (
       <button ref={launcherRef} onClick={() => setOpen(true)}
+        title={UI_SHOW_ENGLISH ? "Investment assistant" : "投資助手"}
         aria-label={UI_SHOW_ENGLISH ? "Open investment assistant" : "開啟投資助手"}
         aria-haspopup="dialog" aria-expanded={open}
         className="premium-ai-launcher za-ai-cat fixed z-40 rounded-full flex items-center justify-center"

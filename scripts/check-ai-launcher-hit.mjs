@@ -34,15 +34,25 @@ try {
       const url = new URL(r.request().url());
       return url.origin === new URL(base).origin && !url.pathname.startsWith("/api/") ? r.continue() : r.abort();
     });
+    await page.clock.setFixedTime(new Date("2026-12-13T04:00:00Z")); // 範例：台北週日中午
     await page.addInitScript(seed);
     await page.goto(base);
     await page.waitForSelector(".live-quote-row .live-q-sum");
+    // za-cat.js 延遲 1.2 秒載入；等到真正掛載後再量，不只檢查四顆按鈕。
+    await page.waitForSelector(".za-cat-slot .za-cat-menu", { timeout: 10000 });
     const errors = await page.evaluate(() => {
       const issues = [];
       const tabs = [...document.querySelectorAll(".premium-tabbar [data-tab]")].map(b => b.dataset.tab);
       if (tabs.join() !== "dashboard,holdings,trades,dividends,more") issues.push("tabs");
       if (document.documentElement.scrollWidth > innerWidth) issues.push("viewport");
       if (!document.querySelector(".portfolio-assistant .premium-ai-launcher")) issues.push("assistant");
+      const headerButtons = [...document.querySelectorAll(".premium-header button")].filter(b => b.getBoundingClientRect().width);
+      if (headerButtons.length !== 5) issues.push("header: " + headerButtons.length);
+      const ai = document.querySelector(".portfolio-assistant .premium-ai-launcher");
+      const aiRect = ai.getBoundingClientRect(), style = getComputedStyle(ai);
+      if (aiRect.width !== 44 || aiRect.height !== 44 || style.opacity !== "1" || style.backgroundColor !== "rgba(0, 0, 0, 0)") issues.push("assistant style");
+      const title = document.querySelector(".premium-header h1 span");
+      if (title.textContent !== "Z∞ Assets" || aiRect.left - title.getBoundingClientRect().right < 8) issues.push("title gap");
       for (const el of document.querySelectorAll(".premium-header button,.premium-dashboard :is(button,summary),.premium-tabbar button")) {
         const r = el.getBoundingClientRect();
         if (!r.width || !r.height) continue;
@@ -68,8 +78,28 @@ try {
       await page.evaluate(() => document.querySelector("h1").textContent = "範例");
       await page.screenshot({ path: `${shotDir}/overview-${scheme}.png` });
     }
+    await values.first().click();
+    const dayCell = values.first().locator(":scope > span:last-child");
+    const detailChange = page.locator(".live-q-detail > div:nth-child(3) > div:last-child").first();
+    if ((await dayCell.innerText()).trim() !== "—" || (await detailChange.innerText()).trim() !== "—") throw new Error("休市漲跌不一致");
+    await page.click(".za-lang-toggle");
+    await page.waitForSelector(".portfolio-returns:has-text('Return details')");
+    const englishOK = await page.evaluate(() => {
+      const heading = document.querySelector(".portfolio-heading");
+      const closed = document.querySelector(".live-status-line.is-closed .live-status-text");
+      const actions = document.querySelector(".portfolio-actions");
+      return document.documentElement.scrollWidth <= innerWidth && parseFloat(getComputedStyle(heading).columnGap) > 0 &&
+        actions.scrollWidth <= actions.clientWidth && getComputedStyle(actions).display === "flex" &&
+        closed && closed.scrollWidth > closed.clientWidth && getComputedStyle(closed).textOverflow === "ellipsis";
+    });
+    if (!englishOK) throw new Error(scheme + " " + w + "px: 英文版面或休市省略號");
+    await page.click(".portfolio-returns");
+    await page.waitForSelector("#portfolio-return-details");
+    await page.click(".portfolio-returns");
+    await page.waitForSelector("#portfolio-return-details", { state: "hidden" });
     await page.click("[data-tab=trades]");
     await page.waitForSelector(".premium-tab-trades");
+    await page.waitForSelector(".portfolio-assistant .premium-ai-launcher", { timeout: 2000 });
     await page.close();
     console.log(`OK ${scheme} ${w}px`);
   }

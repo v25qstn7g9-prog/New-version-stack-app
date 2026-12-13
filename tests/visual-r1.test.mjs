@@ -213,6 +213,7 @@ const renderDashboard = (props, { english = false, hidden = false } = {}) => {
   const parts = [
     block(jsx, "const COLORS = {"), block(jsx, "const UI_EN = {"), block(jsx, "const CHART_RANGES = [", "\n];\n"),
     fnSrc(jsx, "uiText"), fnSrc(jsx, "UiLabel"), lineOf(jsx, "const HIDE_AMOUNTS_KEY = "), lineOf(jsx, "const AMOUNT_MASK = "), lineOf(jsx, "let HIDE_AMOUNTS = "), lineOf(jsx, "const maskAmt = "), lineOf(jsx, "const nfRaw = "), lineOf(jsx, "const nf = "), lineOf(jsx, "const pf = "),
+    lineOf(jsx, "const pnlSign = "), lineOf(jsx, "const signedFixed = "), lineOf(jsx, "const signedPct = "),
     lineOf(jsx, "const pnlTone = "), lineOf(jsx, "const pnlMark = "), lineOf(jsx, "const signedNf = "), lineOf(jsx, "function PnlMark("),
     lineOf(jsx, "const normalizeStockSymbol = "), fnSrc(jsx, "dividendGrowthPct"), fnSrc(jsx, "dividendReport"), fnSrc(jsx, "Dashboard"),
   ];
@@ -405,6 +406,7 @@ test("範例：總覽只列今年截至今天已入帳的配息，遮蔽也套�
   const shown = renderDashboard(props).heroText;
   assert.match(shown, /未實現損益 ▼ -3,456 今年已入帳配息 12,345/);
   const masked = renderDashboard(props, { hidden: true }).heroText;
+  assert.match(masked, /未實現損益 ▼ -••••/);
   assert.match(masked, /今年已入帳配息 ••••/);
   assert.doesNotMatch(masked, /12,345|3,456|1,500,000/);
 });
@@ -417,5 +419,12 @@ test("範例：市值線與觸控點沿用當日顏色，平盤或不可比較�
     const area = r.stubCalls.find(([name]) => name === "Area")[1];
     assert.ok(area.stroke.startsWith(`var(--z-${tone},`));
     assert.equal(area.activeDot.fill, area.stroke);
+  }
+});
+
+test("範例：總覽顯示到小數第二位，接近平盤不顯示正負零", () => {
+  for (const pct of [0.004, -0.004]) {
+    const shown = renderDashboard(dashProps({ dailyChange: Math.sign(pct) * 0.4, dailyChangePct: pct })).heroText;
+    assert.match(shown, /今日損益 0 0[.]00%/);
   }
 });
