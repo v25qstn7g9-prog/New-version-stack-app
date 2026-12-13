@@ -8,7 +8,7 @@ const html = readAppSource();
 const start = html.indexOf('function LivePricePanel(');
 const panel = html.slice(start, html.indexOf('\nfunction ', start + 20));
 
-test('每檔一行摘要（代號・現價・漲跌％・今日損益），高低昨收與市值點開才顯示', () => {
+test('每檔一行摘要（名稱代號・市值・今日損益），高低昨收與現價點開才顯示', () => {
   assert.match(panel, /className="live-q-sum" onClick=\{\(\) => toggleRow\(r\.id\)\} aria-expanded=\{open\}/);
   assert.match(panel, /\{open && \(\s*<div className="live-quote-grid mono live-q-detail">/);
   assert.match(panel, /<UiLabel zh="高" inline \/> \{quotePriceText\(r\.high, r\.isUS\)\}/);
@@ -22,7 +22,7 @@ test('大盤也一行摘要＋漲跌點數＋贏輸大盤；高低昨收點開�
 test('「趨勢累積中」只在大盤寫一次，各股不重複', () => {
   assert.match(html, /function SessionSparkline\(\{[^}]*placeholder=true \}\)/);
   assert.match(panel, /<SessionSparkline points=\{rowSpark\}[^\n]*placeholder=\{false\}/);
-  assert.match(panel, /\{rowSpark\.length >= 2 && \(/);
+  assert.match(panel, /\{open && rowSpark\.length >= 2 && \(/);
 });
 
 test('即時股價底下的市值明細預設收起；重新整理改成小圖示（仍保留說明文字給讀屏）', () => {

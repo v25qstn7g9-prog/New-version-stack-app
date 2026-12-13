@@ -3,22 +3,22 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { readAppSource } from './_app-source.mjs';
 
-// 總覽採付費理財 App 的順序：
-// ①總資產＋今日損益＋累積報酬＋目標進度＋走勢圖（含台股/美股、高點回撤）
-// ②大盤＋持股行情（依市值排序、含佔比）③今日分析（雷達、快訊、收盤報告）④進階績效。
+// 總覽依序顯示市值、損益與配息、走勢、可展開的報酬明細，再接持股與大盤。
 const html = readAppSource();
 const dashStart = html.indexOf('function Dashboard({ totalToday');
 const body = html.slice(dashStart, html.indexOf('\n}\n', dashStart));
 
 test('dashboard follows the paid finance app order', () => {
   const order = [
-    '<NewsCarousel',
     'premium-asset-hero',
+    '<UiLabel zh="未實現損益" />',
+    '<UiLabel zh="今年已入帳配息" />',
+    '<UiLabel zh="市值走勢" />',
     '<UiLabel zh="累積報酬" inline />',
     '目標進度併入總資產 Hero',
-    '<UiLabel zh="資產曲線" />',
     '<UiLabel zh="資產高點" />',
     '<LivePricePanel',
+    '<NewsCarousel',
     'title="今日趨勢雷達"',
     '<DailyClosingAiReport',
     'title="進階績效分析"',
@@ -51,11 +51,11 @@ test('goal progress lives inside the total-assets hero, not the shared header or
   assert.match(hero, /預計 \$\{goalDate\} 達成/);
 });
 
-test('live quotes: market index first, holdings sorted by value with weight', () => {
+test('live quotes: holdings first, holdings sorted by value with weight', () => {
   const pStart = html.indexOf('function LivePricePanel(');
   const panel = html.slice(pStart, html.indexOf('\nfunction ', pStart + 10));
   const live = panel.indexOf('{hasLive && (');
-  assert.ok(panel.indexOf('{hasMarketIndex && (', live) < panel.indexOf('<div className="live-quote-list">', live), 'index strip sits above the holdings list');
+  assert.ok(panel.indexOf('{hasMarketIndex && (', live) > panel.indexOf('<div className="live-quote-list">', live), 'index strip sits below the holdings list');
   assert.match(panel, /\[\.\.\.rows\]\.sort\(\(x, y\) => y\.value - x\.value\)\.map/);
   assert.match(panel, /Math\.round\(\(r\.value \/ totalValue\) \* 100\)/);
 });

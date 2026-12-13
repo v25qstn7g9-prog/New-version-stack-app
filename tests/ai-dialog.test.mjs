@@ -99,13 +99,13 @@ test('the floating AI launcher is the white bell-tag cat (design C): 60px, same 
   // 快取參數
   const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
   assert.match(html, /href="\/clean\.css\?v=ui-v21-2"/);
-  assert.match(html, /<script src="\/app\.js\?v=19"><\/script>/);
+  assert.match(html, /<script src="\/app\.js\?v=20"><\/script>/);
 });
 
 // 「即時股價」重新整理鈕不能落在右下角 AI 按鈕那一欄（捲到同高時會被蓋住、點不到）。
 // 瀏覽器層級的 elementFromPoint 命中檢查在 scripts/check-ai-launcher-hit.mjs（本機有 Chrome 時執行；CI 沒有瀏覽器）。
 test('the live-quote refresh button sits at the left end of its row, away from the AI button lane; the AI button respects safe-area-inset-right', () => {
-  const panelStart = src.indexOf('<Panel title="即時股價">');
+  const panelStart = src.indexOf('<Panel title="我的持股">');
   assert.ok(panelStart > 0);
   const row = src.slice(src.indexOf('live-status-row', panelStart) - 200, src.indexOf('live-status-line', panelStart) + 20);
   assert.match(row, /className="flex items-center justify-start gap-2 mb-2 live-status-row"/);

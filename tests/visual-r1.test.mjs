@@ -176,7 +176,7 @@ test("progress rows allow labels to wrap while values retain right alignment", (
 });
 
 test("changed assets have updated cache keys and preserve stylesheet order", () => {
-  for (const [asset, version] of [["app.js", "19"], ["tw.css", "6"], ["forma-ledger.css", "3"], ["forma-plain.css", "11"], ["forma-hero.css", "3"], ["clean.css", "ui-v21-2"]]) {
+  for (const [asset, version] of [["app.js", "20"], ["tw.css", "6"], ["forma-ledger.css", "3"], ["forma-plain.css", "12"], ["forma-hero.css", "3"], ["clean.css", "ui-v21-2"]]) {
     assert.ok(html.includes(`/${asset}?v=${version}"`), asset);
   }
   const sheets = ["clean.css", "tw.css", "forma-hero.css", "forma-ledger.css", "forma-plain.css"].map((name) => html.indexOf(`href="/${name}?v=`));
@@ -201,20 +201,20 @@ const lineOf = (src, start) => { const a = src.indexOf(start); assert.ok(a >= 0,
 // Dashboard 實際用到、但不屬於本次驗證範圍的子元件／圖示／工具函式（一律回傳 null）。新增依賴時要在這裡明確加上。
 const DASHBOARD_STUBS = [
   // 日期／交易日工具
-  "changeLabelDate", "todayStr", "isNonTradingDay",
+  "changeLabelDate", "isNonTradingDay",
   // hero 以外的子區塊（另有各自的測試）
   "DashboardCollapsibleSection", "ConcentrationCard", "FactorBacktest", "LivePricePanel", "NewsCarousel", "PortfolioPerformanceCard", "TrendRadar", "ElliottWaveCard",
   // 資產曲線（Recharts 與刻度工具；圖表本身不在本測試驗證範圍）
   "ResponsiveContainer", "AreaChart", "Area", "CartesianGrid", "XAxis", "YAxis", "Tooltip", "ReferenceLine", "pickEvenTimeTicks", "formatTickDate",
 ];
 
-const renderDashboard = (props, { english = false } = {}) => {
+const renderDashboard = (props, { english = false, hidden = false } = {}) => {
   const Babel = createRequire(import.meta.url)("@babel/standalone");
   const parts = [
     block(jsx, "const COLORS = {"), block(jsx, "const UI_EN = {"), block(jsx, "const CHART_RANGES = [", "\n];\n"),
     fnSrc(jsx, "uiText"), fnSrc(jsx, "UiLabel"), lineOf(jsx, "const HIDE_AMOUNTS_KEY = "), lineOf(jsx, "const AMOUNT_MASK = "), lineOf(jsx, "let HIDE_AMOUNTS = "), lineOf(jsx, "const maskAmt = "), lineOf(jsx, "const nfRaw = "), lineOf(jsx, "const nf = "), lineOf(jsx, "const pf = "),
     lineOf(jsx, "const pnlTone = "), lineOf(jsx, "const pnlMark = "), lineOf(jsx, "const signedNf = "), lineOf(jsx, "function PnlMark("),
-    fnSrc(jsx, "Dashboard"),
+    lineOf(jsx, "const normalizeStockSymbol = "), fnSrc(jsx, "dividendGrowthPct"), fnSrc(jsx, "dividendReport"), fnSrc(jsx, "Dashboard"),
   ];
   const code = Babel.transform(parts.join("\n"), { presets: ["react"] }).code;
   const Fragment = Symbol("Fragment");
@@ -224,8 +224,8 @@ const renderDashboard = (props, { english = false } = {}) => {
     useMemo: (fn) => fn(), useCallback: (fn) => fn, useRef: (v) => ({ current: v }), useEffect: () => {}, useLayoutEffect: () => {},
   };
   const stubCalls = [];
-  const known = { React, ...hooks, UI_SHOW_ENGLISH: english, localStorage: { getItem: () => null }, window: {}, performance: { now: () => 0 }, requestAnimationFrame: () => 0, cancelAnimationFrame: () => {} };
-  const stub = (name) => (p) => { stubCalls.push([name, p]); return null; };
+  const known = { ZinfLedger: { CHANGE_REASON: {} }, todayStr: () => "2026-06-18", React, ...hooks, UI_SHOW_ENGLISH: english, localStorage: { getItem: () => hidden ? "1" : null }, window: {}, performance: { now: () => 0 }, requestAnimationFrame: () => 0, cancelAnimationFrame: () => {} };
+  const stub = (name) => (p) => { stubCalls.push([name, p]); return ["ResponsiveContainer", "AreaChart"].includes(name) ? p.children : null; };
   const stubs = new Map(DASHBOARD_STUBS.map((name) => [name, stub(name)]));
   // 只有明確列在 DASHBOARD_STUBS 的依賴會換成回傳 null 的替身；JS 內建（Math、Number…）照用。
   // 清單外的識別字一律記下，渲染後讓測試失敗並列出名稱（不默默補成空元件）。
@@ -395,4 +395,27 @@ test("news ticker and closing report keep factual wording", () => {
   assert.match(jsx, /<UiLabel zh="持股快訊" \/>/);
   assert.match(jsx, /"持股快訊": "Holding News"/);
   assert.match(jsx, /14:00 後依收盤資料自動產生/);
+});
+
+test("範例：總覽只列今年截至今天已入帳的配息，遮蔽也套用到新欄位", () => {
+  const props = dashProps({
+    capitalGain: -3456,
+    dividends: ["2025-12-31", "2026-06-18", "2026-06-19"].map((date) => ({ date, symbol: "0050", amount: 12345 })),
+  });
+  const shown = renderDashboard(props).heroText;
+  assert.match(shown, /未實現損益 ▼ -3,456 今年已入帳配息 12,345/);
+  const masked = renderDashboard(props, { hidden: true }).heroText;
+  assert.match(masked, /今年已入帳配息 ••••/);
+  assert.doesNotMatch(masked, /12,345|3,456|1,500,000/);
+});
+
+test("範例：市值線與觸控點沿用當日顏色，平盤或不可比較採中性色", () => {
+  for (const [dailyChange, comparable, tone] of [[1,true,"gain"],[-1,true,"loss"],[0,true,"sub"],[1,false,"sub"]]) {
+    const r = renderDashboard(dashProps({
+      chartData: [{t:1,total:80},{t:2,total:90}], dailyChange, ledgerChange: { comparable },
+    }));
+    const area = r.stubCalls.find(([name]) => name === "Area")[1];
+    assert.ok(area.stroke.startsWith(`var(--z-${tone},`));
+    assert.equal(area.activeDot.fill, area.stroke);
+  }
 });

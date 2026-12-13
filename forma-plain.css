@@ -169,3 +169,81 @@ html.za-clean [data-forma-theme="portfolio"] .forma-proj-row>:not(.forma-proj-mo
 @media(prefers-reduced-motion:reduce){
   html.za-clean :is(button,a,input,select,textarea,.premium-row,.live-quote-row,.forma-proj-row){transition:none!important}
 }
+
+/* 總覽：總額與持股共用台幣欄位，保留原幣報價在展開明細。 */
+.premium-panel:has(.portfolio-all){position:relative}
+html.za-clean [data-forma-theme="portfolio"] .premium-asset-hero .forma-ledger-cta,
+html.za-clean .premium-dashboard .portfolio-all{
+  width:auto;min-height:44px;margin:0;padding:0 4px;
+  display:flex;align-items:center;gap:3px;font-size:14px;font-weight:600;
+  color:var(--z-gold)!important;background:transparent!important;border:0;
+}
+.portfolio-all{position:absolute;right:14px;top:4px}
+.portfolio-heading{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;margin-top:-6px}
+html.za-clean [data-forma-theme="portfolio"] .portfolio-heading .forma-ledger-asof{width:auto;margin:0}
+html.za-clean [data-forma-theme="portfolio"] .premium-asset-hero .forma-ledger-cta{float:right;margin-top:13px}
+.premium-asset-hero .portfolio-details summary{width:fit-content;max-width:calc(100% - 106px)}
+.portfolio-details[open] summary{margin-bottom:4px}
+.premium-panel:has(.portfolio-all)>.premium-panel-title{padding-right:100px}
+.premium-asset-hero .forma-asset-total{overflow-wrap:anywhere}
+.premium-asset-hero .forma-hero-change{flex-wrap:wrap;column-gap:10px;white-space:normal}
+.portfolio-change-label,.portfolio-columns,.portfolio-name small,.portfolio-metrics>div>span{color:var(--z-sub);font-size:13px;font-weight:400}
+.portfolio-metrics,.portfolio-trend,.portfolio-details{border-top:1px solid var(--z-line);margin-top:12px}
+.portfolio-metrics{display:grid;grid-template-columns:1fr 1fr;padding-top:12px;font-variant-numeric:tabular-nums}
+.portfolio-metrics>div+div{border-left:1px solid var(--z-line);padding-left:14px}
+.portfolio-metrics strong{display:block;font-size:clamp(15px,4vw,18px);overflow-wrap:anywhere}
+.portfolio-ranges,.portfolio-ranges [role=tablist]{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap}
+.portfolio-ranges{font-weight:600;gap:4px;padding-top:8px}
+html.za-clean .premium-dashboard .portfolio-ranges [role=tablist]{background:transparent!important;border:none!important;padding:0}
+html.za-clean .premium-dashboard .portfolio-ranges button[role=tab]{min-width:44px;min-height:44px;padding:0 5px!important;font-size:13px!important;border:none!important}
+html.za-clean .premium-dashboard .portfolio-ranges button[aria-selected=true]{background:var(--forma-m-tint,hsl(var(--brand) / .1))!important}
+.portfolio-plot{height:180px;margin-top:6px}
+.portfolio-details summary{cursor:pointer;line-height:44px;min-height:44px;color:var(--z-gold);font-size:14px}
+.portfolio-details{margin-bottom:-8px;overflow-wrap:anywhere}
+.portfolio-details[open]{margin-bottom:4px}
+html.za-clean .live-quote-list .live-q-sum,.portfolio-columns{
+  display:grid;grid-template-columns:minmax(0,1.13fr) minmax(0,1fr) minmax(0,1fr);
+  gap:6px;align-items:center;text-align:right;padding:0;line-height:1.4;font-variant-numeric:tabular-nums;
+}
+.portfolio-columns{padding:4px 0 9px}
+.portfolio-columns span:first-child,.portfolio-name{text-align:left}
+html.za-clean .live-quote-list .live-q-sum{font-size:clamp(14px,4vw,16px);font-weight:600;min-height:48px}
+.live-quote-list .live-q-sum::after{display:none}
+.live-quote-list .live-q-sum>span{min-width:0;overflow-wrap:anywhere;white-space:normal}
+.live-quote-list small{display:block;font-size:13px;font-weight:400}
+.portfolio-name strong{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:14px}
+html.za-clean [data-forma-theme="portfolio"] .live-quote-list .live-quote-row{border-top:1px solid var(--z-line);padding:6px 0!important}
+html.za-clean .premium-dashboard :is(.live-q-more,.live-refresh-icon){min-height:44px!important;min-width:44px!important}
+@media(max-width:767px){
+  .portfolio-plot{height:106px}
+  .portfolio-ranges [role=tablist]{flex:1 1 240px;min-width:0}
+  html.za-clean [data-forma-theme="portfolio"] .premium-tabbar button>span:last-child{font-size:12px!important}
+}
+.portfolio-assistant:empty{display:none}
+html.za-clean .premium-header .portfolio-assistant .premium-ai-launcher.za-ai-cat{
+  position:static!important;width:44px!important;height:44px!important;
+}
+.portfolio-assistant svg{width:35px;height:35px}
+html.za-clean [data-forma-theme="portfolio"] .premium-asset-hero .forma-asset-total{
+  font-size:clamp(24px,7.5vw,32px)!important;
+}
+html.za-clean [data-forma-theme="portfolio"] .premium-dashboard .live-status-row .live-refresh-icon{width:44px!important;min-width:44px!important;height:44px!important}
+@media(max-width:767px){
+  html.za-clean [data-forma-theme="portfolio"] .premium-header>div>div:first-child,
+  html.za-clean [data-forma-theme="portfolio"] .premium-header>div>div:first-child>div{gap:0!important}
+  html.za-clean [data-forma-theme="portfolio"] .premium-asset-hero .forma-asset-heading>div+div{display:none}
+  .premium-asset-hero .forma-asset-heading{min-height:24px}
+  html.za-clean [data-forma-theme="portfolio"] .premium-header h1>span{white-space:nowrap!important}
+  html.za-clean [data-forma-theme="portfolio"] .premium-header .za-lang-toggle{width:44px!important;min-width:44px!important;padding:0!important;font-size:11px!important}
+  html.za-clean [data-forma-theme="portfolio"] .portfolio-heading .forma-ledger-asof{font-size:12px}
+  html.za-clean [data-forma-theme="portfolio"] .portfolio-heading .forma-ledger-asof-more{font-size:12px}
+  .portfolio-heading{margin-top:-10px}
+  .premium-asset-hero .portfolio-details summary{line-height:1.4;padding-block:12px}
+  html.za-clean [data-forma-theme="portfolio"] .premium-panel:has(.portfolio-all) .live-status-row{margin-bottom:4px!important}
+}
+@media(max-width:359px){
+  html.za-clean [data-forma-theme="portfolio"] .premium-header h1{font-size:13px!important}
+  html.za-clean [data-forma-theme="portfolio"] .premium-header{padding-inline:8px!important}
+  .portfolio-name strong{white-space:normal;overflow-wrap:anywhere}
+  .portfolio-columns,.portfolio-metrics>div>span{font-size:12px}
+}
