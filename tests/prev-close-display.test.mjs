@@ -10,7 +10,7 @@ const html = readAppSource();
 test('each holding card shows previous close and the actual price difference', () => {
   // 2026-10-22：股價照實際價格（台股 NT$、美股 US$ 原幣），不再四捨五入到小數 1 位
   assert.match(html, /\{r\.prevCloseOk \? quotePriceText\(r\.prevClose, r\.isUS\) : "—"\}/);
-  assert.match(html, /\{r\.chg >= 0 \? "▲ \+" : "▼ -"\}\{quotePriceText\(Math\.abs\(r\.chg\), r\.isUS\)\}/);
+  assert.match(html, /\{markSigned\(r\.chg, `\$\{pnlSign\(r\.chg\)\}\$\{quotePriceText\(Math\.abs\(r\.chg\), r\.isUS\)\}`\)\}/);
   assert.match(html, /const rowSpark = withLive\(sparkFor\(r\.symbol\)/);
   assert.match(html, /<SessionSparkline points=\{rowSpark\}/);
 });
@@ -23,7 +23,7 @@ test('a fake previous close (no_prevClose_available) is never shown as 昨收', 
 test('TAIEX block shows previous close points and the point change', () => {
   assert.match(html, /\{indexPrevCloseOk && \(/);
   assert.match(html, /<UiLabel zh="昨收" inline \/> \{fmt2\(indexPrevClose\)\}/);
-  assert.match(html, /<UiLabel zh="漲跌" inline \/> \{indexChange >= 0 \? "\+" : "−"\}\{fmt2\(Math\.abs\(indexChange\)\)\} <UiLabel zh="點" inline \/>/);
+  assert.match(html, /<UiLabel zh="漲跌" inline \/> \{pnlSign\(indexChange, "−"\)\}\{fmt2\(Math\.abs\(indexChange\)\)\} <UiLabel zh="點" inline \/>/);
 });
 
 test('new labels have English translations', () => {

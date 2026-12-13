@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import { readAppSource } from './_app-source.mjs';
 const html=readAppSource();
-const ctx=vm.createContext({todayStr:()=> '2026-10-06',nf:x=>Number(x).toLocaleString('en-US',{maximumFractionDigits:6})});
+const ctx=vm.createContext({todayStr:()=> '2026-10-06',nf:x=>Number(x).toLocaleString('en-US',{maximumFractionDigits:6}),nfRaw:x=>Number(x).toLocaleString('en-US',{maximumFractionDigits:6})});
 const a=html.indexOf('const isTaiwanSymbol =');
 const b=html.indexOf('\n}',html.indexOf('function tradeAmountNtd(',a))+2;
 vm.runInContext(html.slice(a,b),ctx);

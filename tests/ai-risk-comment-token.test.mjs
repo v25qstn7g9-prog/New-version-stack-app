@@ -26,7 +26,11 @@ test('the AI risk comment no longer needs the sync token: PortfolioPerformanceCa
   assert.doesNotMatch(paramsOf('PortfolioPerformanceCard'), /\bzinfSyncToken\b/);
   assert.doesNotMatch(paramsOf('Dashboard'), /\bzinfSyncToken\b/);
   assert.doesNotMatch(jsxOpening('PortfolioPerformanceCard'), /zinfSyncToken/);
-  assert.doesNotMatch(jsxOpening('Dashboard'), /zinfSyncToken/);
+  // v2.1：Dashboard 只為了「持股集中度」卡收 syncToken，而且只往 ConcentrationCard 傳，AI 評論仍拿不到。
+  assert.doesNotMatch(jsxOpening('Dashboard').replace('syncToken={zinfSyncToken}', ''), /zinfSyncToken/);
+  const dash = src.slice(src.indexOf('function Dashboard({'), src.indexOf('\n}\n', src.indexOf('function Dashboard({')));
+  assert.deepEqual(dash.match(/\{syncToken\}/g), ['{syncToken}']);
+  assert.match(dash, /<ConcentrationCard token=\{syncToken\} \/>/);
 });
 
 test('AI risk comment failure logs only the error kind (no token) and shows the Puter message', () => {
