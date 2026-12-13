@@ -29,7 +29,7 @@ test("navy theme is the default and redefines the shared colour variables", () =
 test("light theme (key grey): Forma portfolio-light mist-blue page, white cards, accessible accent and red-up / green-down", () => {
   const grey = css.match(/html\.za-clean\{([\s\S]*?)\n\}/)[1];
   assert.match(grey, /--c-bg:#f1f0ec/); assert.match(grey, /--c-card:#ffffff/); assert.match(grey, /--c-ink:#19233d/);
-  assert.match(grey, /--c-accent:#3f6b91/); assert.match(grey, /--c-bad:#cf1d19/); assert.match(grey, /--c-good:#007a38/);
+  assert.match(grey, /--c-accent:#0e7490/); assert.match(grey, /--c-bad:#cf1d19/); assert.match(grey, /--c-good:#007a38/);
 });
 test("theme toggle: applied in <head> before paint, own key, follows the iPhone appearance until chosen, old values mapped", () => {
   const head = html.slice(0, html.indexOf("<body"));

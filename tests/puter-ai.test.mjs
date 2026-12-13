@@ -1214,7 +1214,7 @@ function mountComponent(componentName, props, extraEnv = {}) {
   const take = (start, end) => { const a = src.indexOf(start); assert.ok(a >= 0, start); return src.slice(a, src.indexOf(end, a) + end.length); };
   const parts = [
     take('const COLORS = {', '\n};\n'), take('const UI_EN = {', '\n};\n'),
-    take('function uiText(', '\n}\n'), take('function UiLabel(', '\n}\n'), take('const pf = ', '\n'), take('const nf = ', '\n'),
+    take('function uiText(', '\n}\n'), take('function UiLabel(', '\n}\n'), take('const pf = ', '\n'), take('const nf = ', '\n'), take('const pnlTone = ', '\n'), take('const pnlMark = ', '\n'), take('const signedNf = ', '\n'), take('function PnlMark(', '\n'),
     take('function cleanAiDisplayText(', '\n}\n'),
     helpers, src.slice(src.indexOf(END), src.indexOf('// AI 問答裡的 Puter 帳號區塊')),
     take(`function ${componentName}(`, '\n}\n'),

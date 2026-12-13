@@ -204,8 +204,6 @@ const DASHBOARD_STUBS = [
   "changeLabelDate", "todayStr", "isNonTradingDay",
   // hero 以外的子區塊（另有各自的測試）
   "DashboardCollapsibleSection", "FactorBacktest", "LivePricePanel", "NewsCarousel", "PortfolioPerformanceCard", "TrendRadar", "ElliottWaveCard",
-  // lucide 圖示
-  "TrendingUp", "TrendingDown",
   // 資產曲線（Recharts 與刻度工具；圖表本身不在本測試驗證範圍）
   "ResponsiveContainer", "AreaChart", "Area", "CartesianGrid", "XAxis", "YAxis", "Tooltip", "ReferenceLine", "pickEvenTimeTicks", "formatTickDate",
 ];
@@ -215,6 +213,7 @@ const renderDashboard = (props, { english = false } = {}) => {
   const parts = [
     block(jsx, "const COLORS = {"), block(jsx, "const UI_EN = {"), block(jsx, "const CHART_RANGES = [", "\n];\n"),
     fnSrc(jsx, "uiText"), fnSrc(jsx, "UiLabel"), lineOf(jsx, "const nf = "), lineOf(jsx, "const pf = "),
+    lineOf(jsx, "const pnlTone = "), lineOf(jsx, "const pnlMark = "), lineOf(jsx, "const signedNf = "), lineOf(jsx, "function PnlMark("),
     fnSrc(jsx, "Dashboard"),
   ];
   const code = Babel.transform(parts.join("\n"), { presets: ["react"] }).code;
