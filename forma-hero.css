@@ -4,7 +4,7 @@ html.za-clean [data-forma-theme="portfolio"] .premium-asset-hero .forma-asset-he
 html.za-clean [data-forma-theme="portfolio"] .premium-dashboard .forma-expand-card .font-bold{font-weight:700;letter-spacing:.01em}
 
 html.za-clean [data-forma-theme="portfolio"] .premium-dashboard :is(button,a,[role="tab"],[tabindex]):focus-visible{
-  outline:3px solid var(--c-accent)!important;outline-offset:2px!important;
+  outline:2px solid hsl(var(--brand))!important;outline-offset:2px!important;
 }
 
 /* 減少動態效果：hero 與其內容完全靜態（本檔本身沒有新增任何動畫） */
