@@ -4705,10 +4705,14 @@ function baselineStats(records, { phase, modelVersion, limit = 60 }) {
   const up = (r) => Number(r.actual.pct) > 0;
   const modelHits = both.filter((r) => (Number(r.probability) >= 50) === up(r)).length;
   const naiveHits = both.filter((r) => (nowPct(r) > 0) === up(r)).length;
+  // 剩下的走勢：從出手當下價格到收盤（扣掉出手前已經發生的漲跌），才看得出模型有沒有多看出什麼。
+  const restPct = (r) => ((1 + Number(r.actual.pct) / 100) / (1 + nowPct(r) / 100) - 1) * 100;
+  const rest = both.filter((r) => Math.abs(restPct(r)) > 1e-8);
+  const restHits = rest.filter((r) => (Number(r.probability) >= 50) === (restPct(r) > 0)).length;
   const shadow = rows.filter((r) => Number.isFinite(Number(r.shadow?.p))).slice(-limit);
   const brier = (list, f) => list.length ? list.reduce((a, r) => a + (f(r) / 100 - (up(r) ? 1 : 0)) ** 2, 0) / list.length : null;
   return {
-    n: both.length, modelHits, naiveHits,
+    n: both.length, modelHits, naiveHits, restN: rest.length, restHits,
     brierN: shadow.length,
     brierModel: brier(shadow, (r) => Number(r.probability)),
     brierVol: brier(shadow, (r) => Number(r.shadow.p)),
@@ -6311,6 +6315,9 @@ function BaselineLine({ stats }) {
       {UI_SHOW_ENGLISH
         ? `Same ${stats.n}: model ${pct(stats.modelHits)}% vs simple "follow today's move" ${pct(stats.naiveHits)}%`
         : `對照（同一批 ${stats.n} 次）：模型 ${pct(stats.modelHits)}%｜簡單規則「跟著目前漲跌」${pct(stats.naiveHits)}%`}
+      {stats.restN > 0 && (UI_SHOW_ENGLISH
+        ? ` · from call to close (${stats.restN}): model ${((stats.restHits / stats.restN) * 100).toFixed(1)}% (50% = coin flip)`
+        : `｜出手後到收盤（${stats.restN} 次）：模型 ${((stats.restHits / stats.restN) * 100).toFixed(1)}%（50% 等於亂猜）`)}
       {brierOk && (UI_SHOW_ENGLISH
         ? ` · probability error (Brier, lower is better, ${stats.brierN}): model ${stats.brierModel.toFixed(3)} vs volatility model ${stats.brierVol.toFixed(3)}`
         : `｜機率誤差（Brier，越低越好，${stats.brierN} 筆）：模型 ${stats.brierModel.toFixed(3)}｜波動模型 ${stats.brierVol.toFixed(3)}`)}
