@@ -76,3 +76,17 @@ test('the radar records the shadow probability (record-only) and shows the compa
   const scoreBlock = html.slice(html.indexOf('let score = Math.max(-16'), html.indexOf('const quoteFresh=F.quoteFresh(q,now);'));
   assert.ok(!/shadow|volProbability/.test(scoreBlock));
 });
+
+test('baselineStats: from-call-to-close removes the move already seen at call time', () => {
+  // 出手時已 +1%，收盤 +0.5%（出手後其實下跌）：看漲算「收盤 vs 昨收」命中，但出手後是錯的。
+  const rows = [
+    rec({ symbol: '0056', probability: 70, stockPct: 1, actual: { pct: 0.5 } }),
+    rec({ symbol: '0056', probability: 70, stockPct: 0.2, actual: { pct: 1.2 } }),
+    rec({ symbol: 'TAIEX', probability: 30, indexPct: -0.5, actual: { pct: -0.2 } }),
+  ];
+  const s = baselineStats(rows, { phase: 'morning', modelVersion: 'M' });
+  assert.equal(s.n, 3);
+  assert.equal(s.modelHits, 3);
+  assert.equal(s.restN, 3);
+  assert.equal(s.restHits, 1);
+});
