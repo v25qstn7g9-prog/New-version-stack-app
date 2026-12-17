@@ -127,6 +127,9 @@ const UI_EN = {
   // 波浪圖層
   "波浪圖層": "Wave layer",
   "加權指數・0050・0056 日線艾略特波浪": "TAIEX · 0050 · 0056 daily Elliott waves",
+  // 形態辨識
+  "形態辨識": "Chart patterns",
+  "日K三角旗與旗形，附測量目標與失效參考": "Daily pennants and flags, with measured target and invalidation level",
   // 2026-11-12 手機版面
   "新增持股": "Add holding",
   "區間查詢": "Date range check",
@@ -7606,6 +7609,162 @@ function ElliottWaveCard() {
 }
 // </elliott-wave-ui>
 
+// <pattern-signal-ui>
+// 形態辨識（持股頁・台股・日K）：第一階段只看三角旗與旗形，標旗桿、旗面、突破點、測量目標與失效參考。
+// 計算全部在 pattern-core.js（ZinfPattern），是幾何規則、不呼叫 AI；這裡只抓日K和畫圖。純顯示：不推播、不寫任何紀錄。
+// 區塊預設收合，收合時不抓資料也不計算；日K讀 /daily-history（邊緣快取一天一次），結果只放記憶體，不進報價輪詢。
+const psMemo = { key: null, bars: null };
+// <pattern-view>
+// 圖表資料（純 JS）：從旗桿起點前 8 根畫到最後一根；旗面上下邊線組成一條帶狀區，旗桿畫成一段斜線。
+function psChartModel(bars, sig) {
+  if (!Array.isArray(bars) || !bars.length || !sig) return null;
+  const lastI = bars.length - 1;
+  const from = Math.max(0, sig.pole.from.i - 8);
+  const rows = bars.slice(from).map((b, k) => ({ x: from + k, t: b.t, close: b.close }));
+  const at = (seg, i) => seg[0].price + (seg[1].price - seg[0].price) * (i - seg[0].i) / (seg[1].i - seg[0].i);
+  const end = Math.min(sig.e, lastI);
+  for (let i = sig.lines.upper[0].i; i <= end; i++) {
+    const r = rows[i - from];
+    if (r) r.band = [at(sig.lines.lower, Math.max(i, sig.lines.lower[0].i)), at(sig.lines.upper, i)];
+  }
+  rows[sig.pole.from.i - from].pole = sig.pole.from.price;
+  rows[sig.pole.to.i - from].pole = sig.pole.to.price;
+  return { rows, from };
+}
+const psTick = (t) => (typeof t === "string" ? t.slice(5).replace("-", "/") : "");
+const psPrice = (v) => (Number.isFinite(v) ? v.toLocaleString("en-US", { maximumFractionDigits: Math.abs(v) >= 1000 ? 0 : 2 }) : "—");
+// 每檔顯示最新的一個事件（形成中或最近 20 根內突破／失效）
+const psPick = (res) => (res?.ok ? res.signals[0] || null : null);
+// </pattern-view>
+function PatternSignalCard({ holdings }) {
+  const P = globalThis.ZinfPattern;
+  const list = useMemo(() => holdings.filter((h) => /^[0-9]{4,6}[A-Z]?$/.test(String(h.symbol || "").trim()) && Number(h.current) > 0)
+    .map((h) => ({ sym: String(h.symbol).trim(), name: h.name || h.symbol })).slice(0, 30), [holdings]);
+  const symKey = list.map((x) => x.sym).join(",");
+  const [state, setState] = useState({ status: "idle", bars: null, clock: null });
+  const [open, setOpen] = useState(null);
+  const [tick, setTick] = useState(0);
+  useEffect(() => {
+    if (!symKey) return undefined;
+    const clock = globalThis.ZinfForecast.clock(new Date());
+    const key = [clock.day, ewPhaseKey(clock), symKey].join("|");
+    if (psMemo.key === key) { setState({ status: "ready", bars: psMemo.bars, clock }); return undefined; }
+    const c = new AbortController();
+    setState((s) => ({ ...s, status: "loading" }));
+    fetchWithTimeout(`/daily-history?symbols=${encodeURIComponent(symKey)}`, { cache: "no-store", signal: c.signal }, 12000)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j) => {
+        if (c.signal.aborted) return;
+        if (!j?.ok) { setState({ status: "error", bars: null, clock }); return; }
+        psMemo.key = key; psMemo.bars = j.bars || {};
+        setState({ status: "ready", bars: psMemo.bars, clock });
+      })
+      .catch(() => { if (!c.signal.aborted) setState({ status: "error", bars: null, clock }); });
+    return () => c.abort();
+  }, [symKey, tick]);
+  const results = useMemo(() => {
+    if (state.status !== "ready" || !P || !state.bars) return {};
+    const { day, minute } = state.clock;
+    const out = {};
+    for (const { sym } of list) {
+      const raw = state.bars[sym];
+      if (!Array.isArray(raw) || !raw.length) continue;
+      // 今天那根 13:40 前還沒收完，先不算
+      out[sym] = P.analyze(raw, { dropLast: raw[raw.length - 1]?.day === day && minute < 820 });
+    }
+    return out;
+  }, [state, list, P]);
+  const tap = { minHeight: 44 };
+  const badge = (st) => ({ color: st === "broken" ? COLORS.gold : COLORS.sub, border: `1px solid ${st === "broken" ? COLORS.gold : COLORS.panelBorder}`, opacity: st === "failed" ? 0.75 : 1 });
+  if (!P) return null;
+  if (!list.length) return <div className="text-[11px] leading-[17px] px-1" style={{ color: COLORS.sub }}>還沒有台股持股，沒有可以判斷的形態。</div>;
+  return (
+    <div className="premium-panel rounded-2xl px-4 py-3 space-y-3" data-pattern-signal style={{ background: COLORS.panel, border: `1px solid ${COLORS.panelBorder}`, boxShadow: "none" }}>
+      <div className="text-[10px] leading-[15px]" style={{ color: COLORS.sub }}>{P.DISCLAIMER}</div>
+      {state.status === "loading" && <div className="text-[11px] leading-[17px]" role="status" style={{ color: COLORS.sub }}>讀取日K中…</div>}
+      {state.status === "error" && (
+        <div className="flex items-center flex-wrap gap-2 text-[11px] leading-[17px]" role="alert" style={{ color: COLORS.sub }}>
+          <span>暫時抓不到日K資料。</span>
+          <button type="button" onClick={() => { psMemo.key = null; setTick((v) => v + 1); }} className="forma-tap rounded-lg px-3 text-[11px] font-bold"
+            style={{ ...tap, background: "transparent", color: COLORS.gold, border: `1px solid ${COLORS.gold}` }}>重試</button>
+        </div>
+      )}
+      {state.status === "ready" && (
+        <div className="space-y-2">
+          {list.map(({ sym, name }) => {
+            const res = results[sym];
+            const sig = psPick(res);
+            const isOpen = open === sym && sig;
+            return (
+              <div key={sym} className="rounded-lg min-w-0" style={{ background: COLORS.bg, border: `1px solid ${COLORS.panelBorder}` }}>
+                <button type="button" disabled={!sig} aria-expanded={!!isOpen} onClick={() => setOpen(isOpen ? null : sym)}
+                  className="forma-tap w-full flex items-center justify-between gap-2 px-3 text-left text-[11px] leading-[17px]" style={tap}>
+                  <span className="min-w-0 truncate font-bold" style={{ color: COLORS.text }}>{name} <span className="mono" style={{ color: COLORS.sub }}>{sym}</span></span>
+                  {sig ? (
+                    <span className="flex items-center gap-2 flex-none">
+                      <span style={{ color: COLORS.text }}>{sig.name}・日K</span>
+                      <span className="rounded-full px-2 font-bold" data-ps-status={sig.status} style={badge(sig.status)}>{sig.statusText}</span>
+                    </span>
+                  ) : <span className="flex-none" style={{ color: COLORS.sub }}>{!res ? "暫時抓不到日K" : res.ok ? "目前無符合形態" : res.reason}</span>}
+                </button>
+                {isOpen && <PatternSignalDetail res={res} sig={sig} />}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+function PatternSignalDetail({ res, sig }) {
+  const chart = useMemo(() => psChartModel(res.bars, sig), [res, sig]);
+  const rows = [
+    ["旗桿", `${psTick(sig.pole.from.t)} ${psPrice(sig.pole.from.price)} → ${psTick(sig.pole.to.t)} ${psPrice(sig.pole.to.price)}`],
+    [sig.status === "forming" ? "突破價（收盤越過）" : "突破點", sig.status === "forming" ? psPrice(sig.breakLevel) : `${psTick(sig.day)} ${psPrice(sig.breakClose ?? sig.breakLevel)}`],
+    ...(sig.target != null ? [["測量目標", psPrice(sig.target)]] : []),
+    ["失效參考", psPrice(sig.failRef)],
+    ...(sig.volume ? [["量能", sig.volume]] : []),
+  ];
+  const line = COLORS.sub;
+  return (
+    <div className="px-3 pb-3 space-y-3 min-w-0">
+      {chart && (
+        <div style={{ height: 200 }} aria-label={`${sig.name}圖`}>
+          <ResponsiveContainer width="100%" height="100%">
+            <AreaChart data={chart.rows} margin={{ top: 10, right: 6, left: 0, bottom: 4 }}>
+              <CartesianGrid stroke={COLORS.panelBorder} strokeDasharray="3 3" vertical={false} strokeOpacity={0.6} />
+              <XAxis dataKey="x" type="number" domain={["dataMin", "dataMax"]} axisLine={false} tickLine={false} tick={{ fontSize: 9, fill: COLORS.sub }}
+                tickCount={4} tickFormatter={(v) => psTick(chart.rows[Math.round(v) - chart.from]?.t)} />
+              <YAxis domain={["auto", "auto"]} axisLine={false} tickLine={false} width={44} tick={{ fontSize: 9, fill: COLORS.sub }} tickFormatter={psPrice} />
+              <Tooltip contentStyle={{ background: COLORS.bg, border: `1px solid ${COLORS.panelBorder}`, fontSize: 11 }}
+                labelFormatter={(v) => chart.rows[Math.round(v) - chart.from]?.t || ""}
+                formatter={(v, n) => [Array.isArray(v) ? v.map(psPrice).join("–") : psPrice(v), { close: "收盤", band: "旗面", pole: "旗桿" }[n] || n]} />
+              {sig.target != null && <ReferenceLine y={sig.target} stroke={COLORS.text} strokeDasharray="4 4" label={{ value: `測量目標 ${psPrice(sig.target)}`, position: "insideTopLeft", fontSize: 9, fill: COLORS.text }} />}
+              <ReferenceLine y={sig.failRef} stroke={line} strokeDasharray="2 3" label={{ value: `失效參考 ${psPrice(sig.failRef)}`, position: "insideBottomLeft", fontSize: 9, fill: line }} />
+              {sig.day && <ReferenceLine x={sig.e} stroke={COLORS.gold} strokeDasharray="2 3" />}
+              <Area type="linear" dataKey="band" stroke={line} strokeWidth={1.2} fill={line} fillOpacity={0.15} connectNulls={false} dot={false} activeDot={false} isAnimationActive={false} />
+              <Area type="linear" dataKey="pole" stroke={line} strokeWidth={1.5} fill="none" connectNulls dot={false} activeDot={false} isAnimationActive={false} />
+              <Area type="linear" dataKey="close" stroke={COLORS.text} strokeWidth={1.2} fill="none" dot={false} isAnimationActive={false} />
+            </AreaChart>
+          </ResponsiveContainer>
+        </div>
+      )}
+      <div className="rounded-lg text-[11px] leading-[17px] min-w-0" style={{ border: `1px solid ${COLORS.panelBorder}` }}>
+        {rows.map(([label, v], k) => (
+          <div key={label} className="px-2.5 py-1 flex items-baseline justify-between gap-2" style={k ? { borderTop: `1px solid ${COLORS.panelBorder}` } : undefined}>
+            <span style={{ color: COLORS.sub }}>{label}</span><span className="mono font-bold text-right" style={{ color: COLORS.text }}>{v}</span>
+          </div>
+        ))}
+      </div>
+      <div className="text-[11px] leading-[17px] min-w-0">
+        <div className="font-bold" style={{ color: COLORS.text }}>{sig.text.title}</div>
+        <div style={{ color: COLORS.sub }}>{sig.text.body}</div>
+      </div>
+    </div>
+  );
+}
+// </pattern-signal-ui>
+
 
 // 總覽「今日變化」的比較日標籤：交易日回傳 null（顯示「今日」）；休市日回傳「M/D」（今天之前最近一筆紀錄）。
 // 今日損益（使用者 2026-11-04「首頁的今日資產增減總數怪怪的」）：每檔「(現價 − 昨收) × 股數」加總，美股照匯率（含券商校準）
@@ -8697,7 +8856,12 @@ function HoldingsWorkspace({ trades = [], holdings, setHoldings, usLive, market,
       {/* 台股、美股的「持股進度」排版一致：第一張卡都是持股進度；美股市值校準放在持股清單下面。 */}
       <HoldingsPanel trades={trades} key={activeMarket} market={activeMarket} holdings={visibleHoldings}
         allHoldings={holdings} setHoldings={setHoldings} usLive={usLive}
-        afterList={activeMarket === "us" ? <UsBrokerCalibrationCard usLive={usLive} calibration={usBrokerCalibration} setCalibration={setUsBrokerCalibration} /> : null} />
+        afterList={activeMarket === "us" ? <UsBrokerCalibrationCard usLive={usLive} calibration={usBrokerCalibration} setCalibration={setUsBrokerCalibration} />
+          : (
+            <DashboardCollapsibleSection storageKey="holdingsPatternSignalOpen" title="形態辨識" subtitle="日K三角旗與旗形，附測量目標與失效參考">
+              <PatternSignalCard holdings={visibleHoldings} />
+            </DashboardCollapsibleSection>
+          )} />
     </div>
   );
 }
