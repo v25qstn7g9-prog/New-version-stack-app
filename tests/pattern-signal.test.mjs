@@ -303,3 +303,69 @@ test('盤中只認當天的形態：前一天尾盤的旗桿接今天的旗面�
   assert.equal(P.analyze(bars, { profile: 'm5', sessionDay: D1 }).signals.length, 0);
   assert.equal(P.analyze(bars, { profile: 'm5' }).signals[0]?.pole.from.t.slice(0, 10), D0, '不限當天時會抓到跨日旗桿');
 });
+
+// ---- 沒有今天的分 K 時改看最近一個交易日（從 app.jsx 取出讀取函式，用假的 get 跑）----
+const loaderSrc = (() => {
+  const a = jsx.indexOf('const psPrevWeekdays');
+  const b = jsx.indexOf('// <pattern-view>');
+  return jsx.slice(a, b);
+})();
+const psLoadIntraday = new Function(`${loaderSrc}; return psLoadIntraday;`)();
+// days：有分 K 的日期；fail：這些日期的請求失敗
+const fakeGet = (days, fail = []) => {
+  const calls = [];
+  const get = async (url) => {
+    const d = /date=([\d-]+)/.exec(url)[1];
+    calls.push(d);
+    if (fail.includes(d)) throw new Error('timeout');
+    return days.includes(d) ? { ok: true, found: true, bars: { '0050': [{ time: '09:00', d }] } } : { ok: true, found: false };
+  };
+  return { get, calls };
+};
+
+test('盤中讀取：今天有分 K 就用今天，前一交易日只暖機', async () => {
+  const { get } = fakeGet(['2026-12-16', '2026-12-17']);
+  const r = await psLoadIntraday(get, '2026-12-17', '15', '0050');
+  assert.equal(r.day, '2026-12-17');
+  assert.equal(r.latest, false);
+  assert.equal(r.prevDay, '2026-12-16');
+  assert.equal(r.complete, true);
+});
+
+test('盤中讀取：週末、夜裡過午夜、開盤前改看最近交易日，標記 latest', async () => {
+  const { get, calls } = fakeGet(['2026-12-17', '2026-12-18']);
+  const sat = await psLoadIntraday(get, '2026-12-19', '15', '0050');
+  assert.equal(sat.day, '2026-12-18');
+  assert.equal(sat.latest, true);
+  assert.equal(sat.prevDay, '2026-12-17');
+  assert.equal(sat.today['0050'][0].d, '2026-12-18');
+  assert.equal(sat.complete, true);
+  assert.ok(!calls.includes('2026-12-20'), '週日不查');
+  const mon = await psLoadIntraday(get, '2026-12-21', '5', '0050');
+  assert.equal(mon.day, '2026-12-18', '週一開盤前看上週五');
+});
+
+test('盤中讀取：連假跳過沒資料的平日；中途請求失敗照算但不快取', async () => {
+  const { get } = fakeGet(['2027-02-05', '2027-02-08']);
+  const r = await psLoadIntraday(get, '2027-02-16', '15', '0050');
+  assert.equal(r.day, '2027-02-08');
+  assert.equal(r.latest, true);
+  assert.equal(r.prevDay, '2027-02-05');
+  const failed = await psLoadIntraday(fakeGet(['2026-12-16', '2026-12-17'], ['2026-12-18']).get, '2026-12-19', '15', '0050');
+  assert.equal(failed.day, '2026-12-17', '失敗那天跳過');
+  assert.equal(failed.complete, false);
+});
+
+test('盤中讀取：往前 12 個平日都沒有就回 found:false；今天就失敗回 null', async () => {
+  const none = await psLoadIntraday(fakeGet([]).get, '2026-12-19', '15', '0050');
+  assert.equal(none.found, false);
+  assert.equal(none.complete, true);
+  assert.equal(await psLoadIntraday(async () => null, '2026-12-19', '15', '0050'), null);
+});
+
+test('App：看最近交易日時標題寫明日期', () => {
+  const ui = jsx.slice(jsx.indexOf('// <pattern-signal-ui>'), jsx.indexOf('// </pattern-signal-ui>'));
+  assert.match(ui, /state\.data\.latest \? `最近交易日 \$\{shownDate\}・` : ""/);
+  assert.match(ui, /最近沒有盤中資料/);
+  assert.match(ui, /d\.day === day \? minute : null/, '舊的交易日整天都算，不用現在時間切');
+});
