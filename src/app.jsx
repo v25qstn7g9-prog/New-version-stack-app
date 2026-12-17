@@ -7632,14 +7632,14 @@ const psPrevWeekdays = (day, n) => {
   }
   return out;
 };
-// 今天的分 K＋前一交易日的分 K（只拿來暖機 ATR）。今天還沒有分 K（開盤前、夜裡、週末、休市日）時，
+// 今天的分 K＋前一交易日的分 K（只拿來暖機 ATR）。今天還沒有收完的分 K（開盤前、第一根還沒收完、夜裡、週末、休市日）時，
 // 改用往前最近一個有分 K 的交易日，latest 為 true，畫面要寫明是哪一天。中途有請求失敗就照算但不快取，下次再補。
-async function psLoadIntraday(get, day, period, enc) {
+async function psLoadIntraday(get, day, period, enc, hasClosedBar = () => true) {
   const url = (d) => `/intraday-bars?date=${d}&symbols=${enc}&interval=${period}`;
   const today = await get(url(day));
   if (!today?.ok) return null;
   let complete = true;
-  let shown = today.found ? { day, bars: today.bars || {} } : null;
+  let shown = today.found && hasClosedBar(today.bars || {}) ? { day, bars: today.bars || {} } : null;
   for (const d of shown ? [] : psPrevWeekdays(day, 12)) {
     const j = await get(url(d)).catch(() => null);
     if (!j?.ok) { complete = false; continue; }
@@ -7713,7 +7713,8 @@ function PatternSignalCard({ holdings }) {
         const complete = !(Array.isArray(j.errors) && j.errors.length) && list.every(({ sym }) => Array.isArray(bars[sym]) && bars[sym].length);
         return { bars, complete };
       })
-      : psLoadIntraday(get, clock.day, period, enc);
+      : psLoadIntraday(get, clock.day, period, enc,
+        (bars) => !P || Object.values(bars).some((rows) => P.intradayBars(rows, clock.day, Number(period), clock.minute).length > 0));
     load.then((data) => {
       if (c.signal.aborted) return;
       if (!data) { setState({ status: "error", data: null, clock, period }); return; }
