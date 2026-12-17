@@ -129,7 +129,7 @@ const UI_EN = {
   "加權指數・0050・0056 日線艾略特波浪": "TAIEX · 0050 · 0056 daily Elliott waves",
   // 形態辨識
   "形態辨識": "Chart patterns",
-  "日K三角旗與旗形，附測量目標與失效參考": "Daily pennants and flags, with measured target and invalidation level",
+  "三角旗與旗形（日K、15／5 分K），附測量目標與失效參考": "Pennants and flags (daily, 15m/5m), with measured target and invalidation level",
   // 2026-11-12 手機版面
   "新增持股": "Add holding",
   "區間查詢": "Date range check",
@@ -8259,6 +8259,13 @@ function Dashboard({ totalToday, onGoHoldings, currentTwValue, currentUsValue, d
 
       <LivePricePanel onGoHoldings={onGoHoldings} holdings={holdings} usLive={usLive} onFillDailyTw={onFillDailyTw} yesterdayTwValue={yesterdayTwValue} yesterdayUsValue={yesterdayUsValue} hasUsAssets={showUsFields && hasUsAssets} />
 
+      {/* 形態辨識緊接在「我的持股」下面；沿用原本的收合狀態鍵，之前在持股頁打開過的人這裡也是打開的。 */}
+      {holdings.some((h) => isTaiwanSymbol(h.symbol) && Number(h.current) > 0) && (
+        <DashboardCollapsibleSection storageKey="holdingsPatternSignalOpen" title="形態辨識" subtitle="三角旗與旗形（日K、15／5 分K），附測量目標與失效參考">
+          <PatternSignalCard holdings={holdings.filter((h) => isTaiwanSymbol(h.symbol))} />
+        </DashboardCollapsibleSection>
+      )}
+
       <ConcentrationCard token={syncToken} />
       <NewsCarousel holdings={holdings} />
 
@@ -8956,12 +8963,7 @@ function HoldingsWorkspace({ trades = [], holdings, setHoldings, usLive, market,
       {/* 台股、美股的「持股進度」排版一致：第一張卡都是持股進度；美股市值校準放在持股清單下面。 */}
       <HoldingsPanel trades={trades} key={activeMarket} market={activeMarket} holdings={visibleHoldings}
         allHoldings={holdings} setHoldings={setHoldings} usLive={usLive}
-        afterList={activeMarket === "us" ? <UsBrokerCalibrationCard usLive={usLive} calibration={usBrokerCalibration} setCalibration={setUsBrokerCalibration} />
-          : (
-            <DashboardCollapsibleSection storageKey="holdingsPatternSignalOpen" title="形態辨識" subtitle="日K三角旗與旗形，附測量目標與失效參考">
-              <PatternSignalCard holdings={visibleHoldings} />
-            </DashboardCollapsibleSection>
-          )} />
+        afterList={activeMarket === "us" ? <UsBrokerCalibrationCard usLive={usLive} calibration={usBrokerCalibration} setCalibration={setUsBrokerCalibration} /> : null} />
     </div>
   );
 }
