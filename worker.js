@@ -94,8 +94,9 @@ import { AUTO_DAILY_CRON, runAutoDaily, runDailyReminder, onRequestGet as autoDa
 import { onRequestGet as closesGetHandler } from "./functions/closes.js";
 import { onRequestGet as spiderGetHandler } from "./functions/spider.js";
 import { onRequestPush as pushHandler, runPushRound } from "./functions/push.js";
-import { adminTokenMatches, bearerToken, constantTimeEqual, writeAllowed } from "./functions/request-guard.js";
+import { adminTokenMatches, bearerToken, constantTimeEqual, isWidgetToken, writeAllowed } from "./functions/request-guard.js";
 import { isKnownSyncToken, isSiHubReadToken } from "./functions/portfolio-sync.js";
+import { widgetSummary } from "./functions/widget-summary.js";
 import { handleOpenAiActions } from "./functions/openai-actions.js";
 import { handleAssetOAuth, verifyAssetAccessToken, readAssetMcpSyncToken } from "./functions/asset-mcp-oauth.js";
 import { runCalendarCheck } from "./functions/market-calendar.js";
@@ -131,6 +132,7 @@ const API_METHODS = new Map([
   ["/intraday-bars", ["GET"]],
   ["/market-breadth", ["GET"]],
   ["/stock-name", ["GET"]],
+  ["/api/widget-summary", ["GET"]],
   ["/api/health", ["GET"]],
   ["/api/health-cards", ["GET", "POST"]],
   ["/api/health-check", ["GET"]],
@@ -155,6 +157,13 @@ const WRITE_PATHS = new Set(["/api/push/subscribe", "/api/push/unsubscribe", "/a
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
+
+    if (url.pathname === "/api/widget-summary") {
+      if (request.method === "GET") return widgetSummary({ request, env });
+    } else if (url.pathname.startsWith("/api/") &&
+      (isWidgetToken(env, bearerToken(request)) || isWidgetToken(env, url.searchParams.get("token")))) {
+      return apiJson({ error: "Forbidden" }, 403);
+    }
 
     // ChatGPT GPT Actions 的唯讀 REST 接口（x-api-key，見 functions/openai-actions.js）。
     const openAiResponse = await handleOpenAiActions(request, env);
