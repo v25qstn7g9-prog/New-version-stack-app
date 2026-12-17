@@ -7632,17 +7632,26 @@ const psPrevWeekdays = (day, n) => {
   }
   return out;
 };
-// 今天的分 K＋前一交易日的分 K（只拿來暖機 ATR）。前一天沒抓到時照算，但不快取，下次再補。
+// 今天的分 K＋前一交易日的分 K（只拿來暖機 ATR）。今天還沒有分 K（開盤前、夜裡、週末、休市日）時，
+// 改用往前最近一個有分 K 的交易日，latest 為 true，畫面要寫明是哪一天。中途有請求失敗就照算但不快取，下次再補。
 async function psLoadIntraday(get, day, period, enc) {
   const url = (d) => `/intraday-bars?date=${d}&symbols=${enc}&interval=${period}`;
   const today = await get(url(day));
   if (!today?.ok) return null;
-  if (!today.found) return { day, found: false, complete: true };
-  for (const d of psPrevWeekdays(day, 6)) {
+  let complete = true;
+  let shown = today.found ? { day, bars: today.bars || {} } : null;
+  for (const d of shown ? [] : psPrevWeekdays(day, 12)) {
     const j = await get(url(d)).catch(() => null);
-    if (j?.ok && j.found) return { day, found: true, complete: true, today: today.bars || {}, prev: j.bars || {}, prevDay: d };
+    if (!j?.ok) { complete = false; continue; }
+    if (j.found) { shown = { day: d, bars: j.bars || {} }; break; }
   }
-  return { day, found: true, complete: false, today: today.bars || {}, prev: {}, prevDay: null };
+  if (!shown) return { day, found: false, latest: false, complete };
+  const base = { day: shown.day, found: true, latest: shown.day !== day, today: shown.bars };
+  for (const d of psPrevWeekdays(shown.day, 6)) {
+    const j = await get(url(d)).catch(() => null);
+    if (j?.ok && j.found) return { ...base, complete, prev: j.bars || {}, prevDay: d };
+  }
+  return { ...base, complete: false, prev: {}, prevDay: null };
 }
 // <pattern-view>
 // 圖表資料（純 JS）：從旗桿起點前 8 根畫到最後一根；旗面上下邊線組成一條帶狀區，旗桿畫成一段斜線。
@@ -7745,6 +7754,7 @@ function PatternSignalCard({ holdings }) {
     const [hh, mm] = t.slice(t.indexOf(" ") + 1).split(":").map(Number);
     return Math.max(m, hh * 60 + mm + Number(period));
   }, 0) : 0;
+  const shownDate = ready && intraday ? state.data.day.slice(5).replace("-", "/") : "";
   const pick = (k) => {
     setPeriod(k);
     setOpen(null);
@@ -7777,8 +7787,8 @@ function PatternSignalCard({ holdings }) {
           <span>有幾檔日K這次沒抓到。</span>{retryBtn}
         </div>
       )}
-      {ready && intraday && !shown.length && <div className="text-[11px] leading-[17px]" role="status" style={{ color: COLORS.sub }}>今日尚無盤中資料</div>}
-      {ready && intraday && lastAt > 0 && <div className="text-[10px] leading-[15px] mono" style={{ color: COLORS.sub }}>{periodLabel.replace("K", "")}・更新至 {String(Math.floor(lastAt / 60)).padStart(2, "0")}:{String(lastAt % 60).padStart(2, "0")}</div>}
+      {ready && intraday && !shown.length && <div className="text-[11px] leading-[17px]" role="status" style={{ color: COLORS.sub }}>{!state.data.found ? "最近沒有盤中資料" : state.data.latest ? `${shownDate} 沒有持股的盤中資料` : "今日尚無盤中資料"}</div>}
+      {ready && intraday && lastAt > 0 && <div className="text-[10px] leading-[15px] mono" style={{ color: COLORS.sub }}>{state.data.latest ? `最近交易日 ${shownDate}・` : ""}{periodLabel.replace("K", "")}・更新至 {String(Math.floor(lastAt / 60)).padStart(2, "0")}:{String(lastAt % 60).padStart(2, "0")}</div>}
       {ready && shown.length > 0 && (
         <div className="space-y-2">
           {shown.map(({ sym, name }) => {
