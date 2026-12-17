@@ -369,3 +369,16 @@ test('App：看最近交易日時標題寫明日期', () => {
   assert.match(ui, /最近沒有盤中資料/);
   assert.match(ui, /d\.day === day \? minute : null/, '舊的交易日整天都算，不用現在時間切');
 });
+
+test('形態辨識放在總覽「我的持股」正下方，持股頁不再顯示', () => {
+  const dash = jsx.slice(jsx.indexOf('function Dashboard('), jsx.indexOf('\nfunction ', jsx.indexOf('function Dashboard(') + 20));
+  const live = dash.indexOf('<LivePricePanel ');
+  const card = dash.indexOf('storageKey="holdingsPatternSignalOpen"');
+  const next = dash.indexOf('<ConcentrationCard ');
+  assert.ok(live > 0 && card > live && next > card, '順序要是 我的持股 → 形態辨識 → 集中度');
+  assert.match(dash.slice(live, next), /holdings\.some\(\(h\) => isTaiwanSymbol\(h\.symbol\) && Number\(h\.current\) > 0\) &&/, '沒有台股持股時不顯示');
+  assert.match(dash.slice(live, next), /<PatternSignalCard holdings=\{holdings\.filter\(\(h\) => isTaiwanSymbol\(h\.symbol\)\)\} \/>/, '只看台股');
+  const ws = jsx.slice(jsx.indexOf('function HoldingsWorkspace('), jsx.indexOf('function HoldingsPanel('));
+  assert.doesNotMatch(ws, /PatternSignalCard/);
+  assert.equal(jsx.match(/<PatternSignalCard /g).length, 1, '只出現一次');
+});
