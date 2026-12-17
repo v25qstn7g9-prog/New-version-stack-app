@@ -460,9 +460,10 @@ async function todayAssetStatusCore(env, syncToken, meta = {}) {
   };
 }
 
-async function liveSnapshot(env, syncToken, force) {
+export async function liveSnapshot(env, syncToken, force = false, { summaryOnly = false } = {}) {
   const portfolio = await readPortfolio(env, syncToken);
   if (!portfolio?.found || !portfolio.summary) {
+    if (summaryOnly) return { found: false, reason: portfolio?.reason || "never_synced" };
     // 大盤跟持股快照無關，沒有快照也照樣回報。
     const index = await readMarketIndex(indexDeps(env), { force: Boolean(force) });
     return { ok: true, found: false, syncedAt: null, holdings: [], index };
@@ -478,9 +479,10 @@ async function liveSnapshot(env, syncToken, force) {
   const requestSymbols = symbols.length
     ? [...new Set([...symbols, INDEX_SYMBOL, ...(hasUS ? [FX_SYMBOL] : [])])]
     : [];
-  const quoteData = await readQuotes(env, requestSymbols, Boolean(force));
+  // 小工具不提供 KV 給報價服務，報價失敗時也不寫入診斷記錄。
+  const quoteData = await readQuotes(summaryOnly ? {} : env, requestSymbols, Boolean(force));
   const quotes = quoteData?.quotes && typeof quoteData.quotes === "object" ? quoteData.quotes : {};
-  const index = await readMarketIndex(indexDeps(env), { force: Boolean(force), quoteData });
+  const index = summaryOnly ? null : await readMarketIndex(indexDeps(env), { force: Boolean(force), quoteData });
   const fxQuote = hasUS ? (quotes[FX_SYMBOL] || null) : null;
   const fxPrice = n(fxQuote?.price);
   const fxRate = fxPrice != null && fxPrice > 0 ? fxPrice : null;

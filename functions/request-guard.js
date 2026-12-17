@@ -25,6 +25,11 @@ export function constantTimeEqual(a, b) {
   return diff === 0;
 }
 
+export function isWidgetToken(env, token) {
+  const expected = String(env?.WIDGET_READ_TOKEN || "").trim();
+  return Boolean(expected && token && constantTimeEqual(token, expected));
+}
+
 export function bearerToken(request) {
   const auth = request.headers.get("authorization") || "";
   return /^Bearer\s+/i.test(auth) ? auth.replace(/^Bearer\s+/i, "").trim() : "";

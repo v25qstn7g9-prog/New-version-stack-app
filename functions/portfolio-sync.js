@@ -1,3 +1,5 @@
+import { isWidgetToken } from "./request-guard.js";
+
 /**
  * portfolio-sync.js — 存股App 持股快照同步
  *
@@ -214,6 +216,7 @@ export async function onRequestPost({ request, env }) {
   // 新版 App 用 Authorization header；舊版（快取在手機上的舊頁面）放在 body.token，兩種都收。
   const token = headerToken(request) || body?.token;
   if (!isValidToken(token)) return jsonResponse({ error: "缺少或格式不對的 token" }, 400);
+  if (isWidgetToken(env, token)) return jsonResponse({ error: "Forbidden" }, 403);
   const roToken = readOnlyToken(env);
   if (roToken && sameSecret(token, roToken) && !(await isKnownSyncToken(env, token))) return jsonResponse({ error: "這組金鑰只能讀取，不能同步" }, 403);
 

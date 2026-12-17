@@ -1,3 +1,5 @@
+import { isWidgetToken } from "./request-guard.js";
+
 /**
  * pending-trades.js — Atlas 中控台代為送出的「待確認交易」佇列
  *
@@ -100,6 +102,7 @@ export async function onRequestPost({ request, env }) {
   }
   const token = tokenFrom(request, url) || body?.token;
   if (!isValidToken(token)) return jsonResponse({ error: "缺少或格式不對的 token" }, 400);
+  if (isWidgetToken(env, token)) return jsonResponse({ error: "Forbidden" }, 403);
   const trade = validateTrade(body?.trade);
   if (!trade) return jsonResponse({ error: "交易內容格式不對" }, 400);
 
@@ -128,6 +131,7 @@ export async function onRequestResolve({ request, env }) {
   }
   const token = tokenFrom(request, url) || body?.token;
   if (!isValidToken(token)) return jsonResponse({ error: "缺少或格式不對的 token" }, 400);
+  if (isWidgetToken(env, token)) return jsonResponse({ error: "Forbidden" }, 403);
   const id = String(body?.id || "");
   if (!id) return jsonResponse({ error: "缺少 id" }, 400);
 
