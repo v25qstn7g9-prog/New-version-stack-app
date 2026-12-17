@@ -382,3 +382,13 @@ test('形態辨識放在總覽「我的持股」正下方，持股頁不再顯�
   assert.doesNotMatch(ws, /PatternSignalCard/);
   assert.equal(jsx.match(/<PatternSignalCard /g).length, 1, '只出現一次');
 });
+
+test('今天第一根分K還沒收完時，繼續顯示最近交易日', async () => {
+  const { get } = fakeGet(['2026-12-16', '2026-12-17']);
+  const r = await psLoadIntraday(get, '2026-12-17', '15', '0050', () => false);
+  assert.equal(r.day, '2026-12-16');
+  assert.equal(r.latest, true);
+  const ok = await psLoadIntraday(get, '2026-12-17', '15', '0050', () => true);
+  assert.equal(ok.day, '2026-12-17');
+  assert.match(jsx, /psLoadIntraday\(get, clock\.day, period, enc,\s*\(bars\) => !P \|\| Object\.values\(bars\)\.some\(\(rows\) => P\.intradayBars\(rows, clock\.day, Number\(period\), clock\.minute\)\.length > 0\)\)/);
+});
