@@ -7610,16 +7610,46 @@ function ElliottWaveCard() {
 // </elliott-wave-ui>
 
 // <pattern-signal-ui>
-// 形態辨識（持股頁・台股・日K）：第一階段只看三角旗與旗形，標旗桿、旗面、突破點、測量目標與失效參考。
-// 計算全部在 pattern-core.js（ZinfPattern），是幾何規則、不呼叫 AI；這裡只抓日K和畫圖。純顯示：不推播、不寫任何紀錄。
-// 區塊預設收合，收合時不抓資料也不計算；日K讀 /daily-history（邊緣快取一天一次），結果只放記憶體，不進報價輪詢。
-const psMemo = { key: null, bars: null };
+// 形態辨識（持股頁・台股・日K／15 分K／5 分K）：只看三角旗與旗形，標旗桿、旗面、突破點、測量目標與失效參考。
+// 計算全部在 pattern-core.js（ZinfPattern），是幾何規則、不呼叫 AI；這裡只抓 K 棒和畫圖。純顯示：不推播、不寫任何紀錄。
+// 區塊預設收合，收合時不抓資料也不計算。日K讀 /daily-history，盤中讀 /intraday-bars（Cron 已記好的分 K，只讀）；
+// 結果只放記憶體，不進 15 秒報價輪詢。區塊開著時每分鐘看一次：跨過盤前／盤中／收盤或盤中多收完一根，才重抓。
+const psMemo = { key: null, data: null };
+const PS_PERIODS = [["15", "15 分K"], ["5", "5 分K"], ["day", "日K"]];
+const PS_PERIOD_KEY = "patternSignalPeriod";
+const psReadPeriod = () => {
+  try { const v = localStorage.getItem(PS_PERIOD_KEY); return PS_PERIODS.some(([k]) => k === v) ? v : "15"; } catch { return "15"; }
+};
+const psClockKey = (period, clock) => (period === "day" ? ewPhaseKey(clock)
+  : `${clock.day}|${Math.floor((Math.min(Math.max(clock.minute, 540), 810) - 540) / Number(period))}`);
+// 往前找最近的平日（假日由伺服器回 found:false，再往前一天）
+const psPrevWeekdays = (day, n) => {
+  const out = [];
+  const d = new Date(day + "T00:00:00Z");
+  while (out.length < n) {
+    d.setUTCDate(d.getUTCDate() - 1);
+    if (d.getUTCDay() % 6) out.push(d.toISOString().slice(0, 10));
+  }
+  return out;
+};
+// 今天的分 K＋前一交易日的分 K（只拿來暖機 ATR）。前一天沒抓到時照算，但不快取，下次再補。
+async function psLoadIntraday(get, day, period, enc) {
+  const url = (d) => `/intraday-bars?date=${d}&symbols=${enc}&interval=${period}`;
+  const today = await get(url(day));
+  if (!today?.ok) return null;
+  if (!today.found) return { day, found: false, complete: true };
+  for (const d of psPrevWeekdays(day, 6)) {
+    const j = await get(url(d)).catch(() => null);
+    if (j?.ok && j.found) return { day, found: true, complete: true, today: today.bars || {}, prev: j.bars || {}, prevDay: d };
+  }
+  return { day, found: true, complete: false, today: today.bars || {}, prev: {}, prevDay: null };
+}
 // <pattern-view>
 // 圖表資料（純 JS）：從旗桿起點前 8 根畫到最後一根；旗面上下邊線組成一條帶狀區，旗桿畫成一段斜線。
-function psChartModel(bars, sig) {
+function psChartModel(bars, sig, minI = 0) {
   if (!Array.isArray(bars) || !bars.length || !sig) return null;
   const lastI = bars.length - 1;
-  const from = Math.max(0, sig.pole.from.i - 8);
+  const from = Math.max(minI, sig.pole.from.i - 8);
   const rows = bars.slice(from).map((b, k) => ({ x: from + k, t: b.t, close: b.close }));
   const at = (seg, i) => seg[0].price + (seg[1].price - seg[0].price) * (i - seg[0].i) / (seg[1].i - seg[0].i);
   const end = Math.min(sig.e, lastI);
@@ -7631,9 +7661,9 @@ function psChartModel(bars, sig) {
   rows[sig.pole.to.i - from].pole = sig.pole.to.price;
   return { rows, from };
 }
-const psTick = (t) => (typeof t === "string" ? t.slice(5).replace("-", "/") : "");
+const psTick = (t) => (typeof t !== "string" ? "" : t.includes(" ") ? t.slice(t.indexOf(" ") + 1) : t.slice(5).replace("-", "/"));
 const psPrice = (v) => (Number.isFinite(v) ? v.toLocaleString("en-US", { maximumFractionDigits: Math.abs(v) >= 1000 ? 0 : 2 }) : "—");
-// 每檔顯示最新的一個事件（形成中或最近 20 根內突破／失效）
+// 每檔顯示最新的一個事件（日K：形成中或最近 20 根內突破／失效；盤中：今天的）
 const psPick = (res) => (res?.ok ? res.signals[0] || null : null);
 // </pattern-view>
 function PatternSignalCard({ holdings }) {
@@ -7641,57 +7671,117 @@ function PatternSignalCard({ holdings }) {
   const list = useMemo(() => holdings.filter((h) => /^[0-9]{4,6}[A-Z]?$/.test(String(h.symbol || "").trim()) && Number(h.current) > 0)
     .map((h) => ({ sym: String(h.symbol).trim(), name: h.name || h.symbol })).slice(0, 30), [holdings]);
   const symKey = list.map((x) => x.sym).join(",");
-  const [state, setState] = useState({ status: "idle", bars: null, clock: null });
+  const [period, setPeriod] = useState(psReadPeriod);
+  const [state, setState] = useState({ status: "idle", data: null, clock: null, period: null });
   const [open, setOpen] = useState(null);
   const [tick, setTick] = useState(0);
+  const periodRef = useRef(period);
+  periodRef.current = period;
+  const [clockKey, setClockKey] = useState(() => psClockKey(period, globalThis.ZinfForecast.clock(new Date())));
+  useEffect(() => {
+    const check = () => {
+      if (document.visibilityState === "hidden") return;
+      setClockKey(psClockKey(periodRef.current, globalThis.ZinfForecast.clock(new Date())));
+    };
+    const id = setInterval(check, 60000);
+    document.addEventListener("visibilitychange", check);
+    return () => { clearInterval(id); document.removeEventListener("visibilitychange", check); };
+  }, []);
   useEffect(() => {
     if (!symKey) return undefined;
     const clock = globalThis.ZinfForecast.clock(new Date());
-    const key = [clock.day, ewPhaseKey(clock), symKey].join("|");
-    if (psMemo.key === key) { setState({ status: "ready", bars: psMemo.bars, clock }); return undefined; }
+    const key = [period, psClockKey(period, clock), symKey].join("|");
+    if (psMemo.key === key) { setState({ status: "ready", data: psMemo.data, clock, period }); return undefined; }
     const c = new AbortController();
+    const enc = encodeURIComponent(symKey);
+    const get = (url) => fetchWithTimeout(url, { cache: "no-store", signal: c.signal }, 12000).then((r) => (r.ok ? r.json() : null));
     setState((s) => ({ ...s, status: "loading" }));
-    fetchWithTimeout(`/daily-history?symbols=${encodeURIComponent(symKey)}`, { cache: "no-store", signal: c.signal }, 12000)
-      .then((r) => (r.ok ? r.json() : null))
-      .then((j) => {
-        if (c.signal.aborted) return;
-        if (!j?.ok) { setState({ status: "error", bars: null, clock }); return; }
-        psMemo.key = key; psMemo.bars = j.bars || {};
-        setState({ status: "ready", bars: psMemo.bars, clock });
+    const load = period === "day"
+      ? get(`/daily-history?symbols=${enc}`).then((j) => {
+        if (!j?.ok) return null;
+        const bars = j.bars || {};
+        // 有幾檔沒抓到時照樣顯示，但不快取，讓重試或下次打開能補
+        const complete = !(Array.isArray(j.errors) && j.errors.length) && list.every(({ sym }) => Array.isArray(bars[sym]) && bars[sym].length);
+        return { bars, complete };
       })
-      .catch(() => { if (!c.signal.aborted) setState({ status: "error", bars: null, clock }); });
+      : psLoadIntraday(get, clock.day, period, enc);
+    load.then((data) => {
+      if (c.signal.aborted) return;
+      if (!data) { setState({ status: "error", data: null, clock, period }); return; }
+      if (data.complete) { psMemo.key = key; psMemo.data = data; }
+      setState({ status: "ready", data, clock, period });
+    }).catch(() => { if (!c.signal.aborted) setState({ status: "error", data: null, clock, period }); });
     return () => c.abort();
-  }, [symKey, tick]);
+  }, [symKey, tick, period, clockKey]);
+  const ready = state.status === "ready" && state.period === period && !!state.data;
   const results = useMemo(() => {
-    if (state.status !== "ready" || !P || !state.bars) return {};
+    if (!ready || !P) return {};
     const { day, minute } = state.clock;
+    const d = state.data;
     const out = {};
     for (const { sym } of list) {
-      const raw = state.bars[sym];
-      if (!Array.isArray(raw) || !raw.length) continue;
-      // 今天那根 13:40 前還沒收完，先不算
-      out[sym] = P.analyze(raw, { dropLast: raw[raw.length - 1]?.day === day && minute < 820 });
+      if (period === "day") {
+        const raw = d.bars[sym];
+        if (!Array.isArray(raw) || !raw.length) continue;
+        // 今天那根 13:40 前還沒收完，先不算
+        out[sym] = P.analyze(raw, { dropLast: raw[raw.length - 1]?.day === day && minute < 820 });
+        continue;
+      }
+      const rows = d.found ? d.today[sym] : null;
+      if (!Array.isArray(rows) || !rows.length) continue;
+      const iv = Number(period);
+      const bars = [...(d.prevDay ? P.intradayBars(d.prev[sym], d.prevDay, iv, null) : []), ...P.intradayBars(rows, d.day, iv, d.day === day ? minute : null)];
+      out[sym] = P.analyze(bars, { profile: `m${iv}`, sessionDay: d.day });
     }
     return out;
-  }, [state, list, P]);
+  }, [ready, state, list, P, period]);
+  const intraday = period !== "day";
+  const periodLabel = PS_PERIODS.find(([k]) => k === period)[1];
+  // 盤中只列有分 K 紀錄的持股；更新到哪一根以最後一根收完的時間為準
+  const shown = intraday ? list.filter(({ sym }) => results[sym]) : list;
+  const lastAt = intraday ? Object.values(results).reduce((m, r) => {
+    const t = r?.last?.t;
+    if (!t || !t.startsWith(state.data.day)) return m;
+    const [hh, mm] = t.slice(t.indexOf(" ") + 1).split(":").map(Number);
+    return Math.max(m, hh * 60 + mm + Number(period));
+  }, 0) : 0;
+  const pick = (k) => {
+    setPeriod(k);
+    setOpen(null);
+    try { localStorage.setItem(PS_PERIOD_KEY, k); } catch { /* 存不了就只記在這次 */ }
+  };
+  const retry = () => { psMemo.key = null; setTick((v) => v + 1); };
   const tap = { minHeight: 44 };
   const badge = (st) => ({ color: st === "broken" ? COLORS.gold : COLORS.sub, border: `1px solid ${st === "broken" ? COLORS.gold : COLORS.panelBorder}`, opacity: st === "failed" ? 0.75 : 1 });
+  const retryBtn = <button type="button" onClick={retry} className="forma-tap rounded-lg px-3 text-[11px] font-bold"
+    style={{ ...tap, background: "transparent", color: COLORS.gold, border: `1px solid ${COLORS.gold}` }}>重試</button>;
   if (!P) return null;
   if (!list.length) return <div className="text-[11px] leading-[17px] px-1" style={{ color: COLORS.sub }}>還沒有台股持股，沒有可以判斷的形態。</div>;
   return (
     <div className="premium-panel rounded-2xl px-4 py-3 space-y-3" data-pattern-signal style={{ background: COLORS.panel, border: `1px solid ${COLORS.panelBorder}`, boxShadow: "none" }}>
-      <div className="text-[10px] leading-[15px]" style={{ color: COLORS.sub }}>{P.DISCLAIMER}</div>
-      {state.status === "loading" && <div className="text-[11px] leading-[17px]" role="status" style={{ color: COLORS.sub }}>讀取日K中…</div>}
-      {state.status === "error" && (
+      <div className="text-[10px] leading-[15px]" style={{ color: COLORS.sub }}>{P.DISCLAIMER}{intraday && P.INTRADAY_NOTE}</div>
+      <div className="flex gap-2" role="group" aria-label="K 棒週期">
+        {PS_PERIODS.map(([k, label]) => (
+          <button key={k} type="button" aria-pressed={period === k} onClick={() => pick(k)} className="forma-tap flex-1 rounded-lg px-2 text-[11px] font-bold"
+            style={{ ...tap, background: "transparent", color: period === k ? COLORS.gold : COLORS.sub, border: `1px solid ${period === k ? COLORS.gold : COLORS.panelBorder}` }}>{label}</button>
+        ))}
+      </div>
+      {(state.status === "loading" || (state.status === "ready" && !ready)) && <div className="text-[11px] leading-[17px]" role="status" style={{ color: COLORS.sub }}>{intraday ? "讀取盤中K中…" : "讀取日K中…"}</div>}
+      {state.status === "error" && state.period === period && (
         <div className="flex items-center flex-wrap gap-2 text-[11px] leading-[17px]" role="alert" style={{ color: COLORS.sub }}>
-          <span>暫時抓不到日K資料。</span>
-          <button type="button" onClick={() => { psMemo.key = null; setTick((v) => v + 1); }} className="forma-tap rounded-lg px-3 text-[11px] font-bold"
-            style={{ ...tap, background: "transparent", color: COLORS.gold, border: `1px solid ${COLORS.gold}` }}>重試</button>
+          <span>{intraday ? "暫時抓不到盤中資料。" : "暫時抓不到日K資料。"}</span>{retryBtn}
         </div>
       )}
-      {state.status === "ready" && (
+      {ready && !intraday && !state.data.complete && (
+        <div className="flex items-center flex-wrap gap-2 text-[11px] leading-[17px]" role="status" style={{ color: COLORS.sub }}>
+          <span>有幾檔日K這次沒抓到。</span>{retryBtn}
+        </div>
+      )}
+      {ready && intraday && !shown.length && <div className="text-[11px] leading-[17px]" role="status" style={{ color: COLORS.sub }}>今日尚無盤中資料</div>}
+      {ready && intraday && lastAt > 0 && <div className="text-[10px] leading-[15px] mono" style={{ color: COLORS.sub }}>{periodLabel.replace("K", "")}・更新至 {String(Math.floor(lastAt / 60)).padStart(2, "0")}:{String(lastAt % 60).padStart(2, "0")}</div>}
+      {ready && shown.length > 0 && (
         <div className="space-y-2">
-          {list.map(({ sym, name }) => {
+          {shown.map(({ sym, name }) => {
             const res = results[sym];
             const sig = psPick(res);
             const isOpen = open === sym && sig;
@@ -7702,7 +7792,7 @@ function PatternSignalCard({ holdings }) {
                   <span className="min-w-0 truncate font-bold" style={{ color: COLORS.text }}>{name} <span className="mono" style={{ color: COLORS.sub }}>{sym}</span></span>
                   {sig ? (
                     <span className="flex items-center gap-2 flex-none">
-                      <span style={{ color: COLORS.text }}>{sig.name}・日K</span>
+                      <span style={{ color: COLORS.text }}>{sig.name}・{periodLabel}</span>
                       <span className="rounded-full px-2 font-bold" data-ps-status={sig.status} style={badge(sig.status)}>{sig.statusText}</span>
                     </span>
                   ) : <span className="flex-none" style={{ color: COLORS.sub }}>{!res ? "暫時抓不到日K" : res.ok ? "目前無符合形態" : res.reason}</span>}
@@ -7717,7 +7807,7 @@ function PatternSignalCard({ holdings }) {
   );
 }
 function PatternSignalDetail({ res, sig }) {
-  const chart = useMemo(() => psChartModel(res.bars, sig), [res, sig]);
+  const chart = useMemo(() => psChartModel(res.bars, sig, res.sessionStart || 0), [res, sig]);
   const rows = [
     ["旗桿", `${psTick(sig.pole.from.t)} ${psPrice(sig.pole.from.price)} → ${psTick(sig.pole.to.t)} ${psPrice(sig.pole.to.price)}`],
     [sig.status === "forming" ? "突破價（收盤越過）" : "突破點", sig.status === "forming" ? psPrice(sig.breakLevel) : `${psTick(sig.day)} ${psPrice(sig.breakClose ?? sig.breakLevel)}`],

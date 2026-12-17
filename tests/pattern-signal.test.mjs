@@ -174,7 +174,7 @@ test('dropLast：還沒收完的最後一根不算', () => {
 });
 
 test('App：載入核心、持股頁預設收合、免責固定顯示、不用交易用詞', () => {
-  assert.match(html, /<script src="\/pattern-core\.js\?v=2"><\/script>/);
+  assert.match(html, /<script src="\/pattern-core\.js\?v=3"><\/script>/);
   assert.ok(html.indexOf('/pattern-core.js') < html.indexOf('<script src="/app.js'));
   const ui = jsx.slice(jsx.indexOf('// <pattern-signal-ui>'), jsx.indexOf('// </pattern-signal-ui>'));
   assert.ok(ui.length > 500);
@@ -184,8 +184,122 @@ test('App：載入核心、持股頁預設收合、免責固定顯示、不用�
   assert.match(ui, /測量目標/);
   assert.match(ui, /失效參考/);
   assert.doesNotMatch(ui, /停利|停損|進場|下單|去交易/);
-  assert.doesNotMatch(ui, /intraday-bars/, '第一階段只用日線');
+  assert.match(ui, /P\.INTRADAY_NOTE/, '盤中週期另外提醒假訊號較多');
+  assert.match(ui, /今日尚無盤中資料/);
+  assert.doesNotMatch(ui, /method:\s*["']POST/, '只讀資料，不寫任何紀錄');
+  assert.doesNotMatch(ui, /TAIEX/, '加權指數不顯示');
+  assert.match(ui, /if \(data\.complete\) \{ psMemo\.key = key/, '有幾檔沒抓到時不快取，重試或下次打開能補');
+  assert.match(ui, /setInterval\(check, 60000\)/, '區塊開著時每分鐘檢查要不要重抓');
+  assert.match(ui, /visibilitychange/);
+  assert.match(ui, /\[symKey, tick, period, clockKey\]/, '跨時段或多收完一根時重抓');
+  assert.match(ui, /psReadPeriod = \(\) => \{[^}]*: "15"/, '第一次打開預設 15 分K');
   assert.match(jsx, /<DashboardCollapsibleSection storageKey="holdingsPatternSignalOpen"[^>]*>\s*<PatternSignalCard /);
   assert.doesNotMatch(jsx.match(/storageKey="holdingsPatternSignalOpen"[^>]*>/)[0], /defaultOpen/, '預設關閉');
   assert.match(P.DISCLAIMER, /僅供觀賞，非交易訊號/);
+});
+
+// ---- 盤中 15／5 分K（合成資料）----
+const hhmm = (m) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+// 收盤序列 → /intraday-bars 的分 K 列（從 09:00 起，每根 iv 分鐘）
+const toRows = (closes, iv = 5, w = 0.1) => closes.map((c, k) => ({ time: hhmm(540 + k * iv), open: c, high: +(c + w).toFixed(4), low: +(c - w).toFixed(4), close: +c.toFixed(4), samples: iv, minutes: iv }));
+const flatDay = (n, at = 100) => Array.from({ length: n }, (_, k) => at + 0.08 * Math.sin(k * 1.7));
+const D0 = '2026-12-16', D1 = '2026-12-17';
+// 5 分K：前一天 54 根暖機 ATR，今天平盤 6 根 → 旗桿 100→103（6 根）→ 旗面 10 根 → 之後的 after（突破那根是 10:50–10:55）
+const IPOLE = [100.5, 101, 101.5, 102, 102.5, 103];
+const IPENNANT = path([103, 102, 102.8, 102.2, 102.6, 102.4], 2);
+const IFLAG = path([103, 102.4, 102.8, 102.2, 102.6, 102], 2);
+const intraday = (face, after, { iv = 5, now = null, prev = flatDay(54), pole = IPOLE, lead = 6 } = {}) => {
+  const today = [...flatDay(lead), ...pole, ...face, ...after];
+  return [...P.intradayBars(toRows(prev, iv), D0, iv, null), ...P.intradayBars(toRows(today, iv), D1, iv, now)];
+};
+
+test('盤中：只留 13:30 前已收完的棒，最後一根沒收完不算', () => {
+  const rows = toRows(Array.from({ length: 58 }, () => 100), 5);   // 09:00–13:45
+  const all = P.intradayBars(rows, D1, 5, null);
+  assert.equal(all.length, 54);
+  assert.equal(all.at(-1).day, `${D1} 13:25`, '13:30 之後的平盤棒不算');
+  const live = P.intradayBars(rows, D1, 5, 10 * 60 + 33);
+  assert.equal(live.at(-1).day, `${D1} 10:25`, '10:30–10:35 那根 10:33 還沒收完');
+  assert.equal(P.intradayBars(toRows([100, 100], 15), D1, 15, 9 * 60 + 29).length, 1);
+  assert.deepEqual(P.intradayBars([{ time: '08:55', high: 1, low: 1, close: 1 }, { time: 'x' }, null], D1, 5, null), []);
+});
+
+test('盤中 5 分K 三角旗：突破後給測量目標，時間只顯示時分', () => {
+  const r = P.analyze(intraday(IPENNANT, [102.9]), { profile: 'm5', sessionDay: D1 });
+  assert.equal(r.ok, true);
+  const s = r.signals[0];
+  assert.equal(s.type, 'pennant');
+  assert.equal(s.status, 'broken');
+  assert.ok(s.pole.from.t.startsWith(D1), '旗桿從今天開始');
+  assert.ok(Math.abs(s.target - (102.9 + s.pole.height)) < 0.05, `目標 ${s.target}`);
+  assert.equal(s.day, `${D1} 10:50`);
+  assert.doesNotMatch(s.text.body, /2026-/, '說明只寫時分');
+  assert.match(s.text.body, /\d{2}:\d{2}/);
+});
+
+test('盤中旗形：5 分與 15 分設定都抓得到', () => {
+  const m5 = P.analyze(intraday(IFLAG, [102.75]), { profile: 'm5', sessionDay: D1 }).signals[0];
+  assert.equal(m5.type, 'flag');
+  assert.equal(m5.status, 'broken');
+  // 15 分K：一天只有 18 根，平盤 2 根 → 旗桿 4 根 → 旗面 8 根 → 突破
+  const opt = { iv: 15, prev: flatDay(18), lead: 2, pole: [100.75, 101.5, 102.25, 103] };
+  const m15 = P.analyze(intraday(path([103, 102.4, 102.8, 102.2, 102.6], 2), [102.75], opt), { profile: 'm15', sessionDay: D1 }).signals[0];
+  assert.equal(m15.type, 'flag');
+  assert.equal(m15.status, 'broken');
+  const pen15 = P.analyze(intraday(path([103, 102, 102.8, 102.3, 102.6], 2), [102.9], opt), { profile: 'm15', sessionDay: D1 }).signals[0];
+  assert.equal(pen15.type, 'pennant');
+});
+
+test('盤中假突破：突破後收盤跌破失效參考＝已失效', () => {
+  const s = P.analyze(intraday(IPENNANT, [102.9, 101.6]), { profile: 'm5', sessionDay: D1 }).signals[0];
+  assert.equal(s.status, 'failed');
+  assert.equal(s.target, null);
+});
+
+test('盤中最後一根還沒收完：不算突破，仍是形成中', () => {
+  // 突破那根是 10:50–10:55；10:53 時還沒收完
+  const s = P.analyze(intraday(IPENNANT, [102.9], { now: 10 * 60 + 53 }), { profile: 'm5', sessionDay: D1 }).signals[0];
+  assert.equal(s.status, 'forming');
+  const done = P.analyze(intraday(IPENNANT, [102.9], { now: 10 * 60 + 55 }), { profile: 'm5', sessionDay: D1 }).signals[0];
+  assert.equal(done.status, 'broken');
+});
+
+test('盤中無形態：平盤不硬湊；今天沒資料就明說', () => {
+  const r = P.analyze(intraday([], flatDay(30)), { profile: 'm5', sessionDay: D1 });
+  assert.equal(r.ok, true);
+  assert.equal(r.signals.length, 0);
+  const none = P.analyze(P.intradayBars(toRows(flatDay(54)), D0, 5, null), { profile: 'm5', sessionDay: D1 });
+  assert.equal(none.ok, false);
+  assert.equal(none.reason, '今日尚無盤中資料');
+});
+
+test('盤中隔夜跳空：不當旗桿，也不灌大 ATR；旗桿不能從前一天開始', () => {
+  const prev = flatDay(54, 97);
+  const r = P.analyze(intraday([], flatDay(30, 100.2), { prev }), { profile: 'm5', sessionDay: D1 });
+  assert.equal(r.signals.length, 0, '前一天 97 → 今天 100 的跳空不算旗桿');
+  const B = r.bars, cut = r.sessionStart;
+  assert.equal(B[cut].t, `${D1} 09:00`);
+  const atr = P.atrSeries(B, cut), raw = P.atrSeries(B);
+  assert.ok(atr[cut] < 0.3 && raw[cut] > 0.3, `跳空那根 ATR ${atr[cut]} vs 不切 ${raw[cut]}`);
+  // 跳空後立刻整理：旗桿只能在今天，今天前 3 根不夠當旗桿 → 不標
+  const gapPole = [...P.intradayBars(toRows(prev), D0, 5, null), ...P.intradayBars(toRows([...IPENNANT, 102.9]), D1, 5, null)];
+  assert.equal(P.analyze(gapPole, { profile: 'm5', sessionDay: D1 }).signals.length, 0);
+});
+
+test('盤中旗桿漲幅太小（低於最低漲幅）就不算，即使超過 3×ATR', () => {
+  // 波動極小（高低差 0.01）時 3×ATR 很容易達到；旗桿只有 0.3%（< 5 分K 的 0.4%）
+  const k = 0.1;
+  const tiny = (arr) => arr.map((c) => 100 + (c - 100) * k);
+  const rows = [...toRows(flatDay(54).map((c) => 100 + (c - 100) * k), 5, 0.01)];
+  const today = toRows(tiny([...flatDay(6), ...IPOLE, ...IPENNANT, 102.9]), 5, 0.01);
+  const bars = [...P.intradayBars(rows, D0, 5, null), ...P.intradayBars(today, D1, 5, null)];
+  assert.equal(P.analyze(bars, { profile: 'm5', sessionDay: D1 }).signals.length, 0);
+  assert.ok(P.analyze(intraday(IPENNANT, [102.9]), { profile: 'm5', sessionDay: D1 }).signals.length, '同樣形狀放大 10 倍就抓得到');
+});
+
+test('盤中只認當天的形態：前一天尾盤的旗桿接今天的旗面不算', () => {
+  const prev = [...flatDay(48), ...IPOLE];
+  const bars = [...P.intradayBars(toRows(prev), D0, 5, null), ...P.intradayBars(toRows([...IPENNANT, 102.9]), D1, 5, null)];
+  assert.equal(P.analyze(bars, { profile: 'm5', sessionDay: D1 }).signals.length, 0);
+  assert.equal(P.analyze(bars, { profile: 'm5' }).signals[0]?.pole.from.t.slice(0, 10), D0, '不限當天時會抓到跨日旗桿');
 });
