@@ -15,18 +15,28 @@ export function calculateConcentration(snapshot) {
   const failed = new Set(live?.failedSymbols || []);
   const missing = new Set();
   const values = new Map();
+  // 美股報價與匯率存在 App 的 usLivePrices（台股 livePrices 沒有），livePrices 沒有時才用它。
+  const us = snapshot?.dataset?.usLivePrices;
+  const usQuotes = us?.quotes || {};
+  const usFailed = new Set(us?.failed || []);
+  const sameDay = (iso) => taipeiDay(iso) != null && taipeiDay(iso) === taipeiDay(snapshot?.syncedAt);
   const fxQuote = quotes.USDTWD;
-  const fxAsOf = fxQuote?.asOfDate || null;
-  // 不以 live.at 冒充 FX 時間；即使 isStale:false，跨日或無時間仍不完整。
-  const fx = positive(fxQuote?.price) && !fxQuote.isStale && !failed.has("USDTWD")
-    && taipeiDay(fxAsOf) != null && taipeiDay(fxAsOf) === taipeiDay(snapshot?.syncedAt) ? Number(fxQuote.price) : null;
+  // 不以 live.at／us.at 冒充 FX 時間；即使 isStale:false，跨日或無時間仍不完整。
+  const liveFx = positive(fxQuote?.price) && !fxQuote.isStale && !failed.has("USDTWD") && sameDay(fxQuote.asOfDate);
+  const usFx = !liveFx && positive(us?.fx) && !usFailed.has("USD/TWD") && sameDay(us.fxAsOfDate);
+  const fx = liveFx ? Number(fxQuote.price) : usFx ? Number(us.fx) : null;
+  const fxAsOf = liveFx || !usFx ? fxQuote?.asOfDate || null : us.fxAsOfDate;
   for (const h of holdings || []) {
     if (numeric(h?.shares) && Number(h.shares) === 0) continue;
     const symbol = String(h?.symbol || "").trim().toUpperCase();
     if (!symbol || !positive(h?.shares)) { missing.add(symbol || "unknown_holding"); continue; }
     const market = /^[0-9]/.test(symbol) ? "TW" : "US";
-    const q = quotes[symbol];
-    const quoted = positive(q?.price) && !q.isStale && !failed.has(symbol);
+    const liveQ = quotes[symbol];
+    const liveOk = positive(liveQ?.price) && !liveQ.isStale && !failed.has(symbol);
+    const usQ = market === "US" && !liveOk ? usQuotes[symbol] : null;
+    const usOk = positive(usQ?.price) && !usQ.isStale && !usFailed.has(symbol);
+    const q = usOk ? usQ : liveQ;
+    const quoted = liveOk || usOk;
     // 保存市值只接受明確市值欄位，絕不 fallback 到 costBasis / avgCost / totalAssets。
     const saved = h.marketValue ?? h.currentValue;
     let value = quoted ? Number(q.price) * Number(h.shares) : (positive(saved) ? Number(saved) : null);
@@ -40,7 +50,7 @@ export function calculateConcentration(snapshot) {
     }
     if (!Number.isFinite(value) || !(value > 0)) { missing.add(symbol); continue; }
     const previous = values.get(symbol);
-    let valueAsOf = quoted ? q.asOfDate || live?.at || null : h.marketValueAsOf || snapshot?.syncedAt || null;
+    let valueAsOf = quoted ? q.asOfDate || (usOk ? us.at : live?.at) || null : h.marketValueAsOf || snapshot?.syncedAt || null;
     if (market === "US" && !alreadyTwd) valueAsOf = older(valueAsOf, fxAsOf);
     const asOf = !previous ? valueAsOf : older(previous.asOf, valueAsOf);
     values.set(symbol, { symbol, market, marketValueTwd: value + (previous?.marketValueTwd || 0), asOf,

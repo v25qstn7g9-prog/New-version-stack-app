@@ -418,3 +418,55 @@ test("overlapping all-in-flight scan performs no writes and cannot rate-limit or
   assert.equal(store.writes.length, 2);
   assert.equal(rejected, 0);
 });
+function withUsCache(overrides = {}) {
+  const snap = snapshot([31, 19, 10, 10]);
+  snap.holdings.push({ symbol: "VOO", shares: 1 });
+  snap.dataset.usLivePrices = { at: ASOF, quotes: { VOO: { price: 1, isStale: false, asOfDate: "2026-11-10T21:00:00.000Z" } }, fx: 30, fxAsOfDate: ASOF, failed: [], ...overrides };
+  return snap;
+}
+test("concentration: US quotes and FX from the synced usLivePrices cache complete the portfolio", () => {
+  const r = calculateConcentration(withUsCache());
+  assert.equal(r.status, "complete");
+  assert.equal(r.totalMarketValueTwd, 100);
+  assert.deepEqual(r.missingSymbols, []);
+  assert.equal(r.markets.usPct, 30);
+  assert.equal(r.fxAsOf, ASOF);
+  const voo = r.holdings.find((h) => h.symbol === "VOO");
+  assert.equal(voo.marketValueTwd, 30);
+  assert.equal(voo.source, "snapshot_quote");
+  assert.equal(voo.asOf, "2026-11-10T21:00:00.000Z", "US value is as old as its quote, so close alerts stay gated");
+});
+test("concentration: livePrices quote and FX still win over the US cache", () => {
+  const snap = withUsCache();
+  snap.dataset.livePrices.map.VOO = { price: 2, asOfDate: ASOF };
+  snap.dataset.livePrices.map.USDTWD = { price: 20, asOfDate: ASOF };
+  assert.equal(calculateConcentration(snap).holdings.find((h) => h.symbol === "VOO").marketValueTwd, 40);
+});
+for (const [name, overrides] of [
+  ["fx failed", { failed: ["USD/TWD"] }],
+  ["fx from another day", { fxAsOfDate: "2026-11-09T05:40:00.000Z" }],
+  ["fx missing date", { fxAsOfDate: null }],
+  ["fx zero", { fx: 0 }],
+  ["quote failed", { failed: ["VOO"] }],
+  ["quote stale", { quotes: { VOO: { price: 1, isStale: true } } }],
+  ["quote missing", { quotes: {} }],
+]) {
+  test(`concentration: US cache with ${name} stays insufficient`, () => {
+    const r = calculateConcentration(withUsCache(overrides));
+    assert.equal(r.status, "insufficient_data");
+    assert.ok(r.missingSymbols.includes("VOO"));
+    assert.equal(r.totalMarketValueTwd, null);
+  });
+}
+test("concentration: US cache is never used for TW symbols", () => {
+  const snap = snapshot();
+  delete snap.dataset.livePrices.map["1000"];
+  snap.dataset.usLivePrices = { at: ASOF, quotes: { 1000: { price: 30 } }, fx: 30, fxAsOfDate: ASOF, failed: [] };
+  assert.deepEqual(calculateConcentration(snap).missingSymbols, ["1000"]);
+});
+test("sync upload includes the US quote cache that concentration reads", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const src = await readFile(new URL("../src/app.jsx", import.meta.url), "utf8");
+  assert.match(src, /loadKey\("livePrices", null\),\s*loadKey\("usLivePrices", null\),/);
+  assert.match(src, /summary\.dataset = \{[^}]*\blivePrices, usLivePrices,/);
+});

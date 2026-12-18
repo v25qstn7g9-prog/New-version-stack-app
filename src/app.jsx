@@ -3073,18 +3073,19 @@ function AssetTracker() {
           costBasis: h.missingInitialCost ? null : h.estCostBasis ?? null,
         })),
     };
-    const [radar, radarHistory, tomorrowHistory, livePrices, trendRadarGlobalSignal, institutionalFlow, stockNews] = await Promise.all([
+    const [radar, radarHistory, tomorrowHistory, livePrices, usLivePrices, trendRadarGlobalSignal, institutionalFlow, stockNews] = await Promise.all([
       loadKey("trendRadarCurrentSnapshot", null),
       loadKey("trendRadarHistory", null),
       loadKey("trendRadarTomorrowHistory", null),
       loadKey("livePrices", null),
+      loadKey("usLivePrices", null),
       loadKey("trendRadarGlobalSignal", null),
       loadKey("institutionalFlow", null),
       loadKey("stockNews", null),
     ]);
     summary.dataset = {
       holdings, trades, dividends, dailyRecords, planItems, planSchedule,
-      goal, costBasis, usBrokerCalibration, radar, radarHistory, tomorrowHistory, livePrices,
+      goal, costBasis, usBrokerCalibration, radar, radarHistory, tomorrowHistory, livePrices, usLivePrices,
       trendRadarGlobalSignal, institutionalFlow, stockNews, goalDate,
     };
     return { token: zinfSyncToken, summary };
