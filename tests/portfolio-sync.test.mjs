@@ -115,3 +115,30 @@ import { onRequestGet as roGet, onRequestPost as roPost } from '../functions/por
     assert.equal(d.has('portfolio-sync-latest'), false);
   });
 }
+
+// ── 模擬器唯讀金鑰（SIM_READ_TOKEN）──
+{
+  const kv = () => { const d = new Map(); return { data: d, health_kv: { get: async k => d.get(k) ?? null, put: async (k, v) => { d.set(k, v); } } }; };
+  const owner = 'owner-sync-token-abcdefghijkl', sim = 'sim-read-token-abcdefghijklmnop';
+  const call = (env, token, init = {}, q = '') => (init.method === 'POST' ? roPost : roGet)({ env, request: new Request('https://x/api/portfolio-sync' + q, { ...init, headers: { authorization: 'Bearer ' + token } }) });
+
+  test('SIM_READ_TOKEN reads the owner snapshot only, and cannot write or read the previous version', async () => {
+    const env = { ...kv(), SIM_READ_TOKEN: sim, LINE_REMINDER_SYNC_TOKEN: owner };
+    await call(env, owner, { method: 'POST', body: JSON.stringify({ summary: { holdings: [{ symbol: '0050' }] } }) });
+    const data = await (await call(env, sim)).json();
+    assert.equal(data.summary.holdings[0].symbol, '0050');
+    assert.equal((await call(env, sim, { method: 'POST', body: JSON.stringify({ summary: { holdings: [] } }) })).status, 403);
+    assert.equal((await (await call(env, sim, {}, '?prev=1')).json()).found, false);
+  });
+
+  test('SIM_READ_TOKEN is not accepted where only the SI Hub key is', async () => {
+    const { isSiHubReadToken } = await import('../functions/portfolio-sync.js');
+    assert.equal(isSiHubReadToken({ SIM_READ_TOKEN: sim }, sim), false);
+  });
+
+  test('without SIM_READ_TOKEN set, that key reads nothing', async () => {
+    const env = { ...kv(), LINE_REMINDER_SYNC_TOKEN: owner };
+    await call(env, owner, { method: 'POST', body: JSON.stringify({ summary: { holdings: [{ symbol: '0050' }] } }) });
+    assert.equal((await (await call(env, sim)).json()).found, false);
+  });
+}

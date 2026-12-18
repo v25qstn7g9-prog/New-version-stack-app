@@ -20,6 +20,8 @@
  * SI Hub 唯讀金鑰：Secret SI_HUB_READ_TOKEN（16–128 字，英數與 _-）。
  *   GET 只讀既有 LINE_REMINDER_SYNC_TOKEN 指向的擁有者快照（不能 POST、不能讀 prev）。
  *   不信任舊的共用 portfolio-sync-latest；換同步金鑰時也要更新 LINE_REMINDER_SYNC_TOKEN。
+ * 模擬器唯讀金鑰：Secret SIM_READ_TOKEN（格式同上），給 AI 交易員模擬器的「J」帳號讀持股快照。
+ *   只在這支 GET 有效，權限跟 SI_HUB_READ_TOKEN 一樣只讀擁有者快照；不能 POST、不能讀 prev，也不能進 /mcp 或其他端點。
  *
  * KV：沿用 health_kv（見 wrangler.jsonc），不另外申請新的 namespace。
  *   portfolio-sync:<token>        快照本體（14 天 TTL，跟以前一樣）
@@ -75,6 +77,11 @@ function isValidToken(token) {
 function readOnlyToken(env) {
   const t = String(env?.SI_HUB_READ_TOKEN || "").trim();
   return isValidToken(t) ? t : "";
+}
+
+// 這支端點接受的唯讀金鑰：SI Hub 那把，加上模擬器專用那把（只限這裡）
+function readOnlyKeys(env) {
+  return [readOnlyToken(env), String(env?.SIM_READ_TOKEN || "").trim()].filter(isValidToken);
 }
 
 // True only for the SI Hub read-only key (constant-time compare). Used by /mcp so SI Hub can read the asset tools.
@@ -170,9 +177,8 @@ export async function onRequestGet({ request, env }) {
   const token = headerToken(request) || (url.searchParams.get("token") || "");
   if (!isValidToken(token)) return jsonResponse({ error: "缺少或格式不對的 token" }, 400);
   try {
-    const ro = readOnlyToken(env);
     // 唯讀金鑰若剛好跟 App 真正在用的同步金鑰相同（已有同步紀錄），照一般同步金鑰處理，不攔截。
-    if (ro && sameSecret(token, ro) && !(await isKnownSyncToken(env, token))) {
+    if (readOnlyKeys(env).some((ro) => sameSecret(token, ro)) && !(await isKnownSyncToken(env, token))) {
       // 沿用 LINE 提醒／owner-model 已有的擁有者設定，直接讀其隔離快照。
       // 不可用最近寫入者或既有 token 推測擁有者：任何人都能註冊自己的同步 token。
       const ownerToken = String(env.LINE_REMINDER_SYNC_TOKEN || "").trim();
@@ -214,8 +220,7 @@ export async function onRequestPost({ request, env }) {
   // 新版 App 用 Authorization header；舊版（快取在手機上的舊頁面）放在 body.token，兩種都收。
   const token = headerToken(request) || body?.token;
   if (!isValidToken(token)) return jsonResponse({ error: "缺少或格式不對的 token" }, 400);
-  const roToken = readOnlyToken(env);
-  if (roToken && sameSecret(token, roToken) && !(await isKnownSyncToken(env, token))) return jsonResponse({ error: "這組金鑰只能讀取，不能同步" }, 403);
+  if (readOnlyKeys(env).some((ro) => sameSecret(token, ro)) && !(await isKnownSyncToken(env, token))) return jsonResponse({ error: "這組金鑰只能讀取，不能同步" }, 403);
 
   const summary = body?.summary;
   if (!summary || typeof summary !== "object" || Array.isArray(summary)) {
