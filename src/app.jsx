@@ -7654,27 +7654,251 @@ async function psLoadIntraday(get, day, period, enc, hasClosedBar = () => true) 
   return { ...base, complete: false, prev: {}, prevDay: null };
 }
 // <pattern-view>
-// 圖表資料（純 JS）：從旗桿起點前 8 根畫到最後一根；旗面上下邊線組成一條帶狀區，旗桿畫成一段斜線。
-function psChartModel(bars, sig, minI = 0) {
-  if (!Array.isArray(bars) || !bars.length || !sig) return null;
-  const lastI = bars.length - 1;
-  const from = Math.max(minI, sig.pole.from.i - 8);
-  const rows = bars.slice(from).map((b, k) => ({ x: from + k, t: b.t, close: b.close }));
-  const at = (seg, i) => seg[0].price + (seg[1].price - seg[0].price) * (i - seg[0].i) / (seg[1].i - seg[0].i);
-  const end = Math.min(sig.e, lastI);
-  for (let i = sig.lines.upper[0].i; i <= end; i++) {
-    const r = rows[i - from];
-    if (r) r.band = [at(sig.lines.lower, Math.max(i, sig.lines.lower[0].i)), at(sig.lines.upper, i)];
+// 圖表（純 JS，不碰 React）：從旗桿起點前 8 根畫到最後一根。K 棒台股配色（收紅、收綠由畫面決定），
+// 旗桿一段斜線、旗面上緣／下緣加淡色帶，形態期間整段打底色，測量目標與失效參考是水平虛線，右邊價格軸、下面時間軸。
+// 買／賣是使用者 2026-12-18 要的「進入賣出的點」：看漲時 買＝突破那根的收盤；賣＝之後第一根碰到測量目標（達標，記在目標價）
+// 或第一根收盤越過失效參考（失效，記在那根收盤），先發生的算；同一根兩個都發生時先算失效（和 pattern-core 的 afterBreak 同順序）。
+// 都還沒發生就在最後一根標「持有中」。遇到除權息就停在前一根。看跌反過來：跌破那根標賣，之後達標或失效標買回。
+// 只是把形態的規則畫出來，不是操作建議。
+const PS_SIZE = { w: 360, h: 240 };
+const PS_PAD = { l: 4, r: 46, t: 16, b: 18 };
+function psTrade(bars, sig, exDays = []) {
+  if (!Array.isArray(bars) || !sig || sig.breakClose == null || !(sig.e >= 0 && sig.e < bars.length)) return null;
+  const bull = sig.dir === "bull";
+  const target = sig.target ?? (bull ? sig.breakClose + sig.pole.height : sig.breakClose - sig.pole.height);
+  const entry = { i: sig.e, t: bars[sig.e].t, price: sig.breakClose };
+  const ex = new Set(exDays || []);
+  let last = sig.e;
+  for (let i = sig.e + 1; i < bars.length; i++) {
+    const b = bars[i];
+    if (ex.has(b.t)) break;
+    if (bull ? b.close < sig.failRef : b.close > sig.failRef) return { entry, target, exit: { i, t: b.t, price: b.close, kind: "failed" } };
+    if (bull ? b.high >= target : b.low <= target) return { entry, target, exit: { i, t: b.t, price: target, kind: "target" } };
+    last = i;
   }
-  rows[sig.pole.from.i - from].pole = sig.pole.from.price;
-  rows[sig.pole.to.i - from].pole = sig.pole.to.price;
-  return { rows, from };
+  return { entry, target, exit: { i: last, t: bars[last].t, price: bars[last].close, kind: "open" } };
+}
+// 價格軸刻度：1、2、2.5、5 × 10^k，約 n 格
+function psNiceTicks(lo, hi, n = 4) {
+  if (!(hi > lo)) return [];
+  const raw = (hi - lo) / n, p = 10 ** Math.floor(Math.log10(raw));
+  const step = [1, 2, 2.5, 5, 10].map((k) => k * p).find((s) => s >= raw);
+  const out = [];
+  for (let v = Math.ceil(lo / step) * step; v <= hi + step * 1e-9; v += step) out.push(Math.round(v / step) * step);
+  return out.map((v) => Number(v.toPrecision(12)));
+}
+// 漲跌幅（%）：看漲以「往上」為正，看跌以「往下」為正，所以兩邊都是「照形態方向走了多少」
+const psPct = (from, to, bull) => (Number.isFinite(from) && from > 0 && Number.isFinite(to) ? ((to - from) / from) * 100 * (bull ? 1 : -1) : null);
+function psStats(sig, trade) {
+  const bull = sig.dir === "bull";
+  const base = trade ? trade.entry.price : sig.status === "forming" ? sig.breakLevel : null;
+  const target = trade ? trade.target : sig.target;
+  return {
+    poleHeight: sig.pole.height,
+    polePct: Math.abs(psPct(sig.pole.from.price, sig.pole.to.price, true)),
+    poleBars: sig.pole.bars,
+    base,
+    upside: base != null && target != null ? psPct(base, target, bull) : null,
+    risk: base != null ? psPct(base, sig.failRef, bull) : null,
+    result: trade ? psPct(trade.entry.price, trade.exit.price, bull) : null,
+  };
+}
+function psChartGeometry(bars, sig, trade, minI = 0, size = PS_SIZE) {
+  if (!Array.isArray(bars) || !bars.length || !sig) return null;
+  const pad = PS_PAD;
+  const lastI = bars.length - 1;
+  const from = Math.max(minI, Math.min(sig.pole.from.i - 8, lastI));
+  const to = Math.max(lastI, sig.e);
+  const shown = bars.slice(from);
+  const target = trade ? trade.target : sig.target;
+  const prices = [...shown.flatMap((b) => [b.high, b.low]), sig.failRef, ...sig.lines.upper.map((p) => p.price), ...sig.lines.lower.map((p) => p.price)];
+  if (target != null) prices.push(target);
+  let lo = Math.min(...prices), hi = Math.max(...prices);
+  if (!(hi > lo)) { hi = lo + 1; lo -= 1; }
+  const m = (hi - lo) * 0.06;
+  lo -= m; hi += m;
+  const right = size.w - pad.r, bottom = size.h - pad.b;
+  const step = (right - pad.l) / (to - from + 1);
+  const x = (i) => pad.l + (i - from + 0.5) * step;
+  const y = (p) => pad.t + (hi - p) / (hi - lo) * (bottom - pad.t);
+  const w = Math.max(1, Math.min(10, step * 0.6));
+  const candles = shown.map((b, k) => {
+    const top = y(Math.max(b.open, b.close));
+    return { i: from + k, x: x(from + k), w, highY: y(b.high), lowY: y(b.low), top, h: Math.max(1, y(Math.min(b.open, b.close)) - top), dir: b.close > b.open ? "up" : b.close < b.open ? "down" : "flat" };
+  });
+  const pt = (p) => ({ x: x(p.i), y: y(p.price), price: p.price });
+  const [u0, u1] = sig.lines.upper.map(pt), [l0, l1] = sig.lines.lower.map(pt);
+  const mark = (p) => (p ? { ...p, x: x(p.i), y: y(p.price) } : null);
+  const failIdx = !trade && sig.failedDay ? bars.findIndex((b) => b.t === sig.failedDay) : -1;
+  const spanEnd = Math.min(sig.e, to);
+  const nT = Math.max(2, Math.min(5, Math.floor((right - pad.l) / 70)));
+  const tIdx = [...new Set(Array.from({ length: nT }, (_, k) => Math.round(from + (lastI - from) * k / (nT - 1))))];
+  return {
+    w: size.w, h: size.h, pad, right, bottom, from, to, lo, hi, candles,
+    pole: { from: pt(sig.pole.from), to: pt(sig.pole.to) },
+    upper: [u0, u1], lower: [l0, l1], band: [u0, u1, l1, l0],
+    span: { x0: x(sig.pole.from.i) - step / 2, x1: x(spanEnd) + step / 2 },
+    target: target != null ? { price: target, y: y(target) } : null,
+    failRef: { price: sig.failRef, y: y(sig.failRef) },
+    entry: mark(trade?.entry), exit: mark(trade?.exit),
+    // 沒突破就失效（收盤跌破下邊線或整理逾時）：沒有買賣，只在那根標「失效」
+    failed: failIdx >= 0 ? mark({ i: failIdx, t: bars[failIdx].t, price: bars[failIdx].close }) : null,
+    priceTicks: psNiceTicks(lo, hi, size.h >= 360 ? 6 : 4).map((v) => ({ price: v, y: y(v) })),
+    timeTicks: tIdx.map((i) => ({ i, x: x(i), t: bars[i].t })),
+  };
 }
 const psTick = (t) => (typeof t !== "string" ? "" : t.includes(" ") ? t.slice(t.indexOf(" ") + 1) : t.slice(5).replace("-", "/"));
 const psPrice = (v) => (Number.isFinite(v) ? v.toLocaleString("en-US", { maximumFractionDigits: Math.abs(v) >= 1000 ? 0 : 2 }) : "—");
+const psPctText = (v) => (Number.isFinite(v) ? `${v > 0 ? "+" : v < 0 ? "−" : ""}${Math.abs(v).toFixed(1)}%` : "—");
+const PS_EXIT_REASON = { target: "達標", failed: "失效", open: "持有中" };
+// 看漲：買在突破、賣在出場；看跌：賣在跌破、買回在出場
+const psSides = (sig) => (sig.dir === "bull" ? { open: "買", close: "賣" } : { open: "賣", close: "買回" });
 // 每檔顯示最新的一個事件（日K：形成中或最近 20 根內突破／失效；盤中：今天的）
 const psPick = (res) => (res?.ok ? res.signals[0] || null : null);
 // </pattern-view>
+function PatternChartSvg({ g, sig, trade, fs = 10 }) {
+  const bull = sig.dir === "bull";
+  const side = psSides(sig);
+  const clampY = (v) => Math.min(g.bottom - 2, Math.max(g.pad.t + fs - 2, v));
+  const anchor = (px) => (px > g.right * 0.62 ? "end" : "start");
+  const candleColor = (d) => (d === "up" ? COLORS.gain : d === "down" ? COLORS.loss : COLORS.sub);
+  const text = { fontSize: fs, style: { fill: COLORS.text } };
+  const sub = { fontSize: fs, style: { fill: COLORS.sub } };
+  const gold = { fontSize: fs, fontWeight: "bold", style: { fill: COLORS.gold } };
+  const poleMid = { x: (g.pole.from.x + g.pole.to.x) / 2, y: (g.pole.from.y + g.pole.to.y) / 2 };
+  const bandMidX = (g.upper[0].x + g.upper[1].x) / 2;
+  const bandTop = Math.min(g.upper[0].y, g.upper[1].y), bandBottom = Math.max(g.lower[0].y, g.lower[1].y);
+  const entryC = trade && g.candles.find((c) => c.i === trade.entry.i);
+  const exitC = trade && g.candles.find((c) => c.i === trade.exit.i);
+  // 看漲：買標在 K 棒下方、賣（達標）標在上方；看跌相反。失效和持有中跟進場同側。
+  const below = (y) => clampY(y + fs + 4), above = (y) => clampY(y - 5);
+  const showExit = trade && exitC && !(trade.exit.kind === "open" && trade.exit.i === trade.entry.i);
+  const exitText = trade ? (trade.exit.kind === "open" ? `持有中 ${psPrice(trade.exit.price)}` : `${side.close}（${PS_EXIT_REASON[trade.exit.kind]}）${psPrice(trade.exit.price)}`) : "";
+  return (
+    <svg viewBox={`0 0 ${g.w} ${g.h}`} width="100%" style={{ display: "block" }} aria-hidden="true">
+      <rect x={g.span.x0} y={g.pad.t} width={Math.max(0, g.span.x1 - g.span.x0)} height={g.bottom - g.pad.t} style={{ fill: COLORS.text, fillOpacity: 0.05 }} />
+      {g.priceTicks.map((tk) => (
+        <g key={tk.price}>
+          <line x1={g.pad.l} x2={g.right} y1={tk.y} y2={tk.y} style={{ stroke: COLORS.panelBorder, strokeOpacity: 0.5 }} strokeWidth={0.6} />
+          <text x={g.right + 4} y={tk.y + fs / 3} {...sub}>{psPrice(tk.price)}</text>
+        </g>
+      ))}
+      {g.timeTicks.map((tk, k) => <text key={tk.i} x={tk.x} y={g.h - 4} textAnchor={k === 0 ? "start" : k === g.timeTicks.length - 1 ? "end" : "middle"} {...sub}>{psTick(tk.t)}</text>)}
+      <polygon points={g.band.map((p) => `${p.x},${p.y}`).join(" ")} style={{ fill: COLORS.gold, fillOpacity: 0.14 }} />
+      {g.candles.map((c) => (
+        <g key={c.i} style={{ stroke: candleColor(c.dir), fill: candleColor(c.dir) }}>
+          <line x1={c.x} x2={c.x} y1={c.highY} y2={c.lowY} strokeWidth={1} />
+          <rect x={c.x - c.w / 2} y={c.top} width={c.w} height={c.h} strokeWidth={0} />
+        </g>
+      ))}
+      <line x1={g.upper[0].x} y1={g.upper[0].y} x2={g.upper[1].x} y2={g.upper[1].y} style={{ stroke: COLORS.gold }} strokeWidth={1.3} />
+      <line x1={g.lower[0].x} y1={g.lower[0].y} x2={g.lower[1].x} y2={g.lower[1].y} style={{ stroke: COLORS.gold }} strokeWidth={1.3} />
+      <text x={g.upper[0].x + 4} y={clampY(g.upper[0].y - 4)} textAnchor="start" {...gold} fontWeight="normal">上緣 {psPrice(g.upper[0].price)}</text>
+      <text x={g.lower[0].x + 4} y={clampY(g.lower[0].y + fs + 2)} textAnchor="start" {...gold} fontWeight="normal">下緣 {psPrice(g.lower[0].price)}</text>
+      <text x={bandMidX} y={clampY(bull ? bandTop - fs - 6 : bandBottom + 2 * fs + 6)} textAnchor="middle" {...sub}>{sig.type === "pennant" ? "三角旗" : "旗形"}</text>
+      <line x1={g.pole.from.x} y1={g.pole.from.y} x2={g.pole.to.x} y2={g.pole.to.y} style={{ stroke: COLORS.text }} strokeWidth={1.8} />
+      <text x={poleMid.x - 5} y={clampY(poleMid.y)} textAnchor="end" {...text}>旗桿</text>
+      {g.target && <>
+        <line x1={g.pad.l} x2={g.right} y1={g.target.y} y2={g.target.y} style={{ stroke: COLORS.text }} strokeDasharray="5 4" strokeWidth={1} />
+        <text x={g.pad.l + 2} y={clampY(g.target.y - 3)} {...text}>測量目標 {psPrice(g.target.price)}</text>
+      </>}
+      <line x1={g.pad.l} x2={g.right} y1={g.failRef.y} y2={g.failRef.y} style={{ stroke: COLORS.sub }} strokeDasharray="2 3" strokeWidth={1} />
+      <text x={g.right - 2} y={clampY(g.failRef.y + fs + 2)} textAnchor="end" {...sub}>失效參考 {psPrice(g.failRef.price)}</text>
+      {g.entry && entryC && <>
+        <circle cx={g.entry.x} cy={g.entry.y} r={3.5} style={{ fill: COLORS.gold }} />
+        <text x={g.entry.x} y={bull ? below(entryC.lowY) : above(entryC.highY)} textAnchor={anchor(g.entry.x)} {...gold}>{side.open} {psPrice(trade.entry.price)}</text>
+      </>}
+      {showExit && <>
+        <circle cx={g.exit.x} cy={g.exit.y} r={3.5} style={{ fill: COLORS.text }} />
+        <text x={g.exit.x} y={(trade.exit.kind === "target") === bull ? above(exitC.highY) : below(exitC.lowY)} textAnchor={anchor(g.exit.x)} {...text} fontWeight="bold">{exitText}</text>
+      </>}
+      {g.failed && <>
+        <circle cx={g.failed.x} cy={g.failed.y} r={3} style={{ fill: COLORS.sub }} />
+        <text x={g.failed.x} y={clampY(g.failed.y + fs + 6)} textAnchor={anchor(g.failed.x)} {...sub}>失效 {psPrice(g.failed.price)}</text>
+      </>}
+    </svg>
+  );
+}
+function PatternChartFacts({ sig, trade }) {
+  const st = psStats(sig, trade);
+  const side = psSides(sig);
+  const baseName = trade ? side.open : "突破價";
+  const rows = [
+    ["旗桿", `${psPrice(st.poleHeight)}（${psPctText(st.polePct).replace("+", "")}）・${st.poleBars} 根`],
+    ...(st.upside != null ? [[`潛在${sig.dir === "bull" ? "漲" : "跌"}幅（${baseName}→測量目標）`, psPctText(st.upside)]] : []),
+    ...(st.risk != null ? [[`風險（${baseName}→失效參考）`, psPctText(st.risk)]] : []),
+    ...(trade ? [[trade.exit.kind === "open" ? `持有中（${side.open}→最新收盤）` : `結果（${side.open}→${side.close}・${PS_EXIT_REASON[trade.exit.kind]}）`, psPctText(st.result)]] : []),
+  ];
+  return (
+    <div className="grid grid-cols-1 gap-x-3 text-[11px] leading-[17px] min-w-0">
+      {rows.map(([k, v]) => (
+        <div key={k} className="flex items-baseline justify-between gap-2 min-w-0">
+          <span className="truncate" style={{ color: COLORS.sub }}>{k}</span><span className="mono font-bold flex-none" style={{ color: COLORS.text }}>{v}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+function PatternChartLegend({ sig }) {
+  const side = psSides(sig);
+  const sw = (style) => <span aria-hidden="true" style={{ display: "inline-block", width: 14, height: 0, verticalAlign: "middle", marginRight: 3, ...style }} />;
+  const dot = (bg) => <span aria-hidden="true" style={{ display: "inline-block", width: 7, height: 7, borderRadius: 9, background: bg, verticalAlign: "middle", marginRight: 3 }} />;
+  const box = (bg) => <span aria-hidden="true" style={{ display: "inline-block", width: 7, height: 9, background: bg, verticalAlign: "middle", marginRight: 3 }} />;
+  const items = [
+    [box(COLORS.gain), "收漲"], [box(COLORS.loss), "收跌"], [sw({ borderTop: `2px solid ${COLORS.text}` }), "旗桿"],
+    [sw({ borderTop: `2px solid ${COLORS.gold}` }), "上緣／下緣"], [sw({ borderTop: `1px dashed ${COLORS.text}` }), "測量目標"],
+    [sw({ borderTop: `1px dotted ${COLORS.sub}` }), "失效參考"], [dot(COLORS.gold), side.open], [dot(COLORS.text), side.close],
+  ];
+  return (
+    <div className="flex flex-wrap gap-x-2.5 gap-y-0.5 text-[10px] leading-[15px]" style={{ color: COLORS.sub }}>
+      {items.map(([icon, label]) => <span key={label} className="whitespace-nowrap">{icon}{label}</span>)}
+    </div>
+  );
+}
+function PatternChart({ res, sig, name }) {
+  const trade = useMemo(() => psTrade(res.bars, sig, res.exDays), [res, sig]);
+  const g = useMemo(() => psChartGeometry(res.bars, sig, trade, res.sessionStart || 0), [res, sig, trade]);
+  const [big, setBig] = useState(null);
+  useEffect(() => {
+    if (!big) return undefined;
+    const fit = () => setBig({ w: Math.max(320, Math.min(1100, window.innerWidth - 24)), h: Math.max(220, Math.min(620, window.innerHeight - 190)) });
+    const key = (e) => { if (e.key === "Escape") setBig(null); };
+    window.addEventListener("resize", fit);
+    window.addEventListener("keydown", key);
+    return () => { window.removeEventListener("resize", fit); window.removeEventListener("keydown", key); };
+  }, [!!big]);
+  const gBig = useMemo(() => (big ? psChartGeometry(res.bars, sig, trade, res.sessionStart || 0, big) : null), [big, res, sig, trade]);
+  if (!g) return null;
+  const side = psSides(sig);
+  const st = psStats(sig, trade);
+  const summary = `${name || ""} ${sig.name}${trade ? `，${side.open} ${psPrice(trade.entry.price)}，${trade.exit.kind === "open" ? "持有中" : `${side.close}（${PS_EXIT_REASON[trade.exit.kind]}）${psPrice(trade.exit.price)}，結果 ${psPctText(st.result)}`}` : ""}${g.target ? `，測量目標 ${psPrice(g.target.price)}` : ""}，失效參考 ${psPrice(g.failRef.price)}`;
+  const open = () => setBig({ w: Math.max(320, Math.min(1100, window.innerWidth - 24)), h: Math.max(220, Math.min(620, window.innerHeight - 190)) });
+  return (
+    <div className="space-y-1.5 min-w-0" data-ps-chart>
+      <button type="button" onClick={open} aria-label={`放大圖表：${summary}`} className="forma-tap block w-full p-0 text-left" style={{ background: "transparent", border: 0 }}>
+        <PatternChartSvg g={g} sig={sig} trade={trade} />
+      </button>
+      <PatternChartFacts sig={sig} trade={trade} />
+      <PatternChartLegend sig={sig} />
+      {big && gBig && (
+        <div role="dialog" aria-modal="true" aria-label={`${name || ""} ${sig.name}圖表`} className="fixed inset-0 overflow-auto"
+          style={{ zIndex: 1000, background: COLORS.bg, padding: "max(12px, env(safe-area-inset-top)) 12px max(12px, env(safe-area-inset-bottom))" }}>
+          <div className="flex items-center justify-between gap-2 mb-2">
+            <div className="text-[13px] font-bold min-w-0 truncate" style={{ color: COLORS.text }}>{name} {sig.name}・{sig.statusText}</div>
+            <button type="button" autoFocus onClick={() => setBig(null)} className="forma-tap rounded-lg px-4 text-[12px] font-bold flex-none"
+              style={{ minHeight: 44, background: "transparent", color: COLORS.gold, border: `1px solid ${COLORS.gold}` }}>關閉</button>
+          </div>
+          <PatternChartSvg g={gBig} sig={sig} trade={trade} fs={12} />
+          <div className="mt-2 space-y-1.5" style={{ maxWidth: 560 }}>
+            <PatternChartFacts sig={sig} trade={trade} />
+            <PatternChartLegend sig={sig} />
+            <div className="text-[10px] leading-[15px]" style={{ color: COLORS.sub }}>{globalThis.ZinfPattern?.DISCLAIMER}</div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
 function PatternSignalCard({ holdings }) {
   const P = globalThis.ZinfPattern;
   const list = useMemo(() => holdings.filter((h) => /^[0-9]{4,6}[A-Z]?$/.test(String(h.symbol || "").trim()) && Number(h.current) > 0)
@@ -7808,6 +8032,7 @@ function PatternSignalCard({ holdings }) {
                     </span>
                   ) : <span className="flex-none" style={{ color: COLORS.sub }}>{!res ? "暫時抓不到日K" : res.ok ? "目前無符合形態" : res.reason}</span>}
                 </button>
+                {sig && <div className="px-2 pb-1"><PatternChart res={res} sig={sig} name={name} /></div>}
                 {isOpen && <PatternSignalDetail res={res} sig={sig} />}
               </div>
             );
@@ -7818,38 +8043,18 @@ function PatternSignalCard({ holdings }) {
   );
 }
 function PatternSignalDetail({ res, sig }) {
-  const chart = useMemo(() => psChartModel(res.bars, sig, res.sessionStart || 0), [res, sig]);
+  const trade = useMemo(() => psTrade(res.bars, sig, res.exDays), [res, sig]);
   const rows = [
     ["旗桿", `${psTick(sig.pole.from.t)} ${psPrice(sig.pole.from.price)} → ${psTick(sig.pole.to.t)} ${psPrice(sig.pole.to.price)}`],
     [sig.status === "forming" ? "突破價（收盤越過）" : "突破點", sig.status === "forming" ? psPrice(sig.breakLevel) : `${psTick(sig.day)} ${psPrice(sig.breakClose ?? sig.breakLevel)}`],
     ...(sig.target != null ? [["測量目標", psPrice(sig.target)]] : []),
     ["失效參考", psPrice(sig.failRef)],
+    ...(trade ? [[`${psSides(sig).open}（突破收盤）`, `${psTick(trade.entry.t)} ${psPrice(trade.entry.price)}`],
+      [trade.exit.kind === "open" ? "持有中（最新收盤）" : `${psSides(sig).close}（${PS_EXIT_REASON[trade.exit.kind]}）`, `${psTick(trade.exit.t)} ${psPrice(trade.exit.price)}`]] : []),
     ...(sig.volume ? [["量能", sig.volume]] : []),
   ];
-  const line = COLORS.sub;
   return (
     <div className="px-3 pb-3 space-y-3 min-w-0">
-      {chart && (
-        <div style={{ height: 200 }} aria-label={`${sig.name}圖`}>
-          <ResponsiveContainer width="100%" height="100%">
-            <AreaChart data={chart.rows} margin={{ top: 10, right: 6, left: 0, bottom: 4 }}>
-              <CartesianGrid stroke={COLORS.panelBorder} strokeDasharray="3 3" vertical={false} strokeOpacity={0.6} />
-              <XAxis dataKey="x" type="number" domain={["dataMin", "dataMax"]} axisLine={false} tickLine={false} tick={{ fontSize: 9, fill: COLORS.sub }}
-                tickCount={4} tickFormatter={(v) => psTick(chart.rows[Math.round(v) - chart.from]?.t)} />
-              <YAxis domain={["auto", "auto"]} axisLine={false} tickLine={false} width={44} tick={{ fontSize: 9, fill: COLORS.sub }} tickFormatter={psPrice} />
-              <Tooltip contentStyle={{ background: COLORS.bg, border: `1px solid ${COLORS.panelBorder}`, fontSize: 11 }}
-                labelFormatter={(v) => chart.rows[Math.round(v) - chart.from]?.t || ""}
-                formatter={(v, n) => [Array.isArray(v) ? v.map(psPrice).join("–") : psPrice(v), { close: "收盤", band: "旗面", pole: "旗桿" }[n] || n]} />
-              {sig.target != null && <ReferenceLine y={sig.target} stroke={COLORS.text} strokeDasharray="4 4" label={{ value: `測量目標 ${psPrice(sig.target)}`, position: "insideTopLeft", fontSize: 9, fill: COLORS.text }} />}
-              <ReferenceLine y={sig.failRef} stroke={line} strokeDasharray="2 3" label={{ value: `失效參考 ${psPrice(sig.failRef)}`, position: "insideBottomLeft", fontSize: 9, fill: line }} />
-              {sig.day && <ReferenceLine x={sig.e} stroke={COLORS.gold} strokeDasharray="2 3" />}
-              <Area type="linear" dataKey="band" stroke={line} strokeWidth={1.2} fill={line} fillOpacity={0.15} connectNulls={false} dot={false} activeDot={false} isAnimationActive={false} />
-              <Area type="linear" dataKey="pole" stroke={line} strokeWidth={1.5} fill="none" connectNulls dot={false} activeDot={false} isAnimationActive={false} />
-              <Area type="linear" dataKey="close" stroke={COLORS.text} strokeWidth={1.2} fill="none" dot={false} isAnimationActive={false} />
-            </AreaChart>
-          </ResponsiveContainer>
-        </div>
-      )}
       <div className="rounded-lg text-[11px] leading-[17px] min-w-0" style={{ border: `1px solid ${COLORS.panelBorder}` }}>
         {rows.map(([label, v], k) => (
           <div key={label} className="px-2.5 py-1 flex items-baseline justify-between gap-2" style={k ? { borderTop: `1px solid ${COLORS.panelBorder}` } : undefined}>
