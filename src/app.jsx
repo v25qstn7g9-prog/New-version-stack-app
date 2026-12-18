@@ -7817,7 +7817,7 @@ function psIndicators(bars, pre = []) {
 function psTraderPoints(bars, ind, { signals = [], from = 0 } = {}) {
   const pts = [];
   const { ma, macd, kd } = ind;
-  const ready = (i) => i >= Math.max(1, ind.macd.warmUntil, ind.kd.warmUntil, 19) && [ma[20][i], ma[10][i], kd.k[i], kd.k[i - 1], ma[20][i - 1]].every((v) => v != null);
+  const ready = (i) => i >= Math.max(1, ind.macd.warmUntil, ind.kd.warmUntil) && [ma[20][i], ma[10][i], kd.k[i], kd.k[i - 1], ma[20][i - 1]].every((v) => v != null);
   const bullAt = new Map(), bearAt = new Map();
   for (const s of signals) if (s.breakClose != null) (s.dir === "bull" ? bullAt : bearAt).set(s.e, s);
   let pos = null;
@@ -7837,7 +7837,8 @@ function psTraderPoints(bars, ind, { signals = [], from = 0 } = {}) {
       if (p.close <= ma[20][i - 1] && b.close > ma[20][i]) trig.push("站上 MA20");
       const ok = up.filter(([v]) => v).map(([, t]) => t);
       if (trig.length && ok.length >= 3) {
-        pos = { i, price: b.close, low: b.low, pat };
+        // 形態後來失效時 target 會被清掉；跟 psTrade 一樣用突破價＋旗桿高度還原，才不會漏掉先到目標的那次
+        pos = { i, price: b.close, low: b.low, pat, target: pat ? pat.target ?? pat.breakClose + pat.pole.height : null };
         pts.push({ side: "buy", i, t: b.t, price: b.close, reasons: [...trig, ...ok.filter((t) => !(t === "收盤在 MA20 上" && trig.includes("站上 MA20")))] });
       }
       continue;
@@ -7845,7 +7846,7 @@ function psTraderPoints(bars, ind, { signals = [], from = 0 } = {}) {
     let hard = null;
     if (b.close < pos.low) hard = { price: b.close, why: "跌破買點那根低點" };
     else if (pos.pat && b.close < pos.pat.failRef) hard = { price: b.close, why: "跌破失效參考" };
-    else if (pos.pat && pos.pat.target != null && b.high >= pos.pat.target) hard = { price: pos.pat.target, why: "到測量目標" };
+    else if (pos.target != null && b.high >= pos.target) hard = { price: pos.target, why: "到測量目標" };
     const trig = [];
     if (crossDn(macd.dif, macd.dea)) trig.push("MACD 死亡交叉");
     if (crossDn(kd.k, kd.d) && kd.k[i - 1] > 50) trig.push("KD 高檔死亡交叉");
@@ -8272,7 +8273,7 @@ function PatternFullChart({ items, sym, onSym, period, onPeriod, periodLabel, re
   );
 }
 // 買賣點規則與回測（2026/10/02–12/17 封存 5 分K，0050／0056／2330，51 個交易日，前一天暖機、當天收盤還持有就用收盤算），寫在圖下面，不挑數字
-const PS_RULES_NOTE = "買點參考：看漲形態突破、MACD 黃金交叉、KD 低檔黃金交叉或站上 MA20，且「收盤在 MA20 上、MA5 在 MA10 上、MACD 多方、KD 多方」至少 3 項。賣點參考：跌破買點那根低點、跌破失效參考、到測量目標，或 MACD／KD 轉弱、跌破 MA20、看跌形態跌破且空方條件至少 2 項。回測 51 天 5 分K：買點參考 413 次，賣出時賺錢 18%，平均每次 −0.05%；15 分K 100 次，26%，平均 −0.10%（都還沒扣手續費和稅）。規則沒有證明能賺錢，只是標示。";
+const PS_RULES_NOTE = "買點參考：看漲形態突破、MACD 黃金交叉、KD 低檔黃金交叉或站上 MA20，且「收盤在 MA20 上、MA5 在 MA10 上、MACD 多方、KD 多方」至少 3 項。賣點參考：跌破買點那根低點、跌破失效參考、到測量目標，或 MACD／KD 轉弱、跌破 MA20、看跌形態跌破且空方條件至少 2 項。回測 51 天 5 分K：買點參考 413 次，賣出時賺錢 18%，平均每次 −0.05%；15 分K 120 次，28%，平均 −0.09%（都還沒扣手續費和稅）。規則沒有證明能賺錢，只是標示。";
 function PatternSignalCard({ holdings }) {
   const P = globalThis.ZinfPattern;
   const list = useMemo(() => holdings.filter((h) => /^[0-9]{4,6}[A-Z]?$/.test(String(h.symbol || "").trim()) && Number(h.current) > 0)

@@ -607,7 +607,10 @@ test('買點參考：指標暖機中、或盤中在當天第一根之前都不�
   const bars = flatBars(30);
   assert.equal(V.psTraderPoints(bars, fakeInd(30, { macdWarm: 25 })).points.length, 0);
   assert.equal(V.psTraderPoints(bars, fakeInd(30), { from: 23 }).points.length, 0);
-  assert.equal(V.psTraderPoints(flatBars(30), { ...fakeInd(30, { dif: (i) => (i >= 10 ? 1 : -1) }) }).points.length, 0, 'MA20 未滿 20 根前不出');
+  assert.equal(V.psTraderPoints(flatBars(30), fakeInd(30, { dif: (i) => (i >= 10 ? 1 : -1), ma20: (i) => (i < 19 ? null : 99) })).points.length, 0, 'MA20 未滿 20 根前不出');
+  // 前面有暖機用的分K時，今天第一根（index 0 以後的任何一根）只要指標都好了就能出點，不受固定根數限制
+  const early = V.psTraderPoints(flatBars(30), fakeInd(30, { dif: (i) => (i >= 3 ? 1 : -1) }), { from: 3 });
+  assert.deepEqual(early.points.map((p) => p.i), [3]);
 });
 
 test('賣點參考：收盤跌破買點那根低點先出，理由只寫這一項；一買一賣輪流', () => {
@@ -629,6 +632,10 @@ test('賣點參考：形態買點碰到測量目標就記在目標價；跌破�
   const r = V.psTraderPoints(bars, ind, { signals: [sig] });
   assert.equal(r.points[0].reasons[0], '形態突破');
   assert.deepEqual([r.points[1].side, r.points[1].price, r.points[1].reasons], ['sell', 103, ['到測量目標']]);
+  // 形態後來失效、target 被清成 null：仍用突破價＋旗桿高度當目標
+  const failedSig = { dir: 'bull', e: 22, breakClose: 100, failRef: 99.5, target: null, pole: { height: 3 } };
+  const rf = V.psTraderPoints(bars, ind, { signals: [failedSig] });
+  assert.deepEqual([rf.points[1].price, rf.points[1].reasons], [103, ['到測量目標']]);
   const b2 = flatBars(30);
   b2[23] = { ...b2[23], close: 99.2, open: 99.8 };
   const r2 = V.psTraderPoints(b2, ind, { signals: [sig] });
