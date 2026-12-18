@@ -701,3 +701,15 @@ test('盤中讀取：15 分K 多抓一天前的分K給指標暖機，不影響�
   const r5 = await psLoadIntraday(fakeGet(['2026-12-16', '2026-12-17']).get, '2026-12-17', '5', '0050');
   assert.deepEqual(r5.older, []);
 });
+
+test('日K 買賣點重播用整段歷史的形態：多一根 K 棒不會改寫舊的買賣點', () => {
+  const closes = pennant([128, 160, ...Array(18).fill(150)]);
+  const a = P.analyze(toBars(closes), { lookback: Infinity });
+  const b = P.analyze(toBars([...closes, 150]), { lookback: Infinity });
+  assert.ok(a.signals.some((x) => x.e === BREAK_I) && b.signals.some((x) => x.e === BREAK_I), '整段歷史都留著舊的突破');
+  assert.ok(!P.analyze(toBars([...closes, 150])).signals.some((x) => x.e === BREAK_I), '卡片的預設仍只看最近 20 根');
+  const pts = (r) => V.psTraderPoints(r.bars, V.psIndicators(r.bars), { signals: r.signals }).points;
+  const pa = pts(a), pb = pts(b);
+  assert.deepEqual(pb.slice(0, pa.length).map((p) => [p.side, p.i, p.price]), pa.map((p) => [p.side, p.i, p.price]));
+  assert.match(jsx, /P\.analyze\(raw, \{ dropLast, lookback: Infinity \}\)\.signals/);
+});

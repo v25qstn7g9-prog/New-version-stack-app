@@ -8335,9 +8335,12 @@ function PatternSignalCard({ holdings }) {
         const raw = d.bars[sym];
         if (!Array.isArray(raw) || !raw.length) continue;
         // 今天那根 13:40 前還沒收完，先不算
-        const r = P.analyze(raw, { dropLast: raw[raw.length - 1]?.day === day && minute < 820 });
+        const dropLast = raw[raw.length - 1]?.day === day && minute < 820;
+        const r = P.analyze(raw, { dropLast });
         const ind = psIndicators(r.bars);
-        out[sym] = { ...r, ind, trader: psTraderPoints(r.bars, ind, { signals: r.signals }) };
+        // 卡片只列最近 20 根的形態；買賣點要整段歷史的形態事件，否則多一根 K 棒就會改寫舊的買賣點
+        const hist = r.ok ? P.analyze(raw, { dropLast, lookback: Infinity }).signals : [];
+        out[sym] = { ...r, ind, trader: psTraderPoints(r.bars, ind, { signals: hist }) };
         continue;
       }
       const rows = d.found ? d.today[sym] : null;
