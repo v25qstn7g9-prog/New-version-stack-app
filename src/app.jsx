@@ -354,6 +354,7 @@ const UI_EN = {
   "台指近月": "TX Front Month",
   "日盤": "Day",
   "夜盤": "Night",
+  "過期": "Stale",
   "資料累積中": "Collecting Data",
   "暫不可用，明日預測退回原模型": "Unavailable; Tomorrow Forecast Uses Fallback Model",
   "達成": "Reach",
@@ -1347,6 +1348,44 @@ async function fetchQuotesWithFallback(symbols, forceRefresh = false, signal = u
     complete: data.status === "complete" || missing.length === 0,
     status: data.status || (missing.length ? "partial" : "complete"),
   };
+}
+
+// 總覽不在畫面上時，盤中每 15 秒更新台股持股報價：寫回同一份 livePrices 快取並廣播
+// livePricesUpdated，持股頁與資產合計照原本的方式接收。收盤校準與盤中走勢紀錄仍由總覽負責。
+function useBackgroundTwQuotes(holdings, enabled) {
+  const holdingsRef = useRef(holdings);
+  holdingsRef.current = holdings;
+  useEffect(() => {
+    if (!enabled) return;
+    let cancelled = false, busy = false;
+    const tick = async () => {
+      if (busy || document.visibilityState === "hidden" || !isTwseTradingHours() || isMarketClosedToday()) return;
+      const symbols = holdingsRef.current.filter((h) => Number(h.current || 0) > 0 && h.symbol && isTaiwanSymbol(h.symbol)).map((h) => h.symbol);
+      if (!symbols.length) return;
+      busy = true;
+      try {
+        const cached = (await loadKey("livePrices", null)) || {};
+        if (Date.now() - (Date.parse(cached.at || "") || 0) < 10000) return;
+        const { quotes, fetchedAt } = await fetchQuotesWithFallback([...symbols, "TAIEX"], false);
+        if (cancelled) return;
+        const at = fetchedAt || new Date().toISOString();
+        const map = { ...(cached.map || {}) };
+        symbols.forEach((s) => { if (quotes?.[s]) map[s] = { ...quotes[s], fetchedAt: at }; });
+        const marketIndex = quotes?.TAIEX ? { ...quotes.TAIEX, fetchedAt: at } : (cached.marketIndex || null);
+        await saveKey("livePrices", { ...cached, map, marketIndex, at });
+        if (!cancelled) window.dispatchEvent(new CustomEvent("livePricesUpdated", { detail: { map, marketIndex, at: Date.now() } }));
+      } catch (e) {
+        // 這一輪抓不到就沿用上一筆，下一輪再試；不拿舊價冒充新價。
+      } finally {
+        busy = false;
+      }
+    };
+    tick();
+    const timer = setInterval(tick, 15000);
+    const resume = () => { if (document.visibilityState === "visible") tick(); };
+    document.addEventListener("visibilitychange", resume);
+    return () => { cancelled = true; clearInterval(timer); document.removeEventListener("visibilitychange", resume); };
+  }, [enabled]);
 }
 
 // ---------- news helpers (持股新聞摘要，Cloudflare Function: /news) ----------
@@ -2795,6 +2834,10 @@ function AssetTracker() {
     actual: progressActual && contributed.ntd != null ? { date: progressActual.date, value: contributed.ntd, complete: true } : null });
   // </ledger-90>
 
+  // 即時報價面板只掛在「總覽」；換到其他分頁時由背景每 15 秒補抓，持股頁的價格與市值才會跟著更新。
+  const dashboardMounted = tab === "dashboard" || transitionState?.from === "dashboard" || transitionState?.to === "dashboard";
+  useBackgroundTwQuotes(holdingsWithShares, ready && !dashboardMounted);
+
   // Milestone celebration: show a one-time toast the first time total assets
   // cross 50% / 80% / 100% of the goal. celebratedMilestones is persisted so
   // it doesn't fire again on every reload once a milestone has been hit.
@@ -3934,6 +3977,8 @@ function LivePricePanel({ onGoHoldings, holdings, usLive, onFillDailyTw, yesterd
     // in-flight, skip this tick instead of firing a duplicate API request.
     if (isFetchingRef.current) return;
     isFetchingRef.current = true;
+    // 用「開始抓」的時間當節流基準；用抓完的時間的話，回應慢 3 秒以上下一輪就會被跳過，變成 30 秒一次。
+    const startedAt = Date.now();
     setLiveStatus("loading");
     const symbols = targets.map((h) => h.symbol);
     const requestSymbols = [...symbols, "TAIEX"];
@@ -3985,7 +4030,7 @@ function LivePricePanel({ onGoHoldings, holdings, usLive, onFillDailyTw, yesterd
     }
     setLiveStatus(Object.keys(mergedMap).length ? "done" : "error");
     if (quotes) setLiveAt(quoteAt);
-    lastFetchAtRef.current = now.getTime();
+    lastFetchAtRef.current = startedAt;
     // Persist the merged map so failed symbols also survive an app reopen.
     if (Object.keys(mergedMap).length) {
       const indexForCache = freshIndex
@@ -4055,7 +4100,7 @@ function LivePricePanel({ onGoHoldings, holdings, usLive, onFillDailyTw, yesterd
       // Resume from background must fetch immediately: iOS freezes timers,
       // so the throttle check would otherwise skip the resume refresh and
       // leave stale prices on screen until the next 15s tick.
-      if (!force && Date.now() - lastFetchAtRef.current < (trading ? 12000 : 60000)) return;
+      if (!force && Date.now() - lastFetchAtRef.current < (trading ? 10000 : 60000)) return;
       const closingDue = twCloseRefreshDue(lastCompleteQuoteAtRef.current);
       if (!trading && closingDue) {
         const end = Date.parse(taipeiDateKey(new Date()) + 'T14:05:00+08:00');
@@ -5185,7 +5230,9 @@ function TrendRadarProvider({ holdings, children }) {
         };
         const spxPct=pct(quotes.SPX), soxPct=pct(quotes.SOX), usdtwdPct=pct(quotes.USDTWD);
         const txJson = txRes.status==="fulfilled" ? txRes.value : null;
-        const txfPct = txJson?.ok && !txJson?.isDelayedReport && F.valid(txJson?.quote?.changePct) ? Number(txJson.quote.changePct) : null;
+        // 只有確認屬於目前盤別的報價才算訊號；舊日報只顯示價格並標「過期」。
+        const txfStale = Boolean(txJson?.ok && (txJson?.stale ?? txJson?.isDelayedReport));
+        const txfPct = txJson?.ok && !txfStale && F.valid(txJson?.quote?.changePct) ? Number(txJson.quote.changePct) : null;
         const txfPrice = txJson?.ok && Number(txJson?.quote?.price)>0 ? Number(txJson.quote.price) : null;
         const txfExpiry = txJson?.quote?.expiry || null;
         const txfSession = txJson?.session || null;
@@ -5197,7 +5244,7 @@ function TrendRadarProvider({ holdings, children }) {
         const combined = txfPct!=null
           ? txfPct*0.30 + (soxPct??0)*0.30 + (spxPct??0)*0.20 - (usdtwdPct??0)*0.05
           : (soxPct??0)*0.50 + (spxPct??0)*0.35 - (usdtwdPct??0)*0.15;
-        return { spxPct, soxPct, usdtwdPct, txfPct, txfPrice, txfExpiry, txfSession, combined, fetchedAt:new Date().toISOString(), sourceDates:Object.fromEntries(Object.entries(quotes).map(([sym,q])=>[sym,q.asOfDate||null])), txfQueryDate:txJson?.queryDate||null,txfTimestampKnown:txJson?.timestampKnown===true };
+        return { spxPct, soxPct, usdtwdPct, txfPct, txfPrice, txfExpiry, txfSession, txfStale, combined, fetchedAt:new Date().toISOString(), sourceDates:Object.fromEntries(Object.entries(quotes).map(([sym,q])=>[sym,q.asOfDate||null])), txfQueryDate:txJson?.queryDate||null,txfTimestampKnown:txJson?.timestampKnown===true };
       } catch(e) { return null; }
     };
     const recalc = async () => {
@@ -5862,7 +5909,7 @@ function TrendRadarProvider({ holdings, children }) {
             entries.forEach(([sym,pred])=>{
               if(!pred) return;
               const key=targetDay+"|"+sym;
-              const rec={key,targetDay,symbol:sym,predictedOn:todayKey,phase:(existingLock?.targetDay===targetDay?existingLock.phase:null)|| (clock<810?"final":"postClose"),lockedAt:(existingLock?.targetDay===targetDay?existingLock.at:null)||now.toISOString(),modelVersion:TREND_MODEL_VERSION,rawProbability:pred.rawProbability,probability:pred.probability,direction:pred.direction,factors:pred.factors,global:global?{spxPct:global.spxPct,soxPct:global.soxPct,usdtwdPct:global.usdtwdPct,txfPct:global.txfPct,txfPrice:global.txfPrice,txfExpiry:global.txfExpiry,txfSession:global.txfSession,combined:global.combined}:null};
+              const rec={key,targetDay,symbol:sym,predictedOn:todayKey,phase:(existingLock?.targetDay===targetDay?existingLock.phase:null)|| (clock<810?"final":"postClose"),lockedAt:(existingLock?.targetDay===targetDay?existingLock.at:null)||now.toISOString(),modelVersion:TREND_MODEL_VERSION,rawProbability:pred.rawProbability,probability:pred.probability,direction:pred.direction,factors:pred.factors,global:global?{spxPct:global.spxPct,soxPct:global.soxPct,usdtwdPct:global.usdtwdPct,txfPct:global.txfPct,txfPrice:global.txfPrice,txfExpiry:global.txfExpiry,txfSession:global.txfSession,txfStale:global.txfStale,combined:global.combined}:null};
               const i=tRecords.findIndex(x=>x.key===key && !x.actual);
               if(i<0 && !tRecords.some(x=>x.key===key)) tRecords.push(rec);
             });
@@ -6160,7 +6207,7 @@ function TrendRadar({ holdings, embedded = false, onAddHolding = null }) {
           <div className="trend-radar-global-row flex justify-between mt-0.5">
             <span><UiLabel zh="台指近月" inline /> {globalRow?.txfPct!=null?signedPct(globalRow.txfPct):"—"}</span>
             <span>{globalRow?.txfPrice!=null?globalRow.txfPrice.toLocaleString("zh-TW"):"—"}{globalRow?.txfExpiry?" · "+globalRow.txfExpiry:""}</span>
-            <span><UiLabel zh={globalRow?.txfSession==="after_hours"?"夜盤":"日盤"} /></span>
+            <span><UiLabel zh={globalRow?.txfStale?"過期":globalRow?.txfSession==="after_hours"?"夜盤":"日盤"} /></span>
           </div>
           <div className="trend-radar-global-row flex justify-between mt-0.5">
             <span><UiLabel zh="S&P500" inline /> {globalRow?.spxPct!=null?signedPct(globalRow.spxPct):"—"}</span>

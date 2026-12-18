@@ -1,159 +1,237 @@
 /**
- * taifex-tx.js — official TAIFEX TX nearest-month quote proxy
+ * taifex-tx.js — 台指期近月（TX）報價
  *
- * Uses TAIFEX's official daily market report. During the night session,
- * TAIFEX attributes 15:00~05:00 trading to the next trading date, so the
- * query date is advanced accordingly. This is a nearest-month TX contract,
- * used by the app as a practical "*TXFF / 台指近全" proxy; it is not a
- * vendor-specific continuous-contract symbol.
+ * 1. 即時價：期交所成交資料經 Yahoo 奇摩股市轉載（WTX&，交易所標示 TFE）。
+ *    期交所自己的行情網站不接受 Cloudflare 主機連線，所以不走 MIS。
+ *    報價時間必須落在「目前盤別」（或剛收盤的那一盤），否則不當成今天的價。
+ * 2. 退回官方日報（futDailyMarketReport）：只查「已經收盤」的日盤。
+ *    盤中查當天日報會拿到跟即時盤對不上的數字（2026-12-18 盤中回 40,075，
+ *    實際約 38,570），所以盤中絕不查當天。退回時一律標 stale，讓前端與 MCP
+ *    知道這不是目前盤別的價格。
+ * 不估算、不補價；兩邊都拿不到就回 ok:false。
  */
 
-const VERSION = "1.1-premarket-session";
+const VERSION = "2.0-live-session-guard";
+const TPE = 8 * 3600e3;
+const DAY = 86400e3;
+const MIN = 60e3;
+const LIVE_MAX_AGE_MS = 10 * MIN;
+export const YAHOO_TX_URL = "https://tw.stock.yahoo.com/_td-stock/api/resource/StockServices.stockList;fields=avgPrice%2Corderbook;symbols=WTX%26?intl=tw&lang=zh-Hant-TW&region=TW";
+const LIVE_SOURCE = "期交所行情（Yahoo 奇摩股市即時轉載）";
+const REPORT_SOURCE = "TAIFEX 官方每日行情";
 
-function jsonResponse(data,status=200){
-  return new Response(JSON.stringify(data),{
+function jsonResponse(data, status = 200) {
+  return new Response(JSON.stringify(data), {
     status,
-    headers:{
-      "content-type":"application/json; charset=utf-8",
-      "cache-control":"no-store, no-cache, must-revalidate",
-      "pragma":"no-cache",
-      "x-content-type-options":"nosniff",
+    headers: {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store, no-cache, must-revalidate",
+      "pragma": "no-cache",
+      "x-content-type-options": "nosniff",
     },
   });
 }
 
-function taipeiParts(now=new Date()){
-  const t=new Date(now.getTime()+8*3600*1000);
-  return {y:t.getUTCFullYear(),m:t.getUTCMonth()+1,d:t.getUTCDate(),hh:t.getUTCHours(),mm:t.getUTCMinutes()};
-}
-
-function addDaysYmd({y,m,d},n){
-  const x=new Date(Date.UTC(y,m-1,d+n));
-  return {y:x.getUTCFullYear(),m:x.getUTCMonth()+1,d:x.getUTCDate()};
-}
-function weekday({y,m,d}){ return new Date(Date.UTC(y,m-1,d)).getUTCDay(); }
-function fmt({y,m,d}){ return `${y}/${String(m).padStart(2,"0")}/${String(d).padStart(2,"0")}`; }
-function nextWeekday(ymd){
-  let x=addDaysYmd(ymd,1);
-  while(weekday(x)===0||weekday(x)===6) x=addDaysYmd(x,1);
+// 台北日期的 00:00（UTC 毫秒）
+const tpeMidnight = (ms) => { const t = ms + TPE; return t - (t % DAY) - TPE; };
+const tpeWeekday = (midnight) => new Date(midnight + TPE).getUTCDay();
+const isWeekday = (midnight) => ![0, 6].includes(tpeWeekday(midnight));
+const ymd = (midnight) => new Date(midnight + TPE).toISOString().slice(0, 10).replace(/-/g, "/");
+function nextWeekday(midnight) {
+  let x = midnight + DAY;
+  while (!isWeekday(x)) x += DAY;
   return x;
 }
-function cleanText(html){
-  return String(html||"")
-    .replace(/<br\s*\/?\s*>/gi," ")
-    .replace(/&nbsp;/gi," ")
-    .replace(/&#9650;|▲/g,"▲")
-    .replace(/&#9660;|▼/g,"▼")
-    .replace(/<[^>]+>/g," ")
-    .replace(/\s+/g," ")
+
+// 日盤 08:45–13:45；夜盤 15:00–隔日 05:00，交易日算下一個平日。休市日不在這裡判斷：
+// 那天沒有成交，報價時間對不上目前盤別，自然會被當成過期。
+export function sessionAt(nowMs) {
+  const today = tpeMidnight(nowMs);
+  const windows = [];
+  for (let k = -4; k <= 0; k++) {
+    const d = today + k * DAY;
+    if (!isWeekday(d)) continue;
+    windows.push({ kind: "day", start: d + (8 * 60 + 45) * MIN, end: d + (13 * 60 + 45) * MIN, tradeDay: d });
+    windows.push({ kind: "night", start: d + 15 * 60 * MIN, end: d + 29 * 60 * MIN, tradeDay: nextWeekday(d) });
+  }
+  const w = windows.filter((x) => x.start <= nowMs).sort((a, b) => b.start - a.start)[0];
+  return { ...w, open: nowMs < w.end };
+}
+
+// 報價時間要落在目前這一盤：開盤中最多 10 分鐘前，收盤後不早於這一盤開始。
+export function liveIsCurrent(quoteMs, win, nowMs) {
+  if (!Number.isFinite(quoteMs) || quoteMs > nowMs + MIN) return false;
+  if (quoteMs < win.start - 15 * MIN) return false;
+  return win.open ? nowMs - quoteMs <= LIVE_MAX_AGE_MS : quoteMs <= win.end + 10 * MIN;
+}
+
+// 近月：結算日（第三個星期三）還沒過的最近一個月
+function settleDay(y, m) {
+  const first = new Date(Date.UTC(y, m - 1, 1)).getUTCDay();
+  return 1 + ((3 - first + 7) % 7) + 14;
+}
+export function nearExpiry(midnight) {
+  const t = new Date(midnight + TPE);
+  let y = t.getUTCFullYear(), m = t.getUTCMonth() + 1;
+  if (t.getUTCDate() > settleDay(y, m)) { m += 1; if (m > 12) { m = 1; y += 1; } }
+  return `${y}${String(m).padStart(2, "0")}`;
+}
+
+const yNum = (v) => {
+  const raw = v && typeof v === "object" ? v.raw : v;
+  if (raw == null || String(raw).trim() === "") return null;
+  const n = Number(String(raw).replace(/,/g, ""));
+  return Number.isFinite(n) && n > 0 ? n : null;
+};
+
+export function parseYahooTx(rows, win) {
+  const r = Array.isArray(rows) ? rows.find((x) => x?.symbol === "WTX&" && x?.exchange === "TFE") : null;
+  if (!r) return null;
+  const price = yNum(r.price), prevClose = yNum(r.regularMarketPreviousClose);
+  const asOfMs = Date.parse(r.regularMarketTime || "");
+  if (!price || !Number.isFinite(asOfMs)) return null;
+  const change = prevClose ? price - prevClose : null;
+  return {
+    asOfMs,
+    quote: {
+      symbol: "TX", expiry: nearExpiry(win.tradeDay),
+      open: yNum(r.regularMarketOpen), high: yNum(r.regularMarketDayHigh), low: yNum(r.regularMarketDayLow),
+      price, prevClose, change,
+      changePct: change != null ? Math.round((change / prevClose) * 10000) / 100 : null,
+    },
+  };
+}
+
+function cleanText(html) {
+  return String(html || "")
+    .replace(/<br\s*\/?\s*>/gi, " ")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&#9650;|▲/g, "▲")
+    .replace(/&#9660;|▼/g, "▼")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/\s+/g, " ")
     .trim();
 }
-function num(s){
-  if(s==null || !String(s).trim() || /^(?:-|--|—|N\/A)$/.test(String(s).trim()))return null;
-  const n=Number(String(s??"").replace(/[,▲▼%+]/g,"").trim());
-  return Number.isFinite(n)?n:null;
+function num(s) {
+  if (s == null || !String(s).trim() || /^(?:-|--|—|N\/A)$/.test(String(s).trim())) return null;
+  const n = Number(String(s ?? "").replace(/[,▲▼%+]/g, "").trim());
+  return Number.isFinite(n) ? n : null;
 }
-function parseTxRows(html){
-  const rows=[];
-  for(const tr of String(html).matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/gi)){
-    const cells=[...tr[1].matchAll(/<t[dh][^>]*>([\s\S]*?)<\/t[dh]>/gi)].map(m=>cleanText(m[1]));
-    if(cells.length<8) continue;
-    if(cells[0]!=="TX" || !/^\d{6}$/.test(cells[1])) continue;
-    const last=num(cells[5]), change=num(cells[6]), changePct=num(cells[7]);
+export function parseTxRows(html) {
+  const rows = [];
+  for (const tr of String(html).matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/gi)) {
+    const cells = [...tr[1].matchAll(/<t[dh][^>]*>([\s\S]*?)<\/t[dh]>/gi)].map((m) => cleanText(m[1]));
+    if (cells.length < 8) continue;
+    if (cells[0] !== "TX" || !/^\d{6}$/.test(cells[1])) continue;
+    const change = num(cells[6]), changePct = num(cells[7]);
     rows.push({
-      symbol:"TX", expiry:cells[1],
-      open:num(cells[2]), high:num(cells[3]), low:num(cells[4]),
-      price:last,
-      change: String(cells[6]).includes("▼") && change!=null ? -Math.abs(change) : change,
-      changePct: String(cells[7]).includes("▼") && changePct!=null ? -Math.abs(changePct) : changePct,
-      raw:cells.slice(0,10),
+      symbol: "TX", expiry: cells[1],
+      open: num(cells[2]), high: num(cells[3]), low: num(cells[4]),
+      price: num(cells[5]),
+      change: String(cells[6]).includes("▼") && change != null ? -Math.abs(change) : change,
+      changePct: String(cells[7]).includes("▼") && changePct != null ? -Math.abs(changePct) : changePct,
+      raw: cells.slice(0, 10),
     });
   }
   return rows;
 }
 
-async function fetchReport(queryDate, marketCode){
-  const body=new URLSearchParams({
-    queryType:"2",
-    marketCode:String(marketCode),
-    dateaddcnt:"",
-    commodity_id:"TX",
-    commodity_id2:"",
-    queryDate,
-    MarketCode:String(marketCode),
-    commodity_idt:"TX",
-    commodity_id2t:"",
-  });
-  const controller=new AbortController();
-  const timer=setTimeout(()=>controller.abort(),7000);
-  try{
-    const res=await fetch("https://www.taifex.com.tw/cht/3/futDailyMarketReport",{
-      method:"POST",
-      body,
-      signal:controller.signal,
-      headers:{
-        "content-type":"application/x-www-form-urlencoded;charset=UTF-8",
-        "accept":"text/html,application/xhtml+xml",
-        "user-agent":"Mozilla/5.0 (compatible; StockTracker/4.7)",
-      },
-    });
-    if(!res.ok) throw new Error(`TAIFEX HTTP ${res.status}`);
-    return parseTxRows(await res.text());
-  }finally{ clearTimeout(timer); }
+async function timedFetch(fetchImpl, url, init, ms) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), ms);
+  try { return await fetchImpl(url, { ...init, signal: controller.signal }); }
+  finally { clearTimeout(timer); }
 }
 
-export async function onRequestGet(){
-  try{
-    const p=taipeiParts();
-    const base={y:p.y,m:p.m,d:p.d};
-    const minutes=p.hh*60+p.mm;
-    let marketCode=0;
-    let queryYmd=base;
-    let session="regular";
+async function fetchLive(fetchImpl, win) {
+  const res = await timedFetch(fetchImpl, YAHOO_TX_URL, {
+    headers: { accept: "application/json", "user-agent": "Mozilla/5.0 (compatible; StockTracker/4.7)" },
+  }, 5000);
+  if (!res.ok) throw new Error(`Yahoo HTTP ${res.status}`);
+  return parseYahooTx(await res.json(), win);
+}
 
-    if(minutes>=15*60){
-      marketCode=1; session="after_hours"; queryYmd=nextWeekday(base);
-    }else if(minutes<8*60+45){
-      marketCode=1; session="after_hours"; queryYmd=base;
-    }else if(minutes>=13*60+45){
-      marketCode=0; session="regular_closed"; queryYmd=base;
-    }
+async function fetchReport(fetchImpl, queryDate) {
+  const body = new URLSearchParams({
+    queryType: "2", marketCode: "0", dateaddcnt: "", commodity_id: "TX", commodity_id2: "",
+    queryDate, MarketCode: "0", commodity_idt: "TX", commodity_id2t: "",
+  });
+  const res = await timedFetch(fetchImpl, "https://www.taifex.com.tw/cht/3/futDailyMarketReport", {
+    method: "POST",
+    body,
+    headers: {
+      "content-type": "application/x-www-form-urlencoded;charset=UTF-8",
+      "accept": "text/html,application/xhtml+xml",
+      "user-agent": "Mozilla/5.0 (compatible; StockTracker/4.7)",
+    },
+  }, 7000);
+  if (!res.ok) throw new Error(`TAIFEX HTTP ${res.status}`);
+  return parseTxRows(await res.text()).filter((row) => row.price > 0);
+}
 
-    // Holidays can make the first candidate empty. Probe a few neighboring
-    // weekdays and use the first valid TX table.
-    const candidates=[queryYmd];
-    let x=queryYmd;
-    for(let i=0;i<4;i++){ x=addDaysYmd(x,-1);while([0,6].includes(weekday(x)))x=addDaysYmd(x,-1); candidates.push(x); }
-
-    let rows=[], used=null;
-    for(const c of candidates){
-      try{
-        rows=await fetchReport(fmt(c),marketCode);
-        rows=rows.filter(row=>row.price>0);
-        if(rows.length){ used=c; break; }
-      }catch(e){}
-    }
-    if(!rows.length) return jsonResponse({ok:false,version:VERSION,error:"TAIFEX TX 暫無可用資料"},502);
-
-    rows.sort((a,b)=>a.expiry.localeCompare(b.expiry));
-    const near=rows[0];
-    const reportIsExpected=fmt(used)===fmt(queryYmd);
-    return jsonResponse({
-      ok:true,
-      version:VERSION,
-      source:"TAIFEX",
-      proxyFor:"*TXFF",
-      note:"官方 TX 最近月合約，作為台指近全代理；非資料商連續合約代號",
-      session,
-      reportIsExpected,
-      isDelayedReport:!reportIsExpected,
-      timestampKnown:false,
-      queryDate:fmt(used||queryYmd),
-      fetchedAt:new Date().toISOString(),
-      quote:near,
-      contracts:rows.slice(0,6),
-    });
-  }catch(e){
-    return jsonResponse({ok:false,version:VERSION,error:String(e?.message||e)},500);
+// 最近一個「已經收盤」的日盤；盤中的當天不算。
+function lastFinishedDayMidnight(nowMs) {
+  let d = tpeMidnight(nowMs);
+  if (!isWeekday(d) || nowMs < d + (13 * 60 + 45) * MIN) {
+    do { d -= DAY; } while (!isWeekday(d));
   }
+  return d;
+}
+
+const sessionName = (win) => win.kind === "night" ? "after_hours" : (win.open ? "regular" : "regular_closed");
+
+export async function onRequestGet(opts = {}) {
+  const fetchImpl = typeof opts?.fetchImpl === "function" ? opts.fetchImpl : fetch;
+  const nowMs = Number.isFinite(opts?.now) ? opts.now : Date.now();
+  const win = sessionAt(nowMs);
+  const base = {
+    version: VERSION,
+    proxyFor: "*TXFF",
+    session: sessionName(win),
+    marketOpen: win.open,
+    sessionTradeDate: ymd(win.tradeDay),
+    fetchedAt: new Date(nowMs).toISOString(),
+  };
+  let liveError = null;
+  try {
+    const live = await fetchLive(fetchImpl, win);
+    if (live && liveIsCurrent(live.asOfMs, win, nowMs)) {
+      return jsonResponse({
+        ok: true, ...base,
+        source: LIVE_SOURCE,
+        note: "台指期近月（WTX&）即時成交價；報價時間已確認屬於目前盤別",
+        live: true, stale: false, isDelayedReport: false, reportIsExpected: true,
+        timestampKnown: true, asOf: new Date(live.asOfMs).toISOString(),
+        queryDate: ymd(win.tradeDay),
+        quote: live.quote,
+      });
+    }
+    liveError = live ? `即時報價時間 ${new Date(live.asOfMs).toISOString()} 不屬於目前盤別` : "即時報價沒有台指期近月";
+  } catch (e) {
+    liveError = String(e?.message || e);
+  }
+
+  const first = lastFinishedDayMidnight(nowMs);
+  const candidates = [first];
+  for (let x = first; candidates.length < 5;) { do { x -= DAY; } while (!isWeekday(x)); candidates.push(x); }
+  for (const d of candidates) {
+    let rows;
+    try { rows = await fetchReport(fetchImpl, ymd(d)); } catch { continue; }
+    if (!rows.length) continue;
+    rows.sort((a, b) => a.expiry.localeCompare(b.expiry));
+    // 只有「剛收盤的就是這個日盤、而且日報就是那一天」才算目前盤別的價格。
+    const current = win.kind === "day" && !win.open && d === win.tradeDay;
+    return jsonResponse({
+      ok: true, ...base,
+      source: REPORT_SOURCE,
+      note: current ? "官方日報：今天日盤收盤" : `官方日報：${ymd(d)} 日盤收盤，不是目前盤別的即時價`,
+      live: false, stale: !current, isDelayedReport: !current, reportIsExpected: current,
+      staleReason: current ? null : liveError,
+      timestampKnown: false, asOf: null,
+      queryDate: ymd(d),
+      quote: rows[0],
+      contracts: rows.slice(0, 6),
+    });
+  }
+  return jsonResponse({ ok: false, ...base, error: "台指期暫無可確認的報價", liveError }, 502);
 }

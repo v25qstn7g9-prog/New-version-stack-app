@@ -11,7 +11,7 @@
  * 4. Retry TWSE once for 500/502/503/504/522/524 (520 excluded — observed to
  *    fail identically on retry, so it only adds latency for this endpoint).
  * 5. ?debug=1 surfaces raw TWSE fields + which fallback path was used.
- * 6. Intraday responses use a 15s cache. After 13:45, closing checks can
+ * 6. Intraday responses use a 10s cache (shorter than the 15s client poll). After 13:45, closing checks can
  *    advance once per minute until 14:05; on-demand reads remain available.
  * 7. An intraday snapshot is never frozen as the final closing price.
  * 8. A small set of global symbols (US indices / FX) is also served, purely
@@ -22,7 +22,8 @@
 const SYMBOL_PATTERN = /^[0-9]{4,6}[A-Z]?$/;
 const US_SYMBOL_PATTERN = /^[A-Z][A-Z0-9.-]{0,9}$/;
 const QUOTE_VERSION = "4.7-quote-schedule-7-closing-sync";
-const QUOTE_REFRESH_INTERVAL_MS = 15 * 1000;
+// 比前端 15 秒輪詢短：快取時間記在回應組好之後，用 15 秒的話下一輪剛好還沒過期，會每隔一次拿到舊價。
+const QUOTE_REFRESH_INTERVAL_MS = 10 * 1000;
 const POST_CLOSE_CACHE_MS = 5 * 60 * 1000;
 const QUOTE_AUTO_STOP_HOUR = 13;
 const QUOTE_AUTO_STOP_MINUTE = 45;

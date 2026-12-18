@@ -14,12 +14,13 @@ test('daily history cache changes after close; carries split-adjusted closes and
   assert.notEqual(keys[0],keys[1]);assert.equal(first.bars['2330'].length,1);assert.equal(first.bars['2330'][0].adjustedClose,99);
  }finally{globalThis.fetch=oldFetch;globalThis.caches=oldCaches;globalThis.Date=RealDate;}
 });
-test('TAIFEX premarket retains last night session and never probes future sessions',async()=>{
+test('TAIFEX premarket without a live quote falls back to the last finished day session, marked stale',async()=>{
  const old=globalThis.fetch,dates=[];
- globalThis.fetch=async(url,opts)=>{dates.push(opts.body.get('queryDate'));return new Response('<table><tr><td>TX</td><td>202610</td><td>20000</td><td>20200</td><td>19900</td><td>20100</td><td>100</td><td>0.5</td><td>1000</td></tr></table>');};
+ globalThis.fetch=async(url,opts)=>{if(!opts?.body)return new Response('down',{status:503});dates.push(opts.body.get('queryDate'));return new Response('<table><tr><td>TX</td><td>202610</td><td>20000</td><td>20200</td><td>19900</td><td>20100</td><td>100</td><td>0.5</td><td>1000</td></tr></table>');};
  try{
   at('2026-10-05T23:50:00Z');const body=await (await tx()).json();
-  assert.equal(body.session,'after_hours');assert.equal(body.queryDate,'2026/10/06');assert.equal(body.quote.price,20100);
-  assert.ok(dates.every(day=>day<='2026/10/06'));
+  assert.equal(body.session,'after_hours');assert.equal(body.queryDate,'2026/10/05');assert.equal(body.quote.price,20100);
+  assert.equal(body.stale,true);assert.equal(body.isDelayedReport,true);
+  assert.ok(dates.every(day=>day<='2026/10/05'));
  }finally{globalThis.fetch=old;globalThis.Date=RealDate;}
 });

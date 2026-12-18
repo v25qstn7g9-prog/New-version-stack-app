@@ -125,7 +125,7 @@ const BASE_ASSET_TOOLS = [
   },
   {
     name: "taifex_tx", title: "台指期近月行情", annotations: READ_ONLY,
-    description: "Read official TAIFEX nearest-month TX futures quote and session context.",
+    description: "Read the TX (台指期) nearest-month futures quote. live=true means a real-time trade whose time is confirmed to be in the current/latest session. stale=true means only an older official TAIFEX daily report was available (queryDate says which day): say it is not today's live price, never present it as current.",
     inputSchema: { type:"object", properties:{}, additionalProperties:false }
   },
   {
