@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import '../pattern-core.js';
+import '../technical-core.js';
 
 const P = globalThis.ZinfPattern;
 const jsx = fs.readFileSync(new URL('../src/app.jsx', import.meta.url), 'utf8');
@@ -174,7 +175,7 @@ test('dropLast：還沒收完的最後一根不算', () => {
 });
 
 test('App：載入核心、持股頁預設收合、免責固定顯示、不用交易用詞', () => {
-  assert.match(html, /<script src="\/pattern-core\.js\?v=3"><\/script>/);
+  assert.match(html, /<script src="\/pattern-core\.js\?v=4"><\/script>/);
   assert.ok(html.indexOf('/pattern-core.js') < html.indexOf('<script src="/app.js'));
   const ui = jsx.slice(jsx.indexOf('// <pattern-signal-ui>'), jsx.indexOf('// </pattern-signal-ui>'));
   assert.ok(ui.length > 500);
@@ -390,7 +391,7 @@ test('今天第一根分K還沒收完時，繼續顯示最近交易日', async (
   assert.equal(r.latest, true);
   const ok = await psLoadIntraday(get, '2026-12-17', '15', '0050', () => true);
   assert.equal(ok.day, '2026-12-17');
-  assert.match(jsx, /psLoadIntraday\(get, clock\.day, period, enc,\s*\(bars\) => !P \|\| Object\.values\(bars\)\.some\(\(rows\) => P\.intradayBars\(rows, clock\.day, Number\(period\), clock\.minute\)\.length > 0\)\)/);
+  assert.match(jsx, /psLoadIntraday\(get, clock\.day, period, enc,\s*\(bars\) => !P \|\| Object\.values\(bars\)\.some\(\(rows\) => P\.intradayBars\(rows, clock\.day, Number\(period\), clock\.minute\)\.length > 0\), 34\)/);
 });
 
 // ---- 形態圖：進場／出場與座標（從 app.jsx 取出 <pattern-view> 純函式）----
@@ -495,12 +496,12 @@ test('圖的座標：盤中從當天第一根起畫；形成中的邊線延伸�
 
 test('App：每個形態都直接畫圖，K 棒台股配色，標旗桿、旗面、進出場、目標與失效參考', () => {
   const ui = jsx.slice(jsx.indexOf('// <pattern-signal-ui>'), jsx.indexOf('// </pattern-signal-ui>'));
-  assert.match(ui, /\{sig && <div className="px-2 pb-1"><PatternChart res=\{res\} sig=\{sig\} name=\{name\} onOpen=\{\(\) => setFull\(sym\)\} \/><\/div>\}/, '不用點開就有圖，點圖開完整 K 線圖');
-  assert.match(ui, /d === "up" \? COLORS\.gain : d === "down" \? COLORS\.loss/, '收紅跌綠');
+  assert.match(ui, /\{!!res\?\.bars\?\.length && <div className="px-2 pb-1"><PatternChart res=\{res\} sig=\{sig\} name=\{name\} onExpand=/, '有K棒即畫圖，不再需要先有形態');
+  assert.match(ui, /dir === "up" \? COLORS\.gain : dir === "down" \? COLORS\.loss/, '收紅跌綠');
   for (const w of ['旗桿', '三角旗', '旗形', '測量目標', '失效參考', '上緣', '下緣', '潛在', '風險', '結果', '收漲', '收跌', '放大圖表', '關閉']) assert.ok(ui.includes(w), w);
   assert.deepEqual(V.PS_EXIT_REASON, { target: '達標', failed: '失效', open: '持有中' });
   assert.match(ui, /role="dialog" aria-modal="true"/, '點圖放大是全螢幕對話框');
-  assert.match(ui, /portalSheet\(\s*<div role="dialog"/, "放大圖掛到 body，不被總覽分頁的 transform 與 overflow 裁切");
+  assert.match(ui, /portalSheet\(\s*<div[^>]*role="dialog"/, "放大圖掛到 body，不被總覽分頁的 transform 與 overflow 裁切");
   assert.match(ui, /e\.key === "Escape"/);
   assert.match(ui, /P\.DISCLAIMER/, '免責仍固定顯示');
   assert.doesNotMatch(ui, /AreaChart/, '改用自己畫的 SVG，不多加圖表套件');
@@ -555,7 +556,7 @@ test('放大圖：同一套座標換尺寸，刻度變多、K 棒還在畫面內
 // ---- 完整 K 線圖：均線、MACD、KD、買點參考／賣點參考 ----
 const flatBars = (n, c = 100) => Array.from({ length: n }, (_, i) => ({ t: `2026-11-${String(i + 1).padStart(2, '0')}`, open: c, high: c + 1, low: c - 1, close: c, volume: 1000 }));
 
-test('指標：SMA 前 n−1 根空著；EMA 從第一根收盤起算；平盤時 MACD 為 0、KD 停在 50', () => {
+test('指標：SMA 前 n−1 根空著；EMA 小工具固定值；實際圖表 MACD 採 SMA 種子；平盤時 MACD 為 0、KD 停在 50', () => {
   assert.deepEqual(V.psSma([1, 2, 3, 4, 5], 3), [null, null, 2, 3, 4]);
   const e = V.psEma([10, 20], 3);
   assert.equal(e[0], 10);
@@ -563,20 +564,20 @@ test('指標：SMA 前 n−1 根空著；EMA 從第一根收盤起算；平盤�
   const ind = V.psIndicators(flatBars(40));
   assert.equal(ind.ma[20][18], null);
   assert.equal(ind.ma[20][19], 100);
-  assert.ok(ind.macd.dif.every((v) => Math.abs(v) < 1e-12));
+  assert.ok(ind.macd.dif.slice(25).every((v) => Math.abs(v) < 1e-12));
   assert.equal(ind.kd.k[7], null, 'KD 前 8 根空著');
   assert.ok(ind.kd.k.slice(8).every((v) => Math.abs(v - 50) < 1e-9));
-  assert.equal(ind.macd.warmUntil, V.PS_MACD_WARM);
+  assert.equal(ind.macd.warmUntil, V.PS_MACD_WARM - 1);
 });
 
 test('指標：前一天的分K只拿來暖機，結果長度只算今天，暖機根數扣掉', () => {
-  const pre = flatBars(20, 90), bars = flatBars(15, 100);
+  const pre = flatBars(20, 90).map((b,i)=>({...b,t:`2026-10-${String(i+1).padStart(2,"0")}`})), bars = flatBars(15, 100);
   const ind = V.psIndicators(bars, pre);
   assert.equal(ind.ma[5].length, 15);
   assert.equal(ind.macd.dif.length, 15);
   assert.equal(ind.ma[20][0], (19 * 90 + 100) / 20, 'MA20 第一根就接著前一天算');
-  assert.equal(ind.macd.warmUntil, V.PS_MACD_WARM - 20);
-  assert.equal(ind.kd.warmUntil, V.PS_KD_WARM - 20);
+  assert.equal(ind.macd.warmUntil, V.PS_MACD_WARM - 1 - 20);
+  assert.equal(ind.kd.warmUntil, 0);
 });
 
 // 直接給指標值，測規則本身
@@ -679,18 +680,18 @@ test('完整圖座標：日K有量就有成交量層，盤中沒量就不畫；M
 
 test('App：完整 K 線圖對話框，有週期與股票切換、指標開關、游標，買點參考／賣點參考與免責', () => {
   const ui = jsx.slice(jsx.indexOf('// <pattern-signal-ui>'), jsx.indexOf('// </pattern-signal-ui>'));
-  assert.match(ui, /function PatternFullChart\(/);
-  assert.match(ui, /\{full && <PatternFullChart /);
-  assert.match(ui, /data-ps-full/);
-  for (const w of ['完整 K 線圖', 'MA5', 'MA10', 'MA20', '成交量', 'MACD(12,26,9)', 'KD(9,3,3)', '買點參考', '賣點參考', '持有中', '暖機中', '盤中分K只記價格，沒有成交量。', '較早', '較新']) assert.ok(ui.includes(w), w);
+  assert.match(ui, /function PatternChartDialog\(/);
+  assert.match(ui, /\{chartSymbol && <PatternChartDialog /);
+  assert.match(ui, /data-technical-chart/);
+  for (const w of ['完整 K 線', 'MA5', 'MA10', 'MA20', '成交量', 'MACD (12,26,9)', 'KD (9,3,3)', '買點參考', '賣點參考', '持有中', '暖機中', '盤中取樣來源未提供成交量，不補造量柱', '較早', '較新']) assert.ok(ui.includes(w), w);
   assert.match(ui, /onPeriod=\{pick\}/, '完整圖裡可切週期');
-  assert.match(ui, /onSym=\{setFull\}/, '完整圖裡可切股票');
+  assert.match(ui, /onSymbol=\{setChartSymbol\}/, '完整圖裡可切股票');
   assert.match(ui, /ArrowLeft/, '鍵盤可移游標');
   assert.match(ui, /aria-live/);
   assert.match(ui, /PS_RULES_NOTE/);
   assert.ok(jsx.includes('規則沒有證明能賺錢'), '回測結果照實寫');
   assert.doesNotMatch(ui, /停利|停損|下單|去交易/);
-  assert.ok((ui.match(/P\.DISCLAIMER/g) || []).length >= 2, '小卡與完整圖都固定顯示免責');
+  assert.ok((ui.match(/(?:P|ZinfPattern)\.DISCLAIMER/g) || []).length >= 2, '小卡與完整圖都固定顯示免責');
 });
 
 test('盤中讀取：15 分K 多抓一天前的分K給指標暖機，不影響形態判斷的資料', async () => {
