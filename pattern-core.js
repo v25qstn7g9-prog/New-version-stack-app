@@ -226,7 +226,9 @@
   // 主函式：回傳最近 20 根內的形態事件（新到舊），每個都有狀態、旗桿、邊線、測量目標、失效參考與說明
   // opts.profile：'day'（預設）、'm15'、'm5'。盤中要給 opts.sessionDay（YYYY-MM-DD）：形態只從這天第一根起算。
   function analyze(bars,opts={}){
-    const cfg=PROFILES[opts.profile]||PROFILES.day;
+    const base=PROFILES[opts.profile]||PROFILES.day;
+    // lookback 可覆寫：買賣點重播要整段歷史的形態事件，卡片仍只看最近幾根
+    const cfg=opts.lookback!=null?{...base,lookback:opts.lookback}:base;
     let B=cleanBars(bars);
     if(opts.dropLast&&B.length)B=B.slice(0,-1);
     const minBars=fin(opts.minBars)?Number(opts.minBars):cfg.minBars;
