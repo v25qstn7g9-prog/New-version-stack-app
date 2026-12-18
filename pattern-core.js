@@ -48,7 +48,7 @@
       if(!(h>=l)||c<l-eps||c>h+eps)continue;
       const o=fin(b.open)&&Number(b.open)>=l-eps&&Number(b.open)<=h+eps?Number(b.open):c;
       out.push({t:b.day,open:o,high:h,low:l,close:c,
-        volume:fin(b.volume)&&Number(b.volume)>0?Number(b.volume):null,
+        volume:fin(b.volume)&&Number(b.volume)>=0?Number(b.volume):null,
         adj:fin(b.adjustedClose)&&Number(b.adjustedClose)>0?Number(b.adjustedClose):null});
     }
     out.sort((a,b)=>a.t<b.t?-1:a.t>b.t?1:0);
@@ -284,7 +284,8 @@
     for(const b of Array.isArray(rows)?rows:[]){
       const m=toMinute(b&&b.time);
       if(m==null||m<SESSION_OPEN||m+interval>end)continue;
-      out.push({day:`${date} ${b.time}`,open:b.open,high:b.high,low:b.low,close:b.close});
+      out.push({day:`${date} ${b.time}`,open:b.open,high:b.high,low:b.low,close:b.close,
+        ...(fin(b.volume)&&Number(b.volume)>=0?{volume:Number(b.volume)}:{})});
     }
     return out;
   }
