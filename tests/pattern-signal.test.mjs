@@ -183,7 +183,7 @@ test('App：載入核心、持股頁預設收合、免責固定顯示、不用�
   assert.match(ui, /目前無符合形態/);
   assert.match(ui, /測量目標/);
   assert.match(ui, /失效參考/);
-  assert.doesNotMatch(ui, /停利|停損|進場|下單|去交易/);
+  assert.doesNotMatch(ui, /停利|停損|下單|去交易/, '進場／出場是使用者 2026-12-18 要標的點，其他交易用詞仍不用');
   assert.match(ui, /P\.INTRADAY_NOTE/, '盤中週期另外提醒假訊號較多');
   assert.match(ui, /今日尚無盤中資料/);
   assert.doesNotMatch(ui, /method:\s*["']POST/, '只讀資料，不寫任何紀錄');
@@ -391,4 +391,162 @@ test('今天第一根分K還沒收完時，繼續顯示最近交易日', async (
   const ok = await psLoadIntraday(get, '2026-12-17', '15', '0050', () => true);
   assert.equal(ok.day, '2026-12-17');
   assert.match(jsx, /psLoadIntraday\(get, clock\.day, period, enc,\s*\(bars\) => !P \|\| Object\.values\(bars\)\.some\(\(rows\) => P\.intradayBars\(rows, clock\.day, Number\(period\), clock\.minute\)\.length > 0\)\)/);
+});
+
+// ---- 形態圖：進場／出場與座標（從 app.jsx 取出 <pattern-view> 純函式）----
+const viewSrc = jsx.slice(jsx.indexOf('// <pattern-view>'), jsx.indexOf('// </pattern-view>'));
+const V = new Function(`${viewSrc}; return { psTrade, psChartGeometry, psStats, psNiceTicks, psSides, psPctText, PS_SIZE, PS_PAD, PS_EXIT_REASON };`)();
+const bull = (after) => { const r = P.analyze(toBars(pennant(after))); return { r, s: r.signals.find((x) => x.e === BREAK_I) }; };
+
+test('進場＝突破那根收盤；之後先碰到測量目標就是達標出場', () => {
+  const { r, s } = bull([128, 129, 140, 160]);
+  assert.equal(s.dir, 'bull');
+  const t = V.psTrade(r.bars, s, r.exDays);
+  assert.deepEqual([t.entry.i, t.entry.price], [BREAK_I, s.breakClose]);
+  assert.equal(t.target, s.target);
+  const hit = r.bars.findIndex((b, i) => i > BREAK_I && b.high >= s.target);
+  assert.deepEqual([t.exit.kind, t.exit.i, t.exit.price], ['target', hit, s.target]);
+});
+
+test('收盤跌破失效參考就是失效出場（記在那根收盤）；同一根兩個都發生時先算失效', () => {
+  const { r, s } = bull([128, 127, 110]);
+  const t = V.psTrade(r.bars, s, r.exDays);
+  assert.equal(t.exit.kind, 'failed');
+  assert.equal(t.exit.i, BREAK_I + 2);
+  assert.equal(t.exit.price, r.bars[BREAK_I + 2].close);
+  assert.ok(t.target > s.breakClose, '已失效時核心不給目標，仍用突破收盤＋旗桿高度判斷達標');
+  const bars = r.bars.map((b, i) => (i === BREAK_I + 1 ? { ...b, high: t.target + 5, close: s.failRef - 1, low: s.failRef - 2 } : b));
+  assert.equal(V.psTrade(bars, s, []).exit.kind, 'failed');
+});
+
+test('都還沒發生就在最後一根標持有中；突破在最後一根時進出場同一根；形成中沒有進場', () => {
+  const { r, s } = bull([128, 129]);
+  const t = V.psTrade(r.bars, s, r.exDays);
+  assert.deepEqual([t.exit.kind, t.exit.i, t.exit.price], ['open', r.bars.length - 1, r.bars.at(-1).close]);
+  const last = bull([128]);
+  assert.equal(V.psTrade(last.r.bars, last.s, []).exit.i, BREAK_I);
+  const forming = P.analyze(toBars(pennant([]))).signals[0];
+  assert.equal(forming.status, 'forming');
+  assert.equal(V.psTrade(P.analyze(toBars(pennant([]))).bars, forming, []), null);
+  const broke = P.analyze(toBars(pennant([110])));
+  const down = broke.signals.find((x) => x.e === BREAK_I);
+  assert.equal(down.status, 'failed');
+  assert.equal(V.psTrade(broke.bars, down, []), null, '沒突破就失效：沒有進出場');
+  const g = V.psChartGeometry(broke.bars, down, null, 0);
+  assert.equal(g.failed.i, BREAK_I, '圖上在跌破那根標失效');
+});
+
+test('遇到除權息就停在前一根', () => {
+  const { r, s } = bull([128, 129, 140]);
+  const t = V.psTrade(r.bars, s, [r.bars[BREAK_I + 2].t]);
+  assert.deepEqual([t.exit.kind, t.exit.i], ['open', BREAK_I + 1]);
+});
+
+test('看跌反過來：碰到下方目標達標、收盤站上失效參考失效', () => {
+  const r = P.analyze(mirror(toBars(pennant([128, 129, 140, 160]))));
+  const s = r.signals.find((x) => x.e === BREAK_I);
+  assert.equal(s.dir, 'bear');
+  const t = V.psTrade(r.bars, s, r.exDays);
+  assert.ok(s.target < s.breakClose);
+  assert.equal(t.exit.kind, 'target');
+  assert.ok(r.bars[t.exit.i].low <= s.target);
+  const f = P.analyze(mirror(toBars(pennant([128, 127, 110]))));
+  const fs = f.signals.find((x) => x.e === BREAK_I);
+  assert.equal(V.psTrade(f.bars, fs, f.exDays).exit.kind, 'failed');
+});
+
+test('圖的座標：價格越高 y 越小，K 棒、邊線、旗桿、目標都落在畫面內', () => {
+  const { r, s } = bull([128, 129, 140, 160]);
+  const t = V.psTrade(r.bars, s, r.exDays);
+  const g = V.psChartGeometry(r.bars, s, t, 0);
+  assert.equal(g.from, s.pole.from.i - 8);
+  assert.equal(g.candles.length, r.bars.length - g.from);
+  const yOf = (p) => V.PS_PAD.t + (g.hi - p) / (g.hi - g.lo) * (V.PS_SIZE.h - V.PS_PAD.b - V.PS_PAD.t);
+  assert.ok(Math.abs(g.target.y - yOf(s.target)) < 1e-9);
+  assert.ok(Math.abs(g.failRef.y - yOf(s.failRef)) < 1e-9);
+  assert.ok(g.target.y < g.failRef.y, '看漲：目標在上、失效參考在下');
+  for (let k = 1; k < g.candles.length; k++) assert.ok(g.candles[k].x > g.candles[k - 1].x);
+  for (const c of g.candles) {
+    assert.ok(c.highY <= c.top && c.top + c.h <= c.lowY + 1, '影線包住實體');
+    assert.ok(c.x > 0 && c.x < g.right && c.highY >= V.PS_PAD.t - 1e-9 && c.lowY <= g.bottom + 1e-9);
+  }
+  const bar = r.bars[BREAK_I], c = g.candles[BREAK_I - g.from];
+  assert.equal(c.dir, bar.close > bar.open ? 'up' : bar.close < bar.open ? 'down' : 'flat');
+  assert.ok(g.pole.to.y < g.pole.from.y, '看漲旗桿往上');
+  assert.equal(g.pole.from.x, g.candles[s.pole.from.i - g.from].x);
+  assert.deepEqual([g.entry.x, g.entry.y], [c.x, yOf(s.breakClose)]);
+  assert.equal(g.exit.y, g.target.y, '達標出場畫在目標線上');
+  assert.equal(g.band.length, 4);
+  assert.ok(g.upper[0].y < g.lower[0].y && g.upper[1].y <= g.lower[1].y, '上邊線在下邊線上面');
+});
+
+test('圖的座標：盤中從當天第一根起畫；形成中的邊線延伸到下一根', () => {
+  const r = P.analyze(intraday(IPENNANT, []), { profile: 'm5', sessionDay: D1 });
+  const s = r.signals[0];
+  assert.equal(s.status, 'forming');
+  const g = V.psChartGeometry(r.bars, s, null, r.sessionStart);
+  assert.ok(g.from >= r.sessionStart);
+  assert.equal(g.to, r.bars.length, '形成中 e 在最後一根之後');
+  assert.ok(g.upper[1].x < g.right);
+  assert.equal(g.entry, null);
+  assert.equal(g.timeTicks[0].t.slice(0, 10), D1);
+  assert.ok(g.timeTicks.every((tk) => tk.t.startsWith(D1)), '時間軸只有當天');
+});
+
+test('App：每個形態都直接畫圖，K 棒台股配色，標旗桿、旗面、進出場、目標與失效參考', () => {
+  const ui = jsx.slice(jsx.indexOf('// <pattern-signal-ui>'), jsx.indexOf('// </pattern-signal-ui>'));
+  assert.match(ui, /\{sig && <div className="px-2 pb-1"><PatternChart res=\{res\} sig=\{sig\} name=\{name\} \/><\/div>\}/, '不用點開就有圖');
+  assert.match(ui, /d === "up" \? COLORS\.gain : d === "down" \? COLORS\.loss/, '收紅跌綠');
+  for (const w of ['旗桿', '三角旗', '旗形', '測量目標', '失效參考', '上緣', '下緣', '潛在', '風險', '結果', '收漲', '收跌', '放大圖表', '關閉']) assert.ok(ui.includes(w), w);
+  assert.deepEqual(V.PS_EXIT_REASON, { target: '達標', failed: '失效', open: '持有中' });
+  assert.match(ui, /role="dialog" aria-modal="true"/, '點圖放大是全螢幕對話框');
+  assert.match(ui, /e\.key === "Escape"/);
+  assert.match(ui, /P\.DISCLAIMER/, '免責仍固定顯示');
+  assert.doesNotMatch(ui, /AreaChart/, '改用自己畫的 SVG，不多加圖表套件');
+});
+
+test('買賣標示：看漲先買後賣，看跌先賣後買回', () => {
+  assert.deepEqual(V.psSides({ dir: 'bull' }), { open: '買', close: '賣' });
+  assert.deepEqual(V.psSides({ dir: 'bear' }), { open: '賣', close: '買回' });
+});
+
+test('價格軸刻度：整數倍、落在範圍內', () => {
+  assert.deepEqual(V.psNiceTicks(88.1, 91.3, 4), [89, 90, 91]);
+  assert.deepEqual(V.psNiceTicks(2040, 2130, 4), [2050, 2075, 2100, 2125]);
+  assert.deepEqual(V.psNiceTicks(5, 5), []);
+});
+
+test('旗桿高度與 %、潛在漲幅、風險、結果都照形態方向算', () => {
+  const { r, s } = bull([128, 129, 140, 160]);
+  const t = V.psTrade(r.bars, s, r.exDays);
+  const st = V.psStats(s, t);
+  assert.equal(st.poleHeight, s.pole.height);
+  assert.ok(Math.abs(st.polePct - (s.pole.to.price - s.pole.from.price) / s.pole.from.price * 100) < 1e-9);
+  assert.ok(Math.abs(st.upside - (s.target - s.breakClose) / s.breakClose * 100) < 1e-9);
+  assert.ok(st.risk < 0, '看漲時失效參考在買點下面，風險是負的');
+  assert.ok(Math.abs(st.result - st.upside) < 1e-9, '達標賣出＝結果等於潛在漲幅');
+  const b = P.analyze(mirror(toBars(pennant([128, 129, 140, 160]))));
+  const bs = b.signals.find((x) => x.e === BREAK_I);
+  const bst = V.psStats(bs, V.psTrade(b.bars, bs, b.exDays));
+  assert.ok(bst.upside > 0 && bst.result > 0 && bst.risk < 0, '看跌照往下算');
+  assert.ok(bst.polePct > 0);
+  const f = P.analyze(toBars(pennant([])));
+  const fst = V.psStats(f.signals[0], null);
+  assert.equal(fst.base, f.signals[0].breakLevel, '形成中用突破價估算');
+  assert.equal(fst.result, null);
+  assert.equal(V.psPctText(2.345), '+2.3%');
+  assert.equal(V.psPctText(-1), '−1.0%');
+});
+
+test('放大圖：同一套座標換尺寸，刻度變多、K 棒還在畫面內', () => {
+  const { r, s } = bull([128, 129, 140, 160]);
+  const t = V.psTrade(r.bars, s, r.exDays);
+  const small = V.psChartGeometry(r.bars, s, t, 0);
+  const big = V.psChartGeometry(r.bars, s, t, 0, { w: 820, h: 420 });
+  assert.equal(big.candles.length, small.candles.length);
+  assert.ok(big.priceTicks.length >= small.priceTicks.length);
+  assert.ok(big.timeTicks.length > small.timeTicks.length);
+  assert.ok(big.candles.every((c) => c.x > 0 && c.x < big.right));
+  assert.ok(big.span.x0 < big.entry.x, '形態期間底色從旗桿起點開始');
+  assert.ok(small.priceTicks.every((tk) => tk.y >= V.PS_PAD.t - 1e-9 && tk.y <= small.bottom + 1e-9));
 });
