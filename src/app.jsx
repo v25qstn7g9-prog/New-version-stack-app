@@ -7880,7 +7880,7 @@ function PatternChart({ res, sig, name }) {
       </button>
       <PatternChartFacts sig={sig} trade={trade} />
       <PatternChartLegend sig={sig} />
-      {big && gBig && (
+      {big && gBig && portalSheet(
         <div role="dialog" aria-modal="true" aria-label={`${name || ""} ${sig.name}圖表`} className="fixed inset-0 overflow-auto"
           style={{ zIndex: 1000, background: COLORS.bg, padding: "max(12px, env(safe-area-inset-top)) 12px max(12px, env(safe-area-inset-bottom))" }}>
           <div className="flex items-center justify-between gap-2 mb-2">
