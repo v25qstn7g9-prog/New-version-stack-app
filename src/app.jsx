@@ -7812,16 +7812,22 @@ function psIndicators(bars, pre = []) {
 // 買點參考＝當根出現觸發（看漲形態突破、MACD 黃金交叉、KD 低檔黃金交叉〔交叉前 K<50〕、收盤站上 MA20）且多方條件至少 3 項。
 // 賣點參考（持有時）依序：收盤跌破買點那根的低點；買點來自形態時收盤跌破失效參考、或碰到測量目標（記在目標價）；
 // 或出現轉弱觸發（MACD 死亡交叉、KD 高檔死亡交叉〔交叉前 K>50〕、收盤跌破 MA20、看跌形態跌破）且空方條件至少 2 項。
-// 指標還在暖機（MACD 前 34 根）不出點；盤中只從當天第一根起出點。最後一根還沒賣出就是「持有中」。
+// 除權息／分割那天不出點，持有中的在前一根結算。指標還在暖機（MACD 前 34 根）不出點；盤中只從當天第一根起出點。最後一根還沒賣出就是「持有中」。
 // 每個點附理由。只是把規則畫出來，不是操作建議。
-function psTraderPoints(bars, ind, { signals = [], from = 0 } = {}) {
+function psTraderPoints(bars, ind, { signals = [], from = 0, exDays = [] } = {}) {
   const pts = [];
+  const exSet = new Set(exDays);
   const { ma, macd, kd } = ind;
   const ready = (i) => i >= Math.max(1, ind.macd.warmUntil, ind.kd.warmUntil) && [ma[20][i], ma[10][i], kd.k[i], kd.k[i - 1], ma[20][i - 1]].every((v) => v != null);
   const bullAt = new Map(), bearAt = new Map();
   for (const s of signals) if (s.breakClose != null) (s.dir === "bull" ? bullAt : bearAt).set(s.e, s);
   let pos = null;
   for (let i = Math.max(from, 1); i < bars.length; i++) {
+    // 日K 沒有還原：除權息／分割那天價格跳空不是買賣訊號。持有中就在前一根收盤結算（跟 psTrade 一樣停在前一根），當天不出買點
+    if (exSet.has(bars[i].t)) {
+      if (pos) { pts.push({ side: "sell", i: i - 1, t: bars[i - 1].t, price: bars[i - 1].close, reasons: ["除權息前結算"] }); pos = null; }
+      continue;
+    }
     if (!ready(i)) continue;
     const b = bars[i], p = bars[i - 1];
     const crossUp = (a, c) => a[i - 1] <= c[i - 1] && a[i] > c[i];
@@ -8273,7 +8279,7 @@ function PatternFullChart({ items, sym, onSym, period, onPeriod, periodLabel, re
   );
 }
 // 買賣點規則與回測（2026/10/02–12/17 封存 5 分K，0050／0056／2330，51 個交易日，前一天暖機、當天收盤還持有就用收盤算），寫在圖下面，不挑數字
-const PS_RULES_NOTE = "買點參考：看漲形態突破、MACD 黃金交叉、KD 低檔黃金交叉或站上 MA20，且「收盤在 MA20 上、MA5 在 MA10 上、MACD 多方、KD 多方」至少 3 項。賣點參考：跌破買點那根低點、跌破失效參考、到測量目標，或 MACD／KD 轉弱、跌破 MA20、看跌形態跌破且空方條件至少 2 項。回測 51 天 5 分K：買點參考 413 次，賣出時賺錢 18%，平均每次 −0.05%；15 分K 120 次，28%，平均 −0.09%（都還沒扣手續費和稅）。規則沒有證明能賺錢，只是標示。";
+const PS_RULES_NOTE = "買點參考：看漲形態突破、MACD 黃金交叉、KD 低檔黃金交叉或站上 MA20，且「收盤在 MA20 上、MA5 在 MA10 上、MACD 多方、KD 多方」至少 3 項。賣點參考：跌破買點那根低點、跌破失效參考、到測量目標，或 MACD／KD 轉弱、跌破 MA20、看跌形態跌破且空方條件至少 2 項；日K 遇到除權息在前一天結算。回測 51 天 5 分K：買點參考 413 次，賣出時賺錢 18%，平均每次 −0.05%；15 分K 120 次，28%，平均 −0.09%（都還沒扣手續費和稅）。規則沒有證明能賺錢，只是標示。";
 function PatternSignalCard({ holdings }) {
   const P = globalThis.ZinfPattern;
   const list = useMemo(() => holdings.filter((h) => /^[0-9]{4,6}[A-Z]?$/.test(String(h.symbol || "").trim()) && Number(h.current) > 0)
@@ -8340,7 +8346,7 @@ function PatternSignalCard({ holdings }) {
         const ind = psIndicators(r.bars);
         // 卡片只列最近 20 根的形態；買賣點要整段歷史的形態事件，否則多一根 K 棒就會改寫舊的買賣點
         const hist = r.ok ? P.analyze(raw, { dropLast, lookback: Infinity }).signals : [];
-        out[sym] = { ...r, ind, trader: psTraderPoints(r.bars, ind, { signals: hist }) };
+        out[sym] = { ...r, ind, trader: psTraderPoints(r.bars, ind, { signals: hist, exDays: r.exDays || [] }) };
         continue;
       }
       const rows = d.found ? d.today[sym] : null;

@@ -713,3 +713,15 @@ test('日K 買賣點重播用整段歷史的形態：多一根 K 棒不會改寫
   assert.deepEqual(pb.slice(0, pa.length).map((p) => [p.side, p.i, p.price]), pa.map((p) => [p.side, p.i, p.price]));
   assert.match(jsx, /P\.analyze\(raw, \{ dropLast, lookback: Infinity \}\)\.signals/);
 });
+
+test('除權息／分割那天的跳空不當賣點：持有中在前一根結算，當天不出買點', () => {
+  const bars = flatBars(30);
+  for (let i = 26; i < 30; i++) bars[i] = { ...bars[i], open: 50, high: 51, low: 49, close: 50 };
+  const ind = fakeInd(30);
+  const naive = V.psTraderPoints(bars, ind);
+  assert.deepEqual(naive.points[1].reasons, ['跌破買點那根低點'], '沒給除權息日時會被當成跌破');
+  const r = V.psTraderPoints(bars, ind, { exDays: [bars[26].t] });
+  assert.deepEqual(r.points[1], { side: 'sell', i: 25, t: bars[25].t, price: 100, reasons: ['除權息前結算'] });
+  assert.ok(!r.points.some((p) => p.i === 26), '除權息當天不出點');
+  assert.match(jsx, /psTraderPoints\(r\.bars, ind, \{ signals: hist, exDays: r\.exDays \|\| \[\] \}\)/);
+});
