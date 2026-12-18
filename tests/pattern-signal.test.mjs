@@ -688,7 +688,7 @@ test('App：完整 K 線圖對話框，有週期與股票切換、指標開關�
   assert.match(ui, /onSymbol=\{setChartSymbol\}/, '完整圖裡可切股票');
   assert.match(ui, /ArrowLeft/, '鍵盤可移游標');
   assert.match(ui, /aria-live/);
-  assert.match(ui, /PS_RULES_NOTE/);
+  assert.match(ui, /psRulesNote\(tune\?\.params\)/);
   assert.ok(jsx.includes('規則沒有證明能賺錢'), '回測結果照實寫');
   assert.doesNotMatch(ui, /停利|停損|下單|去交易/);
   assert.ok((ui.match(/(?:P|ZinfPattern)\.DISCLAIMER/g) || []).length >= 2, '小卡與完整圖都固定顯示免責');
@@ -724,7 +724,8 @@ test('除權息／分割那天的跳空不當賣點：持有中在前一根結�
   const r = V.psTraderPoints(bars, ind, { exDays: [bars[26].t] });
   assert.deepEqual(r.points[1], { side: 'sell', i: 25, t: bars[25].t, price: 100, reasons: ['除權息前結算'] });
   assert.ok(!r.points.some((p) => p.i === 26), '除權息當天不出點');
-  assert.match(jsx, /psTraderPoints\(r\.bars, ind, \{ signals: hist, exDays: r\.exDays \|\| \[\] \}\)/);
+  assert.match(jsx, /run: \{ signals: hist, from: 0, exDays: r\.exDays \|\| \[\] \}/);
+  assert.match(jsx, /psTraderPoints\(res\.bars, res\.ind, \{ \.\.\.run, \.\.\.rule \}\)/);
 });
 
 test('盤中讀取：15 分K 多抓的暖機日請求失敗就不快取；真的沒資料照常快取', async () => {

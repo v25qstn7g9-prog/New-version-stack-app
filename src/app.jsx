@@ -7671,6 +7671,40 @@ function psIntradayResult(P, d, sym, iv, day, minute) {
   result.last = result.bars.at(-1);
   return result;
 }
+// 命中率用的歷史分 K：往前 64 個平日（伺服器封存約 60 個交易日，假日回 found:false），一次 4 個請求。
+// 已過去的交易日不會再變，所以只放記憶體、同一天同週期不重抓；有幾天沒抓到照算，並在畫面寫出天數。
+const psHistMemo = new Map();
+async function psLoadHistory(get, day, period, enc, n = 64) {
+  const dates = psPrevWeekdays(day, n);
+  const found = new Array(dates.length);
+  let next = 0, missing = 0;
+  const worker = async () => {
+    while (next < dates.length) {
+      const k = next++;
+      const j = await get(`/intraday-bars?date=${dates[k]}&symbols=${enc}&interval=${period}`).catch(() => null);
+      if (!j?.ok) { missing += 1; continue; }
+      if (j.found) found[k] = { day: dates[k], bars: j.bars || {} };
+    }
+  };
+  await Promise.all([worker(), worker(), worker(), worker()]);
+  return { days: found.filter(Boolean).reverse(), missing };
+}
+// 每天、每檔照畫面同一套算形態與指標（前面交易日暖機、只從當天第一根起出點）
+function psIntradayRuns(P, days, list, iv, today) {
+  const runs = [];
+  for (let k = 1; k < days.length; k++) {
+    for (const { sym } of list) {
+      const history = [];
+      for (let h = k - 1; h >= 0 && history.length < 8; h--) {
+        history.unshift(days[h]);
+        if (history.reduce((n, d) => n + (d.bars[sym]?.length || 0), 0) >= 34) break;
+      }
+      const r = psIntradayResult(P, { found: true, day: days[k].day, today: days[k].bars, history }, sym, iv, today, null);
+      if (r) runs.push({ bars: r.bars, ind: psIndicators(r.bars, [], r.exDays || []), signals: r.signals, from: r.sessionStart, exDays: r.exDays || [] });
+    }
+  }
+  return runs;
+}
 // <pattern-audit-storage>
 // 本機是唯一資料來源；排隊與跨分頁鎖避免後寫覆蓋已記錄的預測。
 let psAuditQueue = Promise.resolve();
@@ -7699,7 +7733,10 @@ function psAuditUpdate(update) {
 // 或第一根收盤越過失效參考（失效，記在那根收盤），先發生的算；同一根兩個都發生時先算失效（和 pattern-core 的 afterBreak 同順序）。
 // 都還沒發生就在最後一根標「持有中」。遇到除權息就停在前一根。看跌反過來：跌破那根標賣，之後達標或失效標買回。
 // 只是把形態的規則畫出來，不是操作建議。
-const PS_RULES_NOTE = "歷史買點參考：觸發形態突破、MACD／KD 交叉或站上 MA20，並符合至少三項多方條件。賣點參考：跌破買點低點、失效參考、達測量目標或至少兩項轉弱確認。規則沒有證明能賺錢，與未確認預測觸價統計分開。";
+const PS_RULE_DEFAULT = { minUp: 3, minWeak: 2 };
+const PS_CN_NUM = ["零", "一", "兩", "三", "四"];
+const psRulesNote = ({ minUp, minWeak } = PS_RULE_DEFAULT) => `歷史買點參考：觸發形態突破、MACD／KD 交叉或站上 MA20，並符合至少${PS_CN_NUM[minUp]}項多方條件。賣點參考：跌破買點低點、失效參考、達測量目標或至少${PS_CN_NUM[minWeak]}項轉弱確認。規則沒有證明能賺錢，與未確認預測觸價統計分開。`;
+const PS_RULES_NOTE = psRulesNote();
 const PS_SIZE = { w: 360, h: 240 };
 const PS_PAD = { l: 4, r: 46, t: 16, b: 18 };
 function psTrade(bars, sig, exDays = []) {
@@ -7825,8 +7862,8 @@ function psIndicators(bars, pre = [], exDays = []) {
 // 賣點參考（持有時）依序：收盤跌破買點那根的低點；買點來自形態時收盤跌破失效參考、或碰到測量目標（記在目標價）；
 // 或出現轉弱觸發（MACD 死亡交叉、KD 高檔死亡交叉〔交叉前 K>50〕、收盤跌破 MA20、看跌形態跌破）且空方條件至少 2 項。
 // 除權息／分割那天不出點，持有中的在前一根結算。指標還在暖機（MACD 前 34 根）不出點；盤中只從當天第一根起出點。最後一根還沒賣出就是「持有中」。
-// 每個點附理由。只是把規則畫出來，不是操作建議。
-function psTraderPoints(bars, ind, { signals = [], from = 0, exDays = [] } = {}) {
+// 3 項／2 項是預設門檻，命中率的自動修正可能改成別的（見下方 psTune）。每個點附理由。只是把規則畫出來，不是操作建議。
+function psTraderPoints(bars, ind, { signals = [], from = 0, exDays = [], minUp = PS_RULE_DEFAULT.minUp, minWeak = PS_RULE_DEFAULT.minWeak } = {}) {
   const pts = [];
   const exSet = new Set(exDays);
   const { ma, macd, kd } = ind;
@@ -7854,7 +7891,7 @@ function psTraderPoints(bars, ind, { signals = [], from = 0, exDays = [] } = {})
       if (crossUp(kd.k, kd.d) && kd.k[i - 1] < 50) trig.push("KD 低檔黃金交叉");
       if (p.close <= ma[20][i - 1] && b.close > ma[20][i]) trig.push("站上 MA20");
       const ok = up.filter(([v]) => v).map(([, t]) => t);
-      if (trig.length && ok.length >= 3) {
+      if (trig.length && ok.length >= minUp) {
         // 形態後來失效時 target 會被清掉；跟 psTrade 一樣用突破價＋旗桿高度還原，才不會漏掉先到目標的那次
         pos = { i, price: b.close, low: b.low, pat, target: pat ? pat.target ?? pat.breakClose + pat.pole.height : null };
         pts.push({ side: "buy", i, t: b.t, price: b.close, reasons: [...trig, ...ok.filter((t) => !(t === "收盤在 MA20 上" && trig.includes("站上 MA20")))] });
@@ -7871,12 +7908,60 @@ function psTraderPoints(bars, ind, { signals = [], from = 0, exDays = [] } = {})
     if (p.close >= ma[20][i - 1] && b.close < ma[20][i]) trig.push("跌破 MA20");
     if (bearAt.has(i)) trig.push("看跌形態跌破");
     const weak = down.filter(([v]) => v).map(([, t]) => t);
-    if (hard || (trig.length && weak.length >= 2)) {
+    if (hard || (trig.length && weak.length >= minWeak)) {
       pts.push({ side: "sell", i, t: b.t, price: hard ? hard.price : b.close, reasons: hard ? [hard.why] : [...trig, ...weak.filter((t) => !(t === "收盤在 MA20 下" && trig.includes("跌破 MA20")))] });
       pos = null;
     }
   }
   return { points: pts, holding: pos ? { i: pos.i, price: pos.price } : null };
+}
+// 命中率與自動修正（使用者 12-18「同時記憶命中率，同時有自動修正功能」）。每次打開重算，不另存。
+// 命中＝賣點參考價高於買點參考價（未計手續費與稅）。盤中歷史日收盤時還沒賣出就以當天收盤結算；日K最後仍持有中的不計。
+// 自動修正只動兩個門檻：買點要幾項多方條件（2～4，預設 3）、賣點要幾項空方條件（1～3，預設 2）。
+// 前 2/3 期間挑門檻、後 1/3 驗證：挑中的在前段至少 30 筆、驗證期兩者各至少 10 筆，
+// 而且驗證期命中率較高、平均報酬不比預設差才換，否則維持預設。先前回測沒有優勢，換了也可能只是貼合雜訊。
+const PS_TUNE_GRID = [2, 3, 4].flatMap((minUp) => [1, 2, 3].map((minWeak) => ({ minUp, minWeak })));
+const PS_TUNE_MIN = { train: 30, valid: 10 };
+function psClosedTrades(bars, points, settle = false) {
+  const out = [];
+  points.forEach((p, j) => {
+    if (p.side !== "buy") return;
+    const q = points[j + 1];
+    const exit = q ? q.price : settle ? bars.at(-1)?.close : null;
+    if (!Number.isFinite(exit) || !(p.price > 0)) return;
+    out.push({ t: p.t, entry: p.price, exit, ret: (exit - p.price) / p.price * 100, win: exit > p.price });
+  });
+  return out;
+}
+function psHitStats(trades) {
+  const n = trades.length, win = trades.filter((x) => x.win).length;
+  return { n, win, rate: n ? win / n * 100 : null, avg: n ? trades.reduce((s, x) => s + x.ret, 0) / n : null };
+}
+// 期間切點：依時間排序的單位（盤中＝交易日、日K＝日期），前 2/3 當挑選期
+const psTuneCut = (keys) => keys[Math.floor(keys.length * 2 / 3)] ?? null;
+function psTune(trial, cut, { base = PS_RULE_DEFAULT, grid = PS_TUNE_GRID, min = PS_TUNE_MIN } = {}) {
+  const same = (a, b) => a.minUp === b.minUp && a.minWeak === b.minWeak;
+  const row = (params) => {
+    const trades = trial(params);
+    return { params, all: psHitStats(trades), train: psHitStats(trades.filter((x) => cut != null && x.t < cut)), valid: psHitStats(trades.filter((x) => cut != null && x.t >= cut)) };
+  };
+  const rows = grid.map(row);
+  const baseRow = rows.find((r) => same(r.params, base)) || row(base);
+  const dist = (r) => Math.abs(r.params.minUp - base.minUp) + Math.abs(r.params.minWeak - base.minWeak);
+  const pick = rows.filter((r) => r.train.n >= min.train)
+    .sort((a, b) => b.train.rate - a.train.rate || b.train.avg - a.train.avg || dist(a) - dist(b))[0] || null;
+  let reason = null;
+  if (!pick) reason = `挑選期樣本不足 ${min.train} 筆`;
+  else if (same(pick.params, base)) reason = "挑選期以預設門檻最好";
+  else if (pick.valid.n < min.valid || baseRow.valid.n < min.valid) reason = `驗證期樣本不足 ${min.valid} 筆`;
+  else if (!(pick.valid.rate > baseRow.valid.rate && pick.valid.avg >= baseRow.valid.avg)) reason = "驗證期沒有比預設好";
+  const use = reason ? baseRow : pick;
+  return { params: use.params, changed: !reason, reason, base: baseRow, pick, use, cut };
+}
+// runs：每檔（盤中是每檔每天）先算好的 { bars, ind, signals, from, exDays }；試門檻時只重跑規則
+function psTuneRuns(runs, keys, settle) {
+  const trial = (params) => runs.flatMap((r) => psClosedTrades(r.bars, psTraderPoints(r.bars, r.ind, { signals: r.signals, from: r.from, exDays: r.exDays, ...params }).points, settle));
+  return { ...psTune(trial, psTuneCut(keys)), units: keys.length, first: keys[0] ?? null, last: keys.at(-1) ?? null };
 }
 // 完整圖的可見範圍：預設最新的 span 根；有形態時往前延到旗桿起點前 3 根。end 是使用者往前翻後的最後一根。
 const PS_FULL_SPAN = { day: 60, "5": 60, "15": 36 };
@@ -8094,6 +8179,27 @@ function TechnicalForecast({ forecast }) {
     <div>虛線／◇ 是尚未確認的條件預測，● 才是已確認的形態點；不代表一定觸及、成交或獲利。</div>
   </div>;
 }
+// 命中率＋自動修正結果。每次打開重算，只放記憶體。
+function PatternHitRate({ tune, period }) {
+  if (!tune) return null;
+  const label = period === "day" ? "日K" : `${period} 分K`;
+  const box = { border: `1px solid ${COLORS.panelBorder}`, color: COLORS.sub };
+  if (tune.status === "loading") return <div role="status" className="rounded-lg px-2 py-2 text-[11px] leading-[17px]" style={box}>買賣點參考命中率計算中：讀取近 60 個交易日的{label}…</div>;
+  if (tune.status !== "ready") return <div role="alert" className="rounded-lg px-2 py-2 text-[11px] leading-[17px]" style={box}>命中率暫時算不出來（歷史 K 棒沒抓到），買賣點參考先用預設門檻。</div>;
+  const pct = (x) => (x.rate == null ? "—（0 筆）" : `${x.rate.toFixed(1)}%（${x.win}/${x.n}）`);
+  const avg = (x) => (x.avg == null ? "" : `・平均 ${x.avg >= 0 ? "+" : ""}${x.avg.toFixed(2)}%`);
+  const { base, use, pick, params } = tune;
+  const span = period === "day" ? `${tune.first}～${tune.last}` : `近 ${tune.units} 個交易日`;
+  return <div data-hit-rate className="rounded-lg px-2 py-2 text-[11px] leading-[17px]" style={box}>
+    <div className="font-bold" style={{ color: COLORS.text }}>買賣點參考命中率・{label}・{span}・所有台股持股合計</div>
+    <div className="mono">{tune.changed ? "修正後" : "目前門檻"} {pct(use.all)}{avg(use.all)}</div>
+    {tune.changed
+      ? <div>自動修正：買點多方條件 {base.params.minUp}→{params.minUp} 項、賣點空方條件 {base.params.minWeak}→{params.minWeak} 項。驗證期命中率 {pct(base.valid)} → {pct(use.valid)}；預設門檻全期 {pct(base.all)}{avg(base.all)}。</div>
+      : <div>維持預設門檻（多方 {params.minUp} 項、空方 {params.minWeak} 項）：{tune.reason}{pick && pick !== base && pick.valid.n ? `（候選多方 ${pick.params.minUp}／空方 ${pick.params.minWeak} 項，驗證期 ${pct(pick.valid)}，預設 ${pct(base.valid)}）` : ""}。</div>}
+    <div>命中＝賣點參考價高於買點參考價，未計手續費與稅；{period === "day" ? "最後仍持有中的不計。" : "當天收盤還持有的以收盤價結算。"}前 2/3 期間挑門檻、後 1/3 驗證，驗證期較好才換；每次打開重算，不另存。</div>
+    <div>先前回測這套規則沒有優勢，自動修正可能只是貼合過去的雜訊。{use.all.n < 30 ? "樣本不足 30 筆，請勿由命中率推論成效。" : ""}{tune.missing ? `有 ${tune.missing} 天的資料沒抓到，已略過。` : ""}</div>
+  </div>;
+}
 function PatternForecastRate({ records, symbol, period, error }) {
   const stats = globalThis.ZinfForecastAudit.summarize(records, { symbol, period });
   const text = (s) => s.rate == null ? "—（0 筆已驗證）" : `${s.rate.toFixed(1)}%（${s.hit}/${s.n}）`;
@@ -8209,7 +8315,7 @@ function PatternChart({ res, sig, name, onExpand }) {
     <TechnicalForecast forecast={forecast} />
   </div>;
 }
-function PatternChartDialog({ list, symbol, onSymbol, period, onPeriod, ready, status, onRetry, res, sig, records, auditError, onClose }) {
+function PatternChartDialog({ list, symbol, onSymbol, period, onPeriod, ready, status, onRetry, res, sig, records, auditError, tune = null, onClose }) {
   const [width, setWidth] = useState(() => Math.max(256, Math.min(1100, window.innerWidth - 24)));
   const [count, setCount] = useState(60), [offset, setOffset] = useState(0), [inspect, setInspect] = useState(null);
   const [macd, setMacd] = useState(true), [kd, setKd] = useState(true);
@@ -8246,7 +8352,8 @@ function PatternChartDialog({ list, symbol, onSymbol, period, onPeriod, ready, s
         <TechnicalPlot res={res} sig={sig} technical={technical} width={width} count={count} offset={offset} showMacd={macd} showKd={kd} inspect={inspect} onInspect={setInspect} onPan={pan} includeHistory={includeHistory} />
         <div className="flex flex-wrap gap-2"><button type="button" aria-label="查看較早K棒" onClick={() => pan(Math.max(5, Math.round(count / 3)))} disabled={length <= count || offset >= length - count} style={btn}>← 較早</button><button type="button" aria-label="查看較新K棒" onClick={() => pan(-Math.max(5, Math.round(count / 3)))} disabled={!offset} style={btn}>較新 →</button><button type="button" aria-label="放大K棒" onClick={() => { setCount((v) => Math.max(20, v - 20)); setOffset(0); }} disabled={count <= 20} style={btn}>＋ 放大</button><button type="button" aria-label="縮小K棒" onClick={() => { setCount((v) => Math.min(120, v + 20)); setOffset(0); }} disabled={count >= 120} style={btn}>− 縮小</button></div>
         <div className="text-[11px] leading-[17px]" style={{ color: COLORS.sub }}>{technical.advice.lines.map((s) => <p key={s}>{s}</p>)}{technical.notes.map((s) => <p key={s}>{s}</p>)}</div>
-        <div className="text-[11px] leading-[17px]" style={{ color: COLORS.sub }} aria-live="polite">{PS_RULES_NOTE}{res.trader?.holding ? ` 末筆規則參考持有中，起點 ${psPrice(res.trader.holding.price)}。` : ""}{res.trader?.points?.slice(-4).map((p) => <p key={`${p.i}-${p.side}`}>{p.t} {p.side === "buy" ? "買點參考" : "賣點參考"} {psPrice(p.price)}・{p.reasons.join("、")}</p>)}</div>
+        <div className="text-[11px] leading-[17px]" style={{ color: COLORS.sub }} aria-live="polite">{psRulesNote(tune?.params)}{res.trader?.holding ? ` 末筆規則參考持有中，起點 ${psPrice(res.trader.holding.price)}。` : ""}{res.trader?.points?.slice(-4).map((p) => <p key={`${p.i}-${p.side}`}>{p.t} {p.side === "buy" ? "買點參考" : "賣點參考"} {psPrice(p.price)}・{p.reasons.join("、")}</p>)}</div>
+        <PatternHitRate tune={tune} period={period} />
         <PatternForecastRate records={records} symbol={symbol} period={period} error={auditError} />
       </>}
       <div className="text-[11px] leading-[17px]" style={{ color: COLORS.sub }}>{globalThis.ZinfPattern.DISCLAIMER}{period !== "day" && globalThis.ZinfPattern.INTRADAY_NOTE}</div>
@@ -8307,7 +8414,8 @@ function PatternSignalCard({ holdings }) {
     return () => c.abort();
   }, [symKey, tick, period, clockKey]);
   const ready = state.status === "ready" && state.period === period && !!state.data;
-  const results = useMemo(() => {
+  // 先算和門檻無關的部分（形態、指標）；買點參考／賣點參考等命中率的門檻出來再套
+  const analyzed = useMemo(() => {
     if (!ready || !P) return {};
     const { day, minute } = state.clock;
     const d = state.data;
@@ -8321,17 +8429,55 @@ function PatternSignalCard({ holdings }) {
         const r = P.analyze(raw, { dropLast });
         const ind = psIndicators(r.bars, [], r.exDays || []);
         const hist = r.ok ? P.analyze(raw, { dropLast, lookback: Infinity }).signals : [];
-        out[sym] = { ...r, ind, trader: psTraderPoints(r.bars, ind, { signals: hist, exDays: r.exDays || [] }) };
+        out[sym] = { res: { ...r, ind }, run: { signals: hist, from: 0, exDays: r.exDays || [] } };
         continue;
       }
       const result = psIntradayResult(P, d, sym, Number(period), day, minute);
       if (result) {
         const ind = psIndicators(result.bars, [], result.exDays || []);
-        out[sym] = { ...result, ind, trader: psTraderPoints(result.bars, ind, { signals: result.signals, from: result.sessionStart, exDays: result.exDays || [] }) };
+        out[sym] = { res: { ...result, ind }, run: { signals: result.signals, from: result.sessionStart, exDays: result.exDays || [] } };
       }
     }
     return out;
   }, [ready, state, list, P, period]);
+  const histKey = ready && period !== "day" ? `${period}|${state.clock.day}|${symKey}` : null;
+  const [hist, setHist] = useState(null);
+  useEffect(() => {
+    if (!histKey) return undefined;
+    if (psHistMemo.has(histKey)) { setHist({ key: histKey, status: "ready", ...psHistMemo.get(histKey) }); return undefined; }
+    const c = new AbortController();
+    const get = (url) => fetchWithTimeout(url, { cache: "no-store", signal: c.signal }, 12000).then((r) => (r.ok ? r.json() : null));
+    const day = histKey.split("|")[1];
+    setHist({ key: histKey, status: "loading" });
+    psLoadHistory(get, day, period, encodeURIComponent(symKey)).then((h) => {
+      if (c.signal.aborted) return;
+      if (!h.days.length && h.missing) { setHist({ key: histKey, status: "error" }); return; }
+      for (const k of psHistMemo.keys()) if (k.split("|")[1] !== day) psHistMemo.delete(k);
+      // 有天數沒抓到時照算但不留，下次打開再補
+      if (!h.missing) psHistMemo.set(histKey, h);
+      setHist({ key: histKey, status: "ready", ...h });
+    }).catch(() => { if (!c.signal.aborted) setHist({ key: histKey, status: "error" }); });
+    return () => c.abort();
+  }, [histKey, tick]);
+  const tune = useMemo(() => {
+    if (!ready || !P) return null;
+    if (period === "day") {
+      const runs = Object.values(analyzed).map(({ res, run }) => ({ bars: res.bars, ind: res.ind, ...run }));
+      if (!runs.length) return null;
+      return { status: "ready", missing: 0, ...psTuneRuns(runs, [...new Set(runs.flatMap((r) => r.bars.map((b) => b.t)))].sort(), false) };
+    }
+    if (!hist || hist.key !== histKey || hist.status !== "ready") return hist?.key === histKey ? { status: hist.status } : { status: "loading" };
+    const runs = psIntradayRuns(P, hist.days, list, Number(period), histKey.split("|")[1]);
+    return { status: "ready", missing: hist.missing, ...psTuneRuns(runs, hist.days.slice(1).map((d) => d.day), true) };
+  }, [ready, P, period, analyzed, hist, histKey, list]);
+  const rule = tune?.params || PS_RULE_DEFAULT;
+  const results = useMemo(() => {
+    const out = {};
+    for (const [sym, { res, run }] of Object.entries(analyzed)) {
+      out[sym] = { ...res, trader: psTraderPoints(res.bars, res.ind, { ...run, ...rule }) };
+    }
+    return out;
+  }, [analyzed, rule]);
   useEffect(() => {
     if (!ready || !globalThis.ZinfForecastAudit) return;
     let cancelled = false;
@@ -8396,6 +8542,7 @@ function PatternSignalCard({ holdings }) {
       )}
       {ready && intraday && !shown.length && <div className="text-[11px] leading-[17px]" role="status" style={{ color: COLORS.sub }}>{!state.data.found ? "最近沒有盤中資料" : state.data.latest ? `${shownDate} 沒有持股的盤中資料` : "今日尚無盤中資料"}</div>}
       {ready && intraday && lastAt > 0 && <div className="text-[10px] leading-[15px] mono" style={{ color: COLORS.sub }}>{state.data.latest ? `最近交易日 ${shownDate}・` : ""}{periodLabel.replace("K", "")}・更新至 {String(Math.floor(lastAt / 60)).padStart(2, "0")}:{String(lastAt % 60).padStart(2, "0")}</div>}
+      {ready && <PatternHitRate tune={tune} period={period} />}
       {ready && shown.length > 0 && (
         <div className="space-y-2">
           {shown.map(({ sym, name }) => {
@@ -8423,7 +8570,7 @@ function PatternSignalCard({ holdings }) {
           })}
         </div>
       )}
-      {chartSymbol && <PatternChartDialog list={list} symbol={chartSymbol} onSymbol={setChartSymbol} period={period} onPeriod={pick} ready={ready} status={state.status} onRetry={retry} res={results[chartSymbol]} sig={psPick(results[chartSymbol])} records={auditRecords} auditError={auditError} onClose={closeChart} />}
+      {chartSymbol && <PatternChartDialog list={list} symbol={chartSymbol} onSymbol={setChartSymbol} period={period} onPeriod={pick} ready={ready} status={state.status} onRetry={retry} res={results[chartSymbol]} sig={psPick(results[chartSymbol])} records={auditRecords} auditError={auditError} tune={tune} onClose={closeChart} />}
     </div>
   );
 }
