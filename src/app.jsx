@@ -7635,7 +7635,7 @@ const psPrevWeekdays = (day, n) => {
 };
 // 今天的分 K＋前一交易日的分 K（只拿來暖機 ATR）。今天還沒有收完的分 K（開盤前、第一根還沒收完、夜裡、週末、休市日）時，
 // 改用往前最近一個有分 K 的交易日，latest 為 true，畫面要寫明是哪一天。中途有請求失敗就照算但不快取，下次再補。
-async function psLoadIntraday(get, day, period, enc, hasClosedBar = () => true, warmup = 0) {
+async function psLoadIntraday(get, day, period, enc, hasClosedBar = () => true, warmup = period === "15" ? 34 : 0) {
   const url = (d) => `/intraday-bars?date=${d}&symbols=${enc}&interval=${period}`;
   const today = await get(url(day));
   if (!today?.ok) return null;
@@ -7649,7 +7649,7 @@ async function psLoadIntraday(get, day, period, enc, hasClosedBar = () => true, 
   if (!shown) return { day, found: false, latest: false, complete };
   const base = { day: shown.day, found: true, latest: shown.day !== day, today: shown.bars };
   const history = [];
-  for (const d of psPrevWeekdays(shown.day, 6)) {
+  for (const d of psPrevWeekdays(shown.day, 8)) {
     const j = await get(url(d)).catch(() => null);
     if (!j?.ok) { complete = false; continue; }
     if (!j.found) continue;
@@ -7657,7 +7657,7 @@ async function psLoadIntraday(get, day, period, enc, hasClosedBar = () => true, 
     if (!warmup || Object.keys(shown.bars).every((sym) => history.reduce((n, h) => n + (h.bars[sym]?.length || 0), 0) >= warmup)) break;
   }
   const prev = history[0];
-  return { ...base, complete: complete && !!prev, prev: prev?.bars || {}, prevDay: prev?.day || null, history: history.reverse() };
+  return { ...base, complete: complete && !!prev, prev: prev?.bars || {}, prevDay: prev?.day || null, older: history.slice(1), history: history.reverse() };
 }
 function psIntradayResult(P, d, sym, iv, day, minute) {
   const rows = d.found ? d.today?.[sym] : null;
@@ -7699,6 +7699,7 @@ function psAuditUpdate(update) {
 // 或第一根收盤越過失效參考（失效，記在那根收盤），先發生的算；同一根兩個都發生時先算失效（和 pattern-core 的 afterBreak 同順序）。
 // 都還沒發生就在最後一根標「持有中」。遇到除權息就停在前一根。看跌反過來：跌破那根標賣，之後達標或失效標買回。
 // 只是把形態的規則畫出來，不是操作建議。
+const PS_RULES_NOTE = "歷史買點參考：觸發形態突破、MACD／KD 交叉或站上 MA20，並符合至少三項多方條件。賣點參考：跌破買點低點、失效參考、達測量目標或至少兩項轉弱確認。規則沒有證明能賺錢，與未確認預測觸價統計分開。";
 const PS_SIZE = { w: 360, h: 240 };
 const PS_PAD = { l: 4, r: 46, t: 16, b: 18 };
 function psTrade(bars, sig, exDays = []) {
@@ -7791,9 +7792,194 @@ const psPrice = (v) => (Number.isFinite(v) ? v.toLocaleString("en-US", { maximum
 const psPctText = (v) => (Number.isFinite(v) ? `${v > 0 ? "+" : v < 0 ? "−" : ""}${Math.abs(v).toFixed(1)}%` : "—");
 const PS_EXIT_REASON = { target: "達標", failed: "失效", open: "持有中" };
 // 看漲：買在突破、賣在出場；看跌：賣在跌破、買回在出場
-const psSides = (sig) => (sig.dir === "bull" ? { open: "買", close: "賣" } : { open: "賣", close: "買回" });
+const psSides = (sig) => (sig.dir === "bull" ? { open: "突破", close: "出場" } : { open: "跌破", close: "出場" });
 // 每檔顯示最新的一個事件（日K：形成中或最近 20 根內突破／失效；盤中：今天的）
 const psPick = (res) => (res?.ok ? res.signals[0] || null : null);
+const PS_MA = [5, 10, 20];
+const PS_MACD_WARM = 34, PS_KD_WARM = 19;
+function psSma(closes, n) {
+  const out = new Array(closes.length).fill(null);
+  let sum = 0;
+  for (let i = 0; i < closes.length; i++) {
+    sum += closes[i];
+    if (i >= n) sum -= closes[i - n];
+    if (i >= n - 1) out[i] = sum / n;
+  }
+  return out;
+}
+function psEma(vals, n) {
+  const k = 2 / (n + 1);
+  let e = null;
+  return vals.map((v) => (e = e == null ? v : e + k * (v - e)));
+}
+function psIndicators(bars, pre = [], exDays = []) {
+  const t = globalThis.ZinfTechnical.analyze([...pre, ...bars], { exDays });
+  const rows = t.series.slice(pre.length), vector = (key) => rows.map((r) => r[key]);
+  return { ma: Object.fromEntries(PS_MA.map((n) => [n, vector(`ma${n}`)])),
+    macd: { dif: vector("dif"), dea: vector("dea"), osc: vector("osc"), warmUntil: Math.max(0, PS_MACD_WARM - 1 - pre.length) },
+    kd: { k: vector("k"), d: vector("d"), warmUntil: Math.max(0, 8 - pre.length) } };
+}
+// 買點參考／賣點參考（使用者 12-18「同時要標注適合買點及賣點」）：規則式多重確認，只做多、一買一賣輪流。
+// 多方條件：收盤在 MA20 上、MA5 在 MA10 上、DIF 在 MACD 上、K 在 D 上且 K<80。
+// 買點參考＝當根出現觸發（看漲形態突破、MACD 黃金交叉、KD 低檔黃金交叉〔交叉前 K<50〕、收盤站上 MA20）且多方條件至少 3 項。
+// 賣點參考（持有時）依序：收盤跌破買點那根的低點；買點來自形態時收盤跌破失效參考、或碰到測量目標（記在目標價）；
+// 或出現轉弱觸發（MACD 死亡交叉、KD 高檔死亡交叉〔交叉前 K>50〕、收盤跌破 MA20、看跌形態跌破）且空方條件至少 2 項。
+// 除權息／分割那天不出點，持有中的在前一根結算。指標還在暖機（MACD 前 34 根）不出點；盤中只從當天第一根起出點。最後一根還沒賣出就是「持有中」。
+// 每個點附理由。只是把規則畫出來，不是操作建議。
+function psTraderPoints(bars, ind, { signals = [], from = 0, exDays = [] } = {}) {
+  const pts = [];
+  const exSet = new Set(exDays);
+  const { ma, macd, kd } = ind;
+  const ready = (i) => i >= Math.max(1, ind.macd.warmUntil, ind.kd.warmUntil) && [ma[20][i], ma[10][i], kd.k[i], kd.k[i - 1], ma[20][i - 1], macd.dif[i], macd.dea[i], macd.dif[i - 1], macd.dea[i - 1]].every(Number.isFinite);
+  const bullAt = new Map(), bearAt = new Map();
+  for (const s of signals) if (s.breakClose != null) (s.dir === "bull" ? bullAt : bearAt).set(s.e, s);
+  let pos = null;
+  for (let i = Math.max(from, 1); i < bars.length; i++) {
+    // 日K 沒有還原：除權息／分割那天價格跳空不是買賣訊號。持有中就在前一根收盤結算（跟 psTrade 一樣停在前一根），當天不出買點
+    if (exSet.has(bars[i].t)) {
+      if (pos) { pts.push({ side: "sell", i: i - 1, t: bars[i - 1].t, price: bars[i - 1].close, reasons: ["除權息前結算"] }); pos = null; }
+      continue;
+    }
+    if (!ready(i)) continue;
+    const b = bars[i], p = bars[i - 1];
+    const crossUp = (a, c) => a[i - 1] <= c[i - 1] && a[i] > c[i];
+    const crossDn = (a, c) => a[i - 1] >= c[i - 1] && a[i] < c[i];
+    const up = [[b.close > ma[20][i], "收盤在 MA20 上"], [ma[5][i] > ma[10][i], "MA5 在 MA10 上"], [macd.dif[i] > macd.dea[i], "MACD 多方"], [kd.k[i] > kd.d[i] && kd.k[i] < 80, "KD 多方"]];
+    const down = [[b.close < ma[20][i], "收盤在 MA20 下"], [ma[5][i] < ma[10][i], "MA5 在 MA10 下"], [macd.dif[i] < macd.dea[i], "MACD 空方"], [kd.k[i] < kd.d[i], "KD 空方"]];
+    if (!pos) {
+      const trig = [];
+      const pat = bullAt.get(i);
+      if (pat) trig.push("形態突破");
+      if (crossUp(macd.dif, macd.dea)) trig.push("MACD 黃金交叉");
+      if (crossUp(kd.k, kd.d) && kd.k[i - 1] < 50) trig.push("KD 低檔黃金交叉");
+      if (p.close <= ma[20][i - 1] && b.close > ma[20][i]) trig.push("站上 MA20");
+      const ok = up.filter(([v]) => v).map(([, t]) => t);
+      if (trig.length && ok.length >= 3) {
+        // 形態後來失效時 target 會被清掉；跟 psTrade 一樣用突破價＋旗桿高度還原，才不會漏掉先到目標的那次
+        pos = { i, price: b.close, low: b.low, pat, target: pat ? pat.target ?? pat.breakClose + pat.pole.height : null };
+        pts.push({ side: "buy", i, t: b.t, price: b.close, reasons: [...trig, ...ok.filter((t) => !(t === "收盤在 MA20 上" && trig.includes("站上 MA20")))] });
+      }
+      continue;
+    }
+    let hard = null;
+    if (b.close < pos.low) hard = { price: b.close, why: "跌破買點那根低點" };
+    else if (pos.pat && b.close < pos.pat.failRef) hard = { price: b.close, why: "跌破失效參考" };
+    else if (pos.target != null && b.high >= pos.target) hard = { price: pos.target, why: "到測量目標" };
+    const trig = [];
+    if (crossDn(macd.dif, macd.dea)) trig.push("MACD 死亡交叉");
+    if (crossDn(kd.k, kd.d) && kd.k[i - 1] > 50) trig.push("KD 高檔死亡交叉");
+    if (p.close >= ma[20][i - 1] && b.close < ma[20][i]) trig.push("跌破 MA20");
+    if (bearAt.has(i)) trig.push("看跌形態跌破");
+    const weak = down.filter(([v]) => v).map(([, t]) => t);
+    if (hard || (trig.length && weak.length >= 2)) {
+      pts.push({ side: "sell", i, t: b.t, price: hard ? hard.price : b.close, reasons: hard ? [hard.why] : [...trig, ...weak.filter((t) => !(t === "收盤在 MA20 下" && trig.includes("跌破 MA20")))] });
+      pos = null;
+    }
+  }
+  return { points: pts, holding: pos ? { i: pos.i, price: pos.price } : null };
+}
+// 完整圖的可見範圍：預設最新的 span 根；有形態時往前延到旗桿起點前 3 根。end 是使用者往前翻後的最後一根。
+const PS_FULL_SPAN = { day: 60, "5": 60, "15": 36 };
+function psFullWindow(len, span, sig = null, end = null) {
+  const to = Math.max(0, Math.min(len - 1, end ?? len - 1));
+  let from = Math.max(0, to - span + 1);
+  if (end == null && sig && sig.pole.from.i - 3 < from) from = Math.max(0, sig.pole.from.i - 3);
+  return { from, to };
+}
+const PS_FULL_PAD = { l: 4, r: 54, t: 2, b: 18 };
+// 完整圖座標：主圖（K 線＋均線＋形態）、成交量（有量才畫）、MACD、KD 由上往下，每層上面留一行寫數值。
+function psFullGeometry(bars, ind, { from, to, size, show = {}, sig = null, trade = null }) {
+  if (!Array.isArray(bars) || !bars.length || !(to >= from)) return null;
+  const pad = PS_FULL_PAD, gap = 8, head = 15;
+  const vis = bars.slice(from, to + 1);
+  const hasVol = vis.some((b) => b.volume > 0);
+  const layers = [["main", 5], ["vol", hasVol ? 1.1 : 0], ["macd", show.macd ? 1.9 : 0], ["kd", show.kd ? 1.9 : 0]].filter(([, w]) => w > 0);
+  const avail = size.h - pad.t - pad.b - layers.length * head - (layers.length - 1) * gap;
+  const total = layers.reduce((s, [, w]) => s + w, 0);
+  const panes = {};
+  let top = pad.t;
+  for (const [k, w] of layers) { const h = avail * w / total; panes[k] = { head: top, top: top + head, bottom: top + head + h }; top += head + h + gap; }
+  const right = size.w - pad.r;
+  const step = (right - pad.l) / (to - from + 1);
+  const x = (i) => pad.l + (i - from + 0.5) * step;
+  const cw = Math.max(1, Math.min(12, step * 0.62));
+  const index = (px) => Math.max(from, Math.min(to, from + Math.floor((px - pad.l) / step)));
+  const target = trade ? trade.target : sig?.target ?? null;
+  const patIn = !!sig && sig.e >= from && sig.pole.from.i <= to;
+  const prices = vis.flatMap((b) => [b.high, b.low]);
+  for (const n of PS_MA) for (let i = from; i <= to; i++) if (ind.ma[n][i] != null) prices.push(ind.ma[n][i]);
+  if (patIn) { prices.push(sig.failRef, ...sig.lines.upper.map((p) => p.price), ...sig.lines.lower.map((p) => p.price)); if (target != null) prices.push(target); }
+  let lo = Math.min(...prices), hi = Math.max(...prices);
+  if (!(hi > lo)) { hi = lo + 1; lo -= 1; }
+  const m = (hi - lo) * 0.06;
+  lo -= m; hi += m;
+  const M = panes.main;
+  const y = (p) => M.top + (hi - p) / (hi - lo) * (M.bottom - M.top);
+  const line = (vals, yy) => {
+    let d = "", pen = false;
+    for (let i = from; i <= to; i++) {
+      const v = vals[i];
+      if (v == null || !Number.isFinite(v)) { pen = false; continue; }
+      d += `${pen ? "L" : "M"}${x(i).toFixed(1)},${yy(v).toFixed(1)}`;
+      pen = true;
+    }
+    return d;
+  };
+  const dir = (b) => (b.close > b.open ? "up" : b.close < b.open ? "down" : "flat");
+  const candles = vis.map((b, k) => {
+    const i = from + k, t = y(Math.max(b.open, b.close));
+    return { i, x: x(i), w: cw, highY: y(b.high), lowY: y(b.low), top: t, h: Math.max(1, y(Math.min(b.open, b.close)) - t), dir: dir(b) };
+  });
+  let hiI = from, loI = from;
+  for (let i = from; i <= to; i++) { if (bars[i].high > bars[hiI].high) hiI = i; if (bars[i].low < bars[loI].low) loI = i; }
+  const last = bars[bars.length - 1];
+  const nT = Math.max(2, Math.min(6, Math.floor((right - pad.l) / 80)));
+  const tIdx = [...new Set(Array.from({ length: nT }, (_, k) => Math.round(from + (to - from) * k / (nT - 1))))];
+  const dayOf = (t) => (typeof t === "string" && t.includes(" ") ? t.slice(0, 10) : null);
+  const dayBreaks = [];
+  for (let i = from + 1; i <= to; i++) if (dayOf(bars[i].t) && dayOf(bars[i].t) !== dayOf(bars[i - 1].t)) dayBreaks.push({ i, x: x(i) - step / 2, day: dayOf(bars[i].t) });
+  const g = {
+    w: size.w, h: size.h, pad, right, from, to, step, panes, lo, hi, index, x,
+    candles, ma: PS_MA.map((n) => ({ n, d: line(ind.ma[n], y) })),
+    high: { i: hiI, x: x(hiI), y: y(bars[hiI].high), price: bars[hiI].high },
+    low: { i: loI, x: x(loI), y: y(bars[loI].low), price: bars[loI].low },
+    last: last.close >= lo && last.close <= hi ? { price: last.close, y: y(last.close) } : null,
+    priceTicks: psNiceTicks(lo, hi, M.bottom - M.top >= 220 ? 5 : 3).map((v) => ({ price: v, y: y(v) })),
+    timeTicks: tIdx.map((i) => ({ i, x: x(i), t: bars[i].t })),
+    dayBreaks, y,
+  };
+  if (hasVol) {
+    const V = panes.vol, vmax = Math.max(...vis.map((b) => b.volume || 0));
+    g.vol = { max: vmax, bars: vis.map((b, k) => { const h = b.volume > 0 ? (b.volume / vmax) * (V.bottom - V.top) : 0; return { i: from + k, x: x(from + k), w: cw, y: V.bottom - h, h, dir: dir(b) }; }) };
+  }
+  const warmX = (until) => (until > from ? Math.min(x(Math.min(to, until - 1)) + step / 2, right) : null);
+  if (show.macd) {
+    const D = panes.macd, mid = (D.top + D.bottom) / 2;
+    let amp = 0;
+    for (let i = from; i <= to; i++) amp = Math.max(amp, Math.abs(ind.macd.dif[i]), Math.abs(ind.macd.dea[i]), Math.abs(ind.macd.osc[i]));
+    amp = amp > 0 ? amp * 1.1 : 1;
+    const yy = (v) => mid - v / amp * (D.bottom - D.top) / 2;
+    g.macd = {
+      zero: mid, dif: line(ind.macd.dif, yy), dea: line(ind.macd.dea, yy), warmX: warmX(ind.macd.warmUntil),
+      osc: Array.from({ length: to - from + 1 }, (_, k) => { const v = ind.macd.osc[from + k], y0 = yy(Math.max(0, v)); return { i: from + k, x: x(from + k), w: cw, y: y0, h: Math.max(0.5, Math.abs(yy(v) - mid)), up: v >= 0 }; }),
+    };
+  }
+  if (show.kd) {
+    const K = panes.kd, yy = (v) => K.top + (100 - v) / 100 * (K.bottom - K.top);
+    g.kd = { k: line(ind.kd.k, yy), d: line(ind.kd.d, yy), y80: yy(80), y20: yy(20), warmX: warmX(ind.kd.warmUntil) };
+  }
+  if (sig) {
+    const pt = (p) => ({ x: x(p.i), y: y(p.price), price: p.price });
+    const [u0, u1] = sig.lines.upper.map(pt), [l0, l1] = sig.lines.lower.map(pt);
+    g.pattern = {
+      inView: patIn, upper: [u0, u1], lower: [l0, l1], band: [u0, u1, l1, l0],
+      pole: { from: pt(sig.pole.from), to: pt(sig.pole.to) },
+      target: target != null ? { price: target, y: y(target) } : null,
+      failRef: { price: sig.failRef, y: y(sig.failRef) },
+    };
+  }
+  return g;
+}
 // </pattern-view>
 // <technical-chart-view>
 // 圖和形態事件分開：沒有旗形也能顯示真實 K 棒。預測只使用畫面截止時間之前的資料。
@@ -7985,7 +8171,8 @@ function TechnicalPlot({ res, sig, technical, width = 360, compact = false, coun
         const rawY = g.y(price), outside = rawY < g.top || rawY > g.bottom, py = labelY(rawY);
         return <text key={label} x={g.left + 6} y={py} textAnchor="start" fontSize={compact ? 9 : 11} style={{ fill: tone }}>◇ {label} {psPrice(price)}{outside ? "（圖外）" : ""}</text>;
       })}
-      {marks.map((m, i) => <g key={`${m.i}-${i}`}><circle cx={g.x(m.i)} cy={g.y(m.price)} r={3.5} style={{ fill: COLORS.gold }} /><text x={clampX(g.x(m.i))} y={labelY(g.y(m.price) + (m.side === "buy" ? 18 : -10))} textAnchor={anchor(g.x(m.i))} fontSize={compact ? 9 : 11} style={{ fill: COLORS.text }}>{tcSide(m.side)} {psPrice(m.price)}</text></g>)}
+      {(res.trader?.points || []).filter((p) => p.i >= g.from && p.i <= g.to).map((p) => <g key={`rule-${p.i}-${p.side}`}><title>{p.reasons.join("、")}</title><path d={`M${g.x(p.i)-3},${g.y(p.price)+7}l3,-6l3,6z`} style={{ fill: COLORS.gold }} /><text x={clampX(g.x(p.i))} y={labelY(g.y(p.price)+(p.side === "buy" ? 27 : -23))} textAnchor={anchor(g.x(p.i))} fontSize={10} style={{ fill: COLORS.gold }}>{p.side === "buy" ? "買點參考" : "賣點參考"}</text></g>)}
+      {marks.map((m, i) => <g key={`${m.i}-${i}`}><circle cx={g.x(m.i)} cy={g.y(m.price)} r={3.5} style={{ fill: COLORS.gold }} /><text x={clampX(g.x(m.i))} y={labelY(g.y(m.price) + (m.side === "buy" ? 18 : -10))} textAnchor={anchor(g.x(m.i))} fontSize={compact ? 9 : 11} style={{ fill: COLORS.text }}>{m.reason.includes("目標") || m.reason.includes("失效") ? "出場確認" : m.side === "buy" ? "突破確認" : "跌破確認"} {psPrice(m.price)}</text></g>)}
       {[[g.highest, "高", -7], [g.lowest, "低", 14]].map(([p, label, dy]) => <text key={label} x={clampX(g.x(p.i))} y={labelY(g.y(p.price) + dy)} textAnchor={anchor(g.x(p.i))} {...txt}>{label} {psPrice(p.price)}</text>)}
       {g.timeTicks.map((p, i) => <text key={p.i} x={p.x} y={mainHeight - 4} textAnchor={i === 0 ? "start" : i === g.timeTicks.length - 1 ? "end" : "middle"} {...txt}>{psTick(p.t)}</text>)}
       {volume && <>
@@ -8059,6 +8246,7 @@ function PatternChartDialog({ list, symbol, onSymbol, period, onPeriod, ready, s
         <TechnicalPlot res={res} sig={sig} technical={technical} width={width} count={count} offset={offset} showMacd={macd} showKd={kd} inspect={inspect} onInspect={setInspect} onPan={pan} includeHistory={includeHistory} />
         <div className="flex flex-wrap gap-2"><button type="button" aria-label="查看較早K棒" onClick={() => pan(Math.max(5, Math.round(count / 3)))} disabled={length <= count || offset >= length - count} style={btn}>← 較早</button><button type="button" aria-label="查看較新K棒" onClick={() => pan(-Math.max(5, Math.round(count / 3)))} disabled={!offset} style={btn}>較新 →</button><button type="button" aria-label="放大K棒" onClick={() => { setCount((v) => Math.max(20, v - 20)); setOffset(0); }} disabled={count <= 20} style={btn}>＋ 放大</button><button type="button" aria-label="縮小K棒" onClick={() => { setCount((v) => Math.min(120, v + 20)); setOffset(0); }} disabled={count >= 120} style={btn}>− 縮小</button></div>
         <div className="text-[11px] leading-[17px]" style={{ color: COLORS.sub }}>{technical.advice.lines.map((s) => <p key={s}>{s}</p>)}{technical.notes.map((s) => <p key={s}>{s}</p>)}</div>
+        <div className="text-[11px] leading-[17px]" style={{ color: COLORS.sub }} aria-live="polite">{PS_RULES_NOTE}{res.trader?.holding ? ` 末筆規則參考持有中，起點 ${psPrice(res.trader.holding.price)}。` : ""}{res.trader?.points?.slice(-4).map((p) => <p key={`${p.i}-${p.side}`}>{p.t} {p.side === "buy" ? "買點參考" : "賣點參考"} {psPrice(p.price)}・{p.reasons.join("、")}</p>)}</div>
         <PatternForecastRate records={records} symbol={symbol} period={period} error={auditError} />
       </>}
       <div className="text-[11px] leading-[17px]" style={{ color: COLORS.sub }}>{globalThis.ZinfPattern.DISCLAIMER}{period !== "day" && globalThis.ZinfPattern.INTRADAY_NOTE}</div>
@@ -8129,11 +8317,18 @@ function PatternSignalCard({ holdings }) {
         const raw = d.bars[sym];
         if (!Array.isArray(raw) || !raw.length) continue;
         // 今天那根 13:40 前還沒收完，先不算
-        out[sym] = P.analyze(raw, { dropLast: raw[raw.length - 1]?.day === day && minute < 820 });
+        const dropLast = raw[raw.length - 1]?.day === day && minute < 820;
+        const r = P.analyze(raw, { dropLast });
+        const ind = psIndicators(r.bars, [], r.exDays || []);
+        const hist = r.ok ? P.analyze(raw, { dropLast, lookback: Infinity }).signals : [];
+        out[sym] = { ...r, ind, trader: psTraderPoints(r.bars, ind, { signals: hist, exDays: r.exDays || [] }) };
         continue;
       }
       const result = psIntradayResult(P, d, sym, Number(period), day, minute);
-      if (result) out[sym] = result;
+      if (result) {
+        const ind = psIndicators(result.bars, [], result.exDays || []);
+        out[sym] = { ...result, ind, trader: psTraderPoints(result.bars, ind, { signals: result.signals, from: result.sessionStart, exDays: result.exDays || [] }) };
+      }
     }
     return out;
   }, [ready, state, list, P, period]);
