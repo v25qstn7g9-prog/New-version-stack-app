@@ -185,32 +185,23 @@ export function mergeBar(rows, bar) {
 /**
  * 1 分鐘 K → N 分 K。以 09:00 為起點對齊（例如 5 分 K = 09:00、09:05 …）。
  * 每根的 samples 是它包含的 15 秒取樣總數，用來看資料密不密（缺漏時會偏低）。
- * 成交量：每列的量 = 這次累計量 − 上一列累計量。上一列不在同一根 K（或緊鄰的前一分鐘）、缺累計量、
- * 累計量變少，這一列的量就算不出來，整根 K 不給量（寧可空著，不把別根的量算進來）。
- * 當天第一列剛好是 09:00 時，量 = 累計量（含開盤集合競價）。第 9 格是已算好的量（封存的 5 分 K 轉回來用）。
+ * 成交量：每根 K 的量 = 這根最後一筆累計量 − 這根開始前最後一筆累計量（中間偶爾漏一分鐘沒關係，累計量會補上）。
+ * 開始前那筆要在這根的前一分鐘；當天第一根 09:00 沒有前一筆時，量 = 這根的累計量（含開盤集合競價）。
+ * 已收完的 K，最後一筆累計量要在這根最後一分鐘，不然尾端的量會算到下一根（下一根也就因為開始前那筆太早而不給量）。
+ * 累計量變少（資料異常）也不給量。算不出來就不給量，寧可空著。封存的 5 分 K 轉回來時第 9 格是已算好的量，直接加總，有一根沒量整根就不給。
  */
-export function minuteVolume(row, prev, barStart) {
-  if (row.length > 8) return Number.isFinite(row[8]) && row[8] >= 0 ? row[8] : null;
-  const cum = row[7];
-  if (!Number.isFinite(cum) || cum < 0) return null;
-  if (!prev) return labelToMinute(row[0]) === OPEN_MINUTE ? cum : null;
-  if (!Number.isFinite(prev.cum) || prev.minute < barStart - 1 || cum < prev.cum) return null;
-  return cum - prev.cum;
-}
-
 export function aggregateBars(rows, interval) {
   const out = [];
   let cur = null;
-  let prev = null;
-  for (const row of rows || []) {
+  let lastCum = null;
+  const list = (rows || []).filter((row) => Number.isFinite(labelToMinute(row[0])));
+  for (const row of list) {
     const [label, o, h, l, c, n, m = 1] = row;
     const minute = labelToMinute(label);
-    if (!Number.isFinite(minute)) continue;
     const start = OPEN_MINUTE + Math.floor((minute - OPEN_MINUTE) / interval) * interval;
-    const vol = minuteVolume(row, prev, start);
-    prev = { minute, cum: row[7] };
     if (!cur || cur.startMinute !== start) {
-      cur = { startMinute: start, time: minuteToLabel(start), open: o, high: h, low: l, close: c, samples: n, minutes: m, volume: vol };
+      cur = { startMinute: start, time: minuteToLabel(start), open: o, high: h, low: l, close: c, samples: n, minutes: m,
+        base: lastCum && lastCum.minute >= start - 1 ? lastCum.cum : null, end: null, bad: false, given: row.length > 8 ? 0 : null };
       out.push(cur);
     } else {
       cur.high = Math.max(cur.high, h);
@@ -218,10 +209,26 @@ export function aggregateBars(rows, interval) {
       cur.close = c;
       cur.samples += n;
       cur.minutes += m;
-      cur.volume = cur.volume == null || vol == null ? null : cur.volume + vol;
+    }
+    if (row.length > 8) {
+      cur.given = cur.given == null || !Number.isFinite(row[8]) || row[8] < 0 ? null : cur.given + row[8];
+      continue;
+    }
+    if (Number.isFinite(row[7]) && row[7] >= 0) {
+      if (cur.base == null && !lastCum && minute === OPEN_MINUTE) cur.base = 0;
+      if (lastCum && row[7] < lastCum.cum) cur.bad = true;
+      cur.end = { minute, cum: row[7] };
+      lastCum = { minute, cum: row[7] };
     }
   }
-  return out.map(({ startMinute, volume, ...bar }) => (volume == null ? bar : { ...bar, volume }));
+  return out.map(({ startMinute, base, end, bad, given, ...bar }, i) => {
+    let volume = given;
+    if (volume == null && !bad && base != null && end && end.cum >= base) {
+      const closed = i < out.length - 1;
+      if (!closed || end.minute === startMinute + interval - 1) volume = end.cum - base;
+    }
+    return volume == null ? bar : { ...bar, volume };
+  });
 }
 
 // ── 取價 ────────────────────────────────────────────────
