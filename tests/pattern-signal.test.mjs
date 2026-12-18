@@ -395,7 +395,7 @@ test('今天第一根分K還沒收完時，繼續顯示最近交易日', async (
 
 // ---- 形態圖：進場／出場與座標（從 app.jsx 取出 <pattern-view> 純函式）----
 const viewSrc = jsx.slice(jsx.indexOf('// <pattern-view>'), jsx.indexOf('// </pattern-view>'));
-const V = new Function(`${viewSrc}; return { psTrade, psChartGeometry, psStats, psNiceTicks, psSides, psPctText, PS_SIZE, PS_PAD, PS_EXIT_REASON };`)();
+const V = new Function(`${viewSrc}; return { psTrade, psChartGeometry, psStats, psNiceTicks, psSides, psPctText, PS_SIZE, PS_PAD, PS_EXIT_REASON, psSma, psEma, psIndicators, psTraderPoints, psFullWindow, psFullGeometry, PS_FULL_SPAN, PS_MACD_WARM, PS_KD_WARM };`)();
 const bull = (after) => { const r = P.analyze(toBars(pennant(after))); return { r, s: r.signals.find((x) => x.e === BREAK_I) }; };
 
 test('進場＝突破那根收盤；之後先碰到測量目標就是達標出場', () => {
@@ -495,7 +495,7 @@ test('圖的座標：盤中從當天第一根起畫；形成中的邊線延伸�
 
 test('App：每個形態都直接畫圖，K 棒台股配色，標旗桿、旗面、進出場、目標與失效參考', () => {
   const ui = jsx.slice(jsx.indexOf('// <pattern-signal-ui>'), jsx.indexOf('// </pattern-signal-ui>'));
-  assert.match(ui, /\{sig && <div className="px-2 pb-1"><PatternChart res=\{res\} sig=\{sig\} name=\{name\} \/><\/div>\}/, '不用點開就有圖');
+  assert.match(ui, /\{sig && <div className="px-2 pb-1"><PatternChart res=\{res\} sig=\{sig\} name=\{name\} onOpen=\{\(\) => setFull\(sym\)\} \/><\/div>\}/, '不用點開就有圖，點圖開完整 K 線圖');
   assert.match(ui, /d === "up" \? COLORS\.gain : d === "down" \? COLORS\.loss/, '收紅跌綠');
   for (const w of ['旗桿', '三角旗', '旗形', '測量目標', '失效參考', '上緣', '下緣', '潛在', '風險', '結果', '收漲', '收跌', '放大圖表', '關閉']) assert.ok(ui.includes(w), w);
   assert.deepEqual(V.PS_EXIT_REASON, { target: '達標', failed: '失效', open: '持有中' });
@@ -506,9 +506,9 @@ test('App：每個形態都直接畫圖，K 棒台股配色，標旗桿、旗面
   assert.doesNotMatch(ui, /AreaChart/, '改用自己畫的 SVG，不多加圖表套件');
 });
 
-test('買賣標示：看漲先買後賣，看跌先賣後買回', () => {
-  assert.deepEqual(V.psSides({ dir: 'bull' }), { open: '買', close: '賣' });
-  assert.deepEqual(V.psSides({ dir: 'bear' }), { open: '賣', close: '買回' });
+test('形態事件改叫突破／跌破／出場，「買／賣」只留給買點參考與賣點參考', () => {
+  assert.deepEqual(V.psSides({ dir: 'bull' }), { open: '突破', close: '出場' });
+  assert.deepEqual(V.psSides({ dir: 'bear' }), { open: '跌破', close: '出場' });
 });
 
 test('價格軸刻度：整數倍、落在範圍內', () => {
@@ -550,4 +550,147 @@ test('放大圖：同一套座標換尺寸，刻度變多、K 棒還在畫面內
   assert.ok(big.candles.every((c) => c.x > 0 && c.x < big.right));
   assert.ok(big.span.x0 < big.entry.x, '形態期間底色從旗桿起點開始');
   assert.ok(small.priceTicks.every((tk) => tk.y >= V.PS_PAD.t - 1e-9 && tk.y <= small.bottom + 1e-9));
+});
+
+// ---- 完整 K 線圖：均線、MACD、KD、買點參考／賣點參考 ----
+const flatBars = (n, c = 100) => Array.from({ length: n }, (_, i) => ({ t: `2026-11-${String(i + 1).padStart(2, '0')}`, open: c, high: c + 1, low: c - 1, close: c, volume: 1000 }));
+
+test('指標：SMA 前 n−1 根空著；EMA 從第一根收盤起算；平盤時 MACD 為 0、KD 停在 50', () => {
+  assert.deepEqual(V.psSma([1, 2, 3, 4, 5], 3), [null, null, 2, 3, 4]);
+  const e = V.psEma([10, 20], 3);
+  assert.equal(e[0], 10);
+  assert.equal(e[1], 15);
+  const ind = V.psIndicators(flatBars(40));
+  assert.equal(ind.ma[20][18], null);
+  assert.equal(ind.ma[20][19], 100);
+  assert.ok(ind.macd.dif.every((v) => Math.abs(v) < 1e-12));
+  assert.equal(ind.kd.k[7], null, 'KD 前 8 根空著');
+  assert.ok(ind.kd.k.slice(8).every((v) => Math.abs(v - 50) < 1e-9));
+  assert.equal(ind.macd.warmUntil, V.PS_MACD_WARM);
+});
+
+test('指標：前一天的分K只拿來暖機，結果長度只算今天，暖機根數扣掉', () => {
+  const pre = flatBars(20, 90), bars = flatBars(15, 100);
+  const ind = V.psIndicators(bars, pre);
+  assert.equal(ind.ma[5].length, 15);
+  assert.equal(ind.macd.dif.length, 15);
+  assert.equal(ind.ma[20][0], (19 * 90 + 100) / 20, 'MA20 第一根就接著前一天算');
+  assert.equal(ind.macd.warmUntil, V.PS_MACD_WARM - 20);
+  assert.equal(ind.kd.warmUntil, V.PS_KD_WARM - 20);
+});
+
+// 直接給指標值，測規則本身
+const fakeInd = (n, o = {}) => {
+  const fill = (v) => Array.from({ length: n }, (_, i) => (typeof v === 'function' ? v(i) : v));
+  return {
+    ma: { 5: fill(o.ma5 ?? 100), 10: fill(o.ma10 ?? 99.5), 20: fill(o.ma20 ?? 99) },
+    macd: { dif: fill(o.dif ?? ((i) => (i >= 22 ? 1 : -1))), dea: fill(0), warmUntil: o.macdWarm ?? 0 },
+    kd: { k: fill(o.k ?? 60), d: fill(o.d ?? 50), warmUntil: 0 },
+  };
+};
+
+test('買點參考：要有觸發，而且多方條件至少 3 項；附上理由', () => {
+  const bars = flatBars(30);
+  const r = V.psTraderPoints(bars, fakeInd(30));
+  assert.equal(r.points[0].side, 'buy');
+  assert.equal(r.points[0].i, 22);
+  assert.equal(r.points[0].price, 100);
+  assert.deepEqual(r.points[0].reasons, ['MACD 黃金交叉', '收盤在 MA20 上', 'MA5 在 MA10 上', 'MACD 多方', 'KD 多方']);
+  assert.deepEqual(r.holding, { i: 22, price: 100 }, '沒賣出就是持有中');
+  const two = V.psTraderPoints(bars, fakeInd(30, { ma5: 99, k: 40 }));
+  assert.equal(two.points.length, 0, '只有 2 項多方條件不出買點');
+  const noTrig = V.psTraderPoints(bars, fakeInd(30, { dif: 1 }));
+  assert.equal(noTrig.points.length, 0, '條件都對但沒有觸發也不出');
+});
+
+test('買點參考：指標暖機中、或盤中在當天第一根之前都不出點', () => {
+  const bars = flatBars(30);
+  assert.equal(V.psTraderPoints(bars, fakeInd(30, { macdWarm: 25 })).points.length, 0);
+  assert.equal(V.psTraderPoints(bars, fakeInd(30), { from: 23 }).points.length, 0);
+  assert.equal(V.psTraderPoints(flatBars(30), { ...fakeInd(30, { dif: (i) => (i >= 10 ? 1 : -1) }) }).points.length, 0, 'MA20 未滿 20 根前不出');
+});
+
+test('賣點參考：收盤跌破買點那根低點先出，理由只寫這一項；一買一賣輪流', () => {
+  const bars = flatBars(30);
+  bars[25] = { ...bars[25], close: 98.5, open: 99.5 };
+  const r = V.psTraderPoints(bars, fakeInd(30));
+  assert.deepEqual(r.points.map((p) => [p.side, p.i]), [['buy', 22], ['sell', 25], ['buy', 26]], '賣出後再站上 MA20 可以再買');
+  assert.deepEqual(r.points[1].reasons, ['跌破買點那根低點']);
+  assert.deepEqual(r.points[2].reasons.slice(0, 1), ['站上 MA20']);
+  assert.ok(!r.points[2].reasons.includes('收盤在 MA20 上'), '觸發已寫站上 MA20，不重複');
+  assert.equal(r.holding.i, 26);
+});
+
+test('賣點參考：形態買點碰到測量目標就記在目標價；跌破失效參考也出', () => {
+  const sig = { dir: 'bull', e: 22, breakClose: 100, failRef: 99.5, target: 103 };
+  const bars = flatBars(30);
+  bars[24] = { ...bars[24], high: 103.5 };
+  const ind = fakeInd(30, { dif: -1 });
+  const r = V.psTraderPoints(bars, ind, { signals: [sig] });
+  assert.equal(r.points[0].reasons[0], '形態突破');
+  assert.deepEqual([r.points[1].side, r.points[1].price, r.points[1].reasons], ['sell', 103, ['到測量目標']]);
+  const b2 = flatBars(30);
+  b2[23] = { ...b2[23], close: 99.2, open: 99.8 };
+  const r2 = V.psTraderPoints(b2, ind, { signals: [sig] });
+  assert.deepEqual(r2.points[1].reasons, ['跌破失效參考']);
+});
+
+test('賣點參考：轉弱觸發要配至少 2 項空方條件', () => {
+  const bars = flatBars(40);
+  // 22 買進；30 起 MACD 死叉，但只有 MACD 空方 1 項 → 不賣；加上 KD 空方 → 賣
+  const dif = (i) => (i >= 30 ? -1 : i >= 22 ? 1 : -1);
+  assert.equal(V.psTraderPoints(bars, fakeInd(40, { dif })).points.length, 1);
+  const r = V.psTraderPoints(bars, fakeInd(40, { dif, k: (i) => (i >= 30 ? 40 : 60) }));
+  assert.deepEqual(r.points[1].reasons, ['MACD 死亡交叉', 'KD 高檔死亡交叉', 'MACD 空方', 'KD 空方']);
+});
+
+test('完整圖範圍：預設最新幾根，有形態時延到旗桿起點前 3 根；往前翻時照使用者的位置', () => {
+  assert.deepEqual(V.psFullWindow(100, 60), { from: 40, to: 99 });
+  assert.deepEqual(V.psFullWindow(100, 60, { pole: { from: { i: 30 } } }), { from: 27, to: 99 });
+  assert.deepEqual(V.psFullWindow(100, 60, { pole: { from: { i: 30 } } }, 80), { from: 21, to: 80 });
+  assert.deepEqual(V.psFullWindow(10, 60), { from: 0, to: 9 });
+});
+
+test('完整圖座標：日K有量就有成交量層，盤中沒量就不畫；MACD／KD 可關', () => {
+  const bars = flatBars(40).map((b, i) => ({ ...b, close: 100 + i * 0.5, high: 101 + i * 0.5, low: 99 + i * 0.5, open: 100 + i * 0.5 - 0.2 }));
+  const ind = V.psIndicators(bars);
+  const size = { w: 800, h: 600 };
+  const g = V.psFullGeometry(bars, ind, { from: 0, to: 39, size, show: { macd: true, kd: true } });
+  assert.deepEqual(Object.keys(g.panes), ['main', 'vol', 'macd', 'kd']);
+  assert.ok(g.panes.main.bottom < g.panes.vol.top && g.panes.vol.bottom < g.panes.macd.top && g.panes.macd.bottom < g.panes.kd.top);
+  assert.ok(g.panes.kd.bottom <= size.h);
+  assert.equal(g.candles.length, 40);
+  assert.ok(g.candles.every((c) => c.highY >= g.panes.main.top && c.lowY <= g.panes.main.bottom));
+  assert.ok(g.ma.every((m) => m.d.startsWith('M')));
+  assert.ok(g.macd.warmX > 0, 'MACD 暖機區有標');
+  assert.equal(g.index(g.x(17)), 17, '游標位置換回 K 棒');
+  const noVol = bars.map((b) => ({ ...b, volume: undefined }));
+  const g2 = V.psFullGeometry(noVol, ind, { from: 0, to: 39, size, show: {} });
+  assert.deepEqual(Object.keys(g2.panes), ['main']);
+  assert.equal(g2.vol, undefined);
+});
+
+test('App：完整 K 線圖對話框，有週期與股票切換、指標開關、游標，買點參考／賣點參考與免責', () => {
+  const ui = jsx.slice(jsx.indexOf('// <pattern-signal-ui>'), jsx.indexOf('// </pattern-signal-ui>'));
+  assert.match(ui, /function PatternFullChart\(/);
+  assert.match(ui, /\{full && <PatternFullChart /);
+  assert.match(ui, /data-ps-full/);
+  for (const w of ['完整 K 線圖', 'MA5', 'MA10', 'MA20', '成交量', 'MACD(12,26,9)', 'KD(9,3,3)', '買點參考', '賣點參考', '持有中', '暖機中', '盤中分K只記價格，沒有成交量。', '較早', '較新']) assert.ok(ui.includes(w), w);
+  assert.match(ui, /onPeriod=\{pick\}/, '完整圖裡可切週期');
+  assert.match(ui, /onSym=\{setFull\}/, '完整圖裡可切股票');
+  assert.match(ui, /ArrowLeft/, '鍵盤可移游標');
+  assert.match(ui, /aria-live/);
+  assert.match(ui, /PS_RULES_NOTE/);
+  assert.ok(jsx.includes('規則沒有證明能賺錢'), '回測結果照實寫');
+  assert.doesNotMatch(ui, /停利|停損|下單|去交易/);
+  assert.ok((ui.match(/P\.DISCLAIMER/g) || []).length >= 2, '小卡與完整圖都固定顯示免責');
+});
+
+test('盤中讀取：15 分K 多抓一天前的分K給指標暖機，不影響形態判斷的資料', async () => {
+  const { get } = fakeGet(['2026-12-15', '2026-12-16', '2026-12-17']);
+  const r = await psLoadIntraday(get, '2026-12-17', '15', '0050');
+  assert.equal(r.prevDay, '2026-12-16');
+  assert.deepEqual(r.older.map((o) => o.day), ['2026-12-15']);
+  const r5 = await psLoadIntraday(fakeGet(['2026-12-16', '2026-12-17']).get, '2026-12-17', '5', '0050');
+  assert.deepEqual(r5.older, []);
 });
