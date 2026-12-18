@@ -725,3 +725,11 @@ test('除權息／分割那天的跳空不當賣點：持有中在前一根結�
   assert.ok(!r.points.some((p) => p.i === 26), '除權息當天不出點');
   assert.match(jsx, /psTraderPoints\(r\.bars, ind, \{ signals: hist, exDays: r\.exDays \|\| \[\] \}\)/);
 });
+
+test('盤中讀取：15 分K 多抓的暖機日請求失敗就不快取；真的沒資料照常快取', async () => {
+  const failed = await psLoadIntraday(fakeGet(['2026-12-15', '2026-12-16', '2026-12-17'], ['2026-12-15']).get, '2026-12-17', '15', '0050');
+  assert.equal(failed.prevDay, '2026-12-16');
+  assert.equal(failed.complete, false);
+  const none = await psLoadIntraday(fakeGet(['2026-12-16', '2026-12-17']).get, '2026-12-17', '15', '0050');
+  assert.equal(none.complete, true);
+});

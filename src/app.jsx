@@ -7654,7 +7654,9 @@ async function psLoadIntraday(get, day, period, enc, hasClosedBar = () => true) 
   for (const d of psPrevWeekdays(shown.day, 8)) {
     if (warm.length >= need) break;
     const j = await get(url(d)).catch(() => null);
-    if (j?.ok && j.found) warm.push({ day: d, bars: j.bars || {} });
+    // 暖機日請求失敗也不快取，下次再補；確實沒資料（found:false）就照常快取
+    if (!j?.ok) { complete = false; continue; }
+    if (j.found) warm.push({ day: d, bars: j.bars || {} });
   }
   if (!warm.length) return { ...base, complete: false, prev: {}, prevDay: null, older: [] };
   return { ...base, complete, prev: warm[0].bars, prevDay: warm[0].day, older: warm.slice(1) };
