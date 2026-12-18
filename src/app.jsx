@@ -8176,7 +8176,7 @@ function TechnicalPlot({ res, sig, technical, width = 360, compact = false, coun
       {[[g.highest, "高", -7], [g.lowest, "低", 14]].map(([p, label, dy]) => <text key={label} x={clampX(g.x(p.i))} y={labelY(g.y(p.price) + dy)} textAnchor={anchor(g.x(p.i))} {...txt}>{label} {psPrice(p.price)}</text>)}
       {g.timeTicks.map((p, i) => <text key={p.i} x={p.x} y={mainHeight - 4} textAnchor={i === 0 ? "start" : i === g.timeTicks.length - 1 ? "end" : "middle"} {...txt}>{psTick(p.t)}</text>)}
       {volume && <>
-        <text x={g.left} y={volume.top - 3} {...txt}>成交量 {Number.isFinite(bar.volume) ? bar.volume.toLocaleString("en-US") : "未提供"}</text>
+        <text x={g.left} y={volume.top - 3} {...txt}>成交量 {Number.isFinite(bar.volume) ? `${bar.volume.toLocaleString("en-US")} ${String(bar.t).includes(" ") ? "張" : "股"}` : "未提供"}</text>
         {g.volumeAvailable ? g.candles.filter((c) => Number.isFinite(c.volume)).map((c) => { const h = c.volume / Math.max(1, ...g.candles.map((x) => Number.isFinite(x.volume) ? x.volume : 0)) * (volume.bottom - volume.top); return <rect key={c.i} x={c.x - c.w / 2} y={volume.bottom - h} width={c.w} height={h} style={{ fill: color(c.dir) }} />; }) : <text x={g.left} y={volume.bottom - 4} {...txt}>盤中取樣來源未提供成交量，不補造量柱</text>}
       </>}
       {macd && <>
