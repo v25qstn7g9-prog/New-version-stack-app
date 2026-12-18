@@ -500,6 +500,7 @@ test('App：每個形態都直接畫圖，K 棒台股配色，標旗桿、旗面
   for (const w of ['旗桿', '三角旗', '旗形', '測量目標', '失效參考', '上緣', '下緣', '潛在', '風險', '結果', '收漲', '收跌', '放大圖表', '關閉']) assert.ok(ui.includes(w), w);
   assert.deepEqual(V.PS_EXIT_REASON, { target: '達標', failed: '失效', open: '持有中' });
   assert.match(ui, /role="dialog" aria-modal="true"/, '點圖放大是全螢幕對話框');
+  assert.match(ui, /portalSheet\(\s*<div role="dialog"/, "放大圖掛到 body，不被總覽分頁的 transform 與 overflow 裁切");
   assert.match(ui, /e\.key === "Escape"/);
   assert.match(ui, /P\.DISCLAIMER/, '免責仍固定顯示');
   assert.doesNotMatch(ui, /AreaChart/, '改用自己畫的 SVG，不多加圖表套件');
