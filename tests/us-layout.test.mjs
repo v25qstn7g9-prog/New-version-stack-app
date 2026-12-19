@@ -8,7 +8,7 @@ function select(props){
  const start=html.indexOf('function HoldingsWorkspace(');
  assert.ok(start>=0,'holdings workspace must select the visible market');
  const code=html.slice(start,html.indexOf('  return (',start))+'return {activeMarket,visibleHoldings};}';
- const ctx=vm.createContext({isTaiwanSymbol:s=>/^\d/.test(s)});
+ const ctx=vm.createContext({useMemo:fn=>fn(),isTaiwanSymbol:s=>/^\d/.test(s)});
  vm.runInContext(code,ctx);return ctx.HoldingsWorkspace(props);
 }
 const holdings=[{id:'tw',symbol:'0050'},{id:'us',symbol:'VOO',current:3.81853}];

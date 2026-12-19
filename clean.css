@@ -697,3 +697,31 @@ html.za-clean .premium-ai-launcher.za-ai-cat:focus-visible{outline:2px solid var
   html.za-clean [data-forma-theme="portfolio"] .forma-composer-chev svg{transition:transform .18s ease,background-color .18s ease}
   html.za-clean [data-forma-theme="portfolio"] .premium-tabbar button>span:first-child{transition:background-color .15s ease}
 }
+
+@media (max-width:767px){
+/* 持股進度：圖例與標的共用色標，損益仍只使用漲跌色。 */
+.premium-tab-holdings .holding-market{min-height:44px}
+.premium-tab-holdings .forma-alloc-donut{position:relative}
+.holding-count{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;gap:2px;font-weight:700;color:var(--z-text);pointer-events:none}
+.holding-count small{font-size:11px;color:var(--z-sub)}
+html.za-clean [data-forma-theme="portfolio"] .premium-tab-holdings .space-y-3>div.holding-record.rounded-xl{
+  margin-top:12px!important;padding:8px 12px 12px!important;border:1px solid var(--c-line)!important;border-radius:14px!important;
+  background:var(--c-card)!important;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.holding-record .holding-ticker{display:inline-flex;align-items:center;gap:6px;letter-spacing:.02em}
+.holding-ticker::before{content:"";width:4px;height:16px;border-radius:4px;background:var(--holding-color)}
+.holding-record .holding-action{border-radius:50%}
+.holding-record .holding-shares,.holding-record .holding-trade-average{flex-wrap:wrap;gap:4px 8px}
+.holding-record .holding-trade-average>span{max-width:100%}
+html.za-clean [data-forma-theme="portfolio"] .holding-record .forma-holding-key{
+  padding:9px 10px;margin:2px 0 10px;border-radius:10px;background:color-mix(in srgb,var(--c-accent) 6%,transparent);gap:6px}
+html.za-clean [data-forma-theme="portfolio"] .holding-record .forma-holding-key b{white-space:normal;overflow-wrap:anywhere}
+.holding-record .holding-meter{margin-top:9px}
+@media(prefers-reduced-motion:no-preference){
+  .holding-record .holding-meter>div{transform-origin:left;animation:holding-progress .38s ease-out;transition:width .28s ease}
+  .holding-record .forma-holding-key{animation:holding-refresh .48s ease-out}
+  .holding-record .holding-action,.holding-market{transition:transform .14s ease,background-color .18s ease}
+  .holding-record .holding-action:active,.holding-market:active{transform:scale(.94)}
+}
+@keyframes holding-progress{from{transform:scaleX(0)}to{transform:scaleX(1)}}
+@keyframes holding-refresh{from{box-shadow:inset 0 0 0 1px var(--z-gold)}to{box-shadow:inset 0 0 0 1px transparent}}
+}
