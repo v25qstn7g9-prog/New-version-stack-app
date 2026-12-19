@@ -4270,7 +4270,7 @@ function LivePricePanel({ onGoHoldings, holdings, usLive, onFillDailyTw, yesterd
               const dayAmount = Math.sign(dayValue) * Math.round(Math.abs(dayValue));
               const showDay = r.value != null && r.prevCloseOk && !r.quoteIsStale && !r.isFromCache && (r.isUS || !marketClosedNow);
               const tone = showDay ? pnlTone(r.chg) : COLORS.sub;
-              const rowSpark = withLive(sparkFor(r.symbol), r.quoteIsStale || r.isFromCache ? null : r.price);
+              const rowSpark = open ? withLive(sparkFor(r.symbol), r.quoteIsStale || r.isFromCache ? null : r.price) : [];
               return (
               <div key={r.id} className="live-quote-row">
                 <button type="button" className="live-q-sum" onClick={() => toggleRow(r.id)} aria-expanded={open}>
@@ -4281,7 +4281,7 @@ function LivePricePanel({ onGoHoldings, holdings, usLive, onFillDailyTw, yesterd
                   <span data-live-amount>{r.value == null ? "—" : nf(r.value)}</span>
                   <span style={{ color: showDay ? pnlTone(dayAmount) : COLORS.sub }}>
                     {showDay ? <>
-                      <span data-live-amount>{markSigned(dayAmount, signedNf(dayAmount))}</span>
+                      <span data-live-amount key={dayAmount} className="quote-change">{markSigned(dayAmount, signedNf(dayAmount))}</span>
                       <small>{signedPct(r.chgPct)}</small>
                     </> : stalePending ? uiText("待更新") : "—"}
                   </span>
@@ -7206,7 +7206,7 @@ function DashboardCollapsibleSection({ storageKey, title, subtitle, children, de
           <UiLabel zh={open ? "收起" : "展開"} /><ExpandChevron open={open} />
         </div>
       </button>
-      {open && <div className="mt-2">{children}</div>}
+      {open && <div className="mt-2 dashboard-reveal">{children}</div>}
     </div>
   );
 }
@@ -8258,6 +8258,14 @@ function PatternEvidence({ res, sig }) {
   const trend = !Number.isFinite(ma) ? "MA20 暖機中" : close === ma ? "貼近 MA20" : close > ma ? "收在 MA20 上方" : "收在 MA20 下方";
   return <div data-pattern-evidence className="rounded-lg px-2 py-2 text-[11px] leading-[17px]" style={{ background: COLORS.panel, color: COLORS.sub }}>
     <b style={{ color: COLORS.text }}>{state.label} · {res.bars[i].t}</b>
+    {Number.isFinite(sig.converge) && <div className="pattern-width">
+      <svg width="58" height="26" viewBox="0 0 58 26" aria-hidden="true">
+        <path d={`M2 3 L56 ${3 + 10 * sig.converge} V${23 - 10 * sig.converge} L2 23 Z`} fill="currentColor" fillOpacity=".12" />
+        <path d={`M2 3 L56 ${3 + 10 * sig.converge} M2 23 L56 ${23 - 10 * sig.converge}`} stroke="currentColor" strokeWidth="1.6" pathLength="1" />
+      </svg>
+      <div><b>{sig.converge > 0 ? "旗面收斂" : sig.converge < 0 ? "旗面擴張" : "旗面等寬"} {Math.round(Math.abs(sig.converge) * 100)}%</b>
+        <div style={{ color: COLORS.sub }}>上下緣間距變化，非突破機率</div></div>
+    </div>}
     <div>{state.note}</div>
     {res.bars.slice(sig.start, -2).some(b => b.partial) && <div>早期取樣不全，高低價可能有偏差。</div>}
     <div>{trend} · {sig.volume || (sig.breakClose == null ? "尚無突破量" : "突破量資料不足")}</div>
@@ -8272,7 +8280,7 @@ function TechnicalForecast({ forecast, sig }) {
       <div className="rounded-lg px-2 py-1.5" style={{ border: `1px dashed ${COLORS.sub}` }}><b style={{ color: COLORS.text }}>◇ 預測賣點 {psPrice(forecast.sellPrice)}</b><div>{forecast.sellReason}</div></div>
     </div>
     <div>{forecast.source === "pattern" ? `形態測量目標／失效參考 ${psPrice(forecast.riskPrice)}` : "依最近最多 20 根已收完 K 棒的支撐／壓力估計"}・截至 {forecast.asOf}</div>
-    <div>虛線／◇ 是尚未確認的條件預測，● 標示歷史形態事件，▲ 標示規則買賣點；不代表一定觸及、成交或獲利。</div>
+    <div>◇ 條件預測　● 形態事件　▲ 規則參考<br />觸價不代表成交或獲利。</div>
   </div>;
 }
 // 命中率＋自動修正結果。每次打開重算，只放記憶體。
@@ -8285,15 +8293,21 @@ function PatternHitRate({ tune, period }) {
   const pct = (x) => (x.rate == null ? "—（0 筆）" : `${x.rate.toFixed(1)}%（${x.win}/${x.n}）`);
   const avg = (x) => (x.avg == null ? "" : `・平均 ${x.avg >= 0 ? "+" : ""}${x.avg.toFixed(2)}%`);
   const { base, use, pick, params } = tune;
-  const span = period === "day" ? `${tune.first}～${tune.last}` : `近 ${tune.units} 個交易日`;
+  const span = !tune.units ? "歷史資料不足" : period === "day" ? `${tune.first}～${tune.last}` : `近 ${tune.units} 個交易日`;
   return <div data-hit-rate className="rounded-lg px-2 py-2 text-[11px] leading-[17px]" style={box}>
-    <div className="font-bold" style={{ color: COLORS.text }}>買賣點參考命中率・{label}・{span}・所有台股持股合計</div>
-    <div className="mono">{tune.changed ? "修正後" : "目前門檻"} {pct(use.all)}{avg(use.all)}</div>
+    <details className="pattern-summary">
+      <summary><span>台股買賣點參考命中率 · {label}{tune.changed ? " · 已調整" : ""}<strong>{use.all.n ? pct(use.all) : "尚無已結算樣本"}</strong></span></summary>
+      <div>
+      <div>{span}・所有台股持股合計{avg(use.all)}</div>
     {tune.changed
       ? <div>自動修正：買點多方條件 {base.params.minUp}→{params.minUp} 項、賣點空方條件 {base.params.minWeak}→{params.minWeak} 項。驗證期命中率 {pct(base.valid)} → {pct(use.valid)}；預設門檻全期 {pct(base.all)}{avg(base.all)}。</div>
       : <div>維持預設門檻（多方 {params.minUp} 項、空方 {params.minWeak} 項）：{tune.reason}{pick && pick !== base && pick.valid.n ? `（候選多方 ${pick.params.minUp}／空方 ${pick.params.minWeak} 項，驗證期 ${pct(pick.valid)}，預設 ${pct(base.valid)}）` : ""}。</div>}
     <div>命中＝賣點參考價高於買點參考價，未計手續費與稅；{period === "day" ? "最後仍持有中的不計。" : "當天收盤還持有的以收盤價結算。"}前 2/3 期間挑門檻、後 1/3 驗證，跨期交易只計入全期，驗證期較好才換；每次打開重算，不另存。</div>
     <div>先前回測這套規則沒有優勢，自動修正可能只是貼合過去的雜訊。{use.all.n < 30 ? "樣本不足 30 筆，請勿由命中率推論成效。" : ""}{tune.missing ? `有 ${tune.missing} 天的資料沒抓到，已略過。` : ""}</div>
+      </div>
+    </details>
+    {use.all.n > 0 && use.all.n < 30 && <div>少於 30 筆，樣本有限</div>}
+    {!!tune.missing && <div>缺少 {tune.missing} 天資料</div>}
   </div>;
 }
 function PatternForecastRate({ records, symbol, period, error }) {
@@ -8302,9 +8316,11 @@ function PatternForecastRate({ records, symbol, period, error }) {
   return <div data-forecast-rate className="rounded-lg px-2 py-2 text-[11px] leading-[17px]" style={{ border: `1px solid ${COLORS.panelBorder}`, color: COLORS.sub }}>
     <div className="font-bold" style={{ color: COLORS.text }}>預測觸價命中率・{period === "day" ? "日K" : `${period} 分K`}・本機近 500 筆</div>
     <div className="mono">買點 {text(stats.buy)}　賣點 {text(stats.sell)}</div>
-    <div>待驗證 {stats.total.pending} 項・資料缺漏 {stats.total.missing} 項（均排除命中率分母）</div>
+    <div>待驗證 {stats.total.pending} 項・資料缺漏 {stats.total.missing} 項（不計入命中率）</div>
+    <details className="pattern-summary"><summary>觸價判定與儲存方式</summary><div>
     <div>{period === "day" ? "日K觀察後續 5 根完整 K 棒。" : `${period} 分K觀察後續 ${period === "5" ? 6 : 4} 根完整 K 棒，至當日 13:30 止。`}僅核對原預測價是否觸及，不代表成交或獲利。</div>
     <div>啟用後才開始記錄，開啟此區時核對；僅存本機，清除網站資料會遺失。除權息影響及缺漏資料不計。{stats.total.n < 20 ? "樣本不足 20 項，請勿由命中率推論成效。" : ""}</div>
+    </div></details>
     {error && <div role="alert" style={{ color: COLORS.text }}>預測紀錄暫時無法讀寫，尚未保證儲存；圖表仍可查看。</div>}
   </div>;
 }
