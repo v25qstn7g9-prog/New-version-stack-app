@@ -142,3 +142,11 @@ test('App：命中率在卡片與完整圖都顯示，門檻套到買賣點參�
   assert.doesNotMatch(panel + histCode, /localStorage|method:\s*"POST"/, '不另存、不寫入');
   assert.doesNotMatch(ui, /停利|停損|下單|去交易/);
 });
+
+test('跨越驗證切點才出場的收益不能用於挑門檻',()=>{
+  const rows=V.psClosedTrades([], [{side:'buy',price:100,t:'2026-01-01'},{side:'sell',price:110,t:'2026-02-01'}]);
+  const {base}=V.psTune(()=>rows,'2026-02-01');
+  assert.equal(base.all.n,1);
+  assert.equal(base.train.n,0);
+  assert.equal(base.valid.n,0);
+});
