@@ -558,6 +558,30 @@ html.za-clean .premium-ai-launcher.za-ai-cat:is(:hover,:active,:focus-visible){o
 .za-ai-cat .za-ai-cat-svg{display:block;overflow:visible}
 /* 鍵盤焦點外框（貓咪外面一圈，深淺色都看得到） */
 html.za-clean .premium-ai-launcher.za-ai-cat:focus-visible{outline:2px solid var(--c-accent)!important;outline-offset:3px}
+/* 總覽與圖表：位置固定，只在使用者操作或數值變化時提示。 */
+.pattern-summary summary{min-height:44px;display:flex;align-items:center;justify-content:space-between;gap:8px;cursor:pointer;list-style:none;color:var(--z-text)}
+.pattern-summary summary::-webkit-details-marker{display:none}
+.pattern-summary summary::after{content:"";flex:none;width:7px;height:7px;margin-right:6px;border:solid var(--z-sub);border-width:0 1.5px 1.5px 0;transform:rotate(45deg)}
+.pattern-summary[open] summary::after{transform:rotate(225deg)}
+.pattern-summary summary strong{display:block;color:var(--z-gold);font-variant-numeric:tabular-nums}
+.pattern-summary summary:focus-visible{outline:2px solid var(--z-gold);outline-offset:2px}
+.pattern-summary[open]>div{border-top:1px solid var(--z-line);padding:8px 0 4px}
+.pattern-summary[open]>div>div+div{margin-top:6px}
+.pattern-width{display:flex;align-items:center;gap:12px;margin:7px 0;padding:7px 9px;border-radius:8px;color:var(--z-gold);background:color-mix(in srgb,var(--z-gold) 7%,transparent)}
+.pattern-width svg{flex:none}
+[data-pattern-signal] [role="group"] button[aria-pressed="true"]{background:color-mix(in srgb,var(--z-gold) 10%,transparent)!important}
+@media (prefers-reduced-motion:no-preference){
+  .pattern-summary summary::after,.forma-expand-card .forma-chevron{transition:transform .2s ease}
+  .pattern-summary[open]>div,.dashboard-reveal,.live-q-detail,.forma-composer-body{animation:za-reveal .21s ease-out}
+  .pattern-width path[stroke]{stroke-dasharray:1;animation:za-trace .42s ease-out}
+  .live-q-sum .quote-change{animation:za-quote .48s ease-out;border-radius:4px}
+  .premium-tabbar button[data-active="true"] svg,[data-pattern-signal] button[aria-pressed="true"]{animation:za-select .24s ease-out}
+}
+@keyframes za-trace{from{stroke-dashoffset:1}to{stroke-dashoffset:0}}
+@keyframes za-reveal{from{opacity:.55;transform:translateY(4px)}to{opacity:1;transform:none}}
+@keyframes za-select{0%{transform:scale(.95)}60%{transform:scale(1.025)}100%{transform:none}}
+@keyframes za-quote{from{background:color-mix(in srgb,currentColor 14%,transparent)}to{background:transparent}}
+
 /* ════ 手機版面 2026-11-12（依 stack-app-fable52-design-v2 設計稿；只在 ≤767px，只改外觀與排列）════
    ≥768px 一律不套用（維持 #86 現況）。顏色全部沿用既有變數（--c-card／--c-line／--c-accent／--c-btn…），
    深色模式自動換成對應值；淡藍底 --forma-m-tint 由重點色混卡片色算出，淺色／深色各一組。
