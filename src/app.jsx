@@ -7975,7 +7975,7 @@ function psTraderPoints(bars, ind, { signals = [], from = 0, exDays = [], minUp 
 // 命中率與自動修正（使用者 12-18「同時記憶命中率，同時有自動修正功能」）。每次打開重算，不另存。
 // 命中＝賣點參考價高於買點參考價（未計手續費與稅）。盤中歷史日收盤時還沒賣出就以當天收盤結算；日K最後仍持有中的不計。
 // 自動修正只動兩個門檻：買點要幾項多方條件（2～4，預設 3）、賣點要幾項空方條件（1～3，預設 2）。
-// 前 2/3 期間挑門檻、後 1/3 驗證：挑中的在前段至少 30 筆、驗證期兩者各至少 10 筆，
+// 前 2/3 期間挑門檻、後 1/3 驗證，跨期交易只計入全期：挑中的在前段至少 30 筆、驗證期兩者各至少 10 筆，
 // 而且驗證期命中率較高、平均報酬不比預設差才換，否則維持預設。先前回測沒有優勢，換了也可能只是貼合雜訊。
 const PS_TUNE_GRID = [2, 3, 4].flatMap((minUp) => [1, 2, 3].map((minWeak) => ({ minUp, minWeak })));
 const PS_TUNE_MIN = { train: 30, valid: 10 };
@@ -7986,7 +7986,7 @@ function psClosedTrades(bars, points, settle = false) {
     const q = points[j + 1];
     const exit = q ? q.price : settle ? bars.at(-1)?.close : null;
     if (!Number.isFinite(exit) || !(p.price > 0)) return;
-    out.push({ t: p.t, entry: p.price, exit, ret: (exit - p.price) / p.price * 100, win: exit > p.price });
+    out.push({ t: p.t, exitTime: q?.t ?? bars.at(-1)?.t ?? p.t, entry: p.price, exit, ret: (exit - p.price) / p.price * 100, win: exit > p.price });
   });
   return out;
 }
@@ -8000,7 +8000,7 @@ function psTune(trial, cut, { base = PS_RULE_DEFAULT, grid = PS_TUNE_GRID, min =
   const same = (a, b) => a.minUp === b.minUp && a.minWeak === b.minWeak;
   const row = (params) => {
     const trades = trial(params);
-    return { params, all: psHitStats(trades), train: psHitStats(trades.filter((x) => cut != null && x.t < cut)), valid: psHitStats(trades.filter((x) => cut != null && x.t >= cut)) };
+    return { params, all: psHitStats(trades), train: psHitStats(trades.filter((x) => cut != null && x.t < cut && (x.exitTime ?? x.t) < cut)), valid: psHitStats(trades.filter((x) => cut != null && x.t >= cut)) };
   };
   const rows = grid.map(row);
   const baseRow = rows.find((r) => same(r.params, base)) || row(base);
@@ -8125,6 +8125,30 @@ function psFullGeometry(bars, ind, { from, to, size, show = {}, sig = null, trad
 // </pattern-view>
 // <technical-chart-view>
 // 圖和形態事件分開：沒有旗形也能顯示真實 K 棒。預測只使用畫面截止時間之前的資料。
+// 只讀截至當下的收盤。突破線固定在事件當根，後續不能用移動邊線放寬確認。
+function tcEvidence(bars, sig) {
+  if (!sig) return null;
+  const bull = sig.dir === "bull", side = bull ? "上" : "下";
+  const level = sig.boundary ?? sig.breakLevel, latest = bars.at(-1);
+  const result = (label, note, active = false) => ({ label, note, active });
+  if (sig.reachedDay) return result("已達標", `${sig.reachedDay} 已碰到原目標，等待新形態。`);
+  if (sig.exCut) return result("已中止", "遇到除權息或分割，舊價位停止追蹤。");
+  if (sig.status === "failed") return result("已失效", sig.failReason === "timeout" ? "整理逾時，等待新形態。" : "收盤越過失效價，停止追蹤原目標。");
+  if (sig.interval) {
+    const first = Math.max(0, sig.start ?? sig.e);
+    const minute = b => Number(b.t.slice(11, 13)) * 60 + Number(b.t.slice(14));
+    if (bars.slice(-2).some(b => b.partial) || bars.slice(first).some((b, i) => i && minute(b) - minute(bars[first+i-1]) !== sig.interval))
+      return result("取樣不足", "形態期間有缺棒或最近兩根取樣不全，暫停原預測。");
+  }
+  if (sig.status === "forming") return result("形成中", `收盤須越過${side}緣 ${psPrice(level)} 與波動緩衝，再觀察下一根。`, true);
+  const beyond = b => bull ? b.close > level : b.close < level;
+  if (!latest || !Number.isFinite(level) || !bars[sig.e]) return result("資料不足", "缺少突破棒或邊線價。");
+  if (!beyond(latest)) return result("退回旗面", `收盤未守在 ${psPrice(level)} ${side}方，暫停原預測。`);
+  if (bars.length - 1 === sig.e || !beyond(bars.at(-2))) return result("待確認", `等下一根收盤仍在 ${psPrice(level)} ${side}方，再確認延續。`);
+  const gap = Math.abs(latest.close - sig.failRef), left = (sig.target - latest.close) * (bull ? 1 : -1);
+  if (!(gap > 0 && left > 0)) return result("待重估", "價格已離開原觀察區間。");
+  return result(bull ? "站穩上緣" : "跌破延續", `連兩根收在 ${psPrice(level)} ${side}方。距目標 ${psPrice(left)}，距失效 ${psPrice(gap)}，空間比 ${(left / gap).toFixed(2)} 倍。`, true);
+}
 function tcForecast(bars, sig, exDays = []) {
   if (!Array.isArray(bars) || bars.length < 9) return null;
   const asOf = bars[bars.length - 1].t;
@@ -8133,13 +8157,15 @@ function tcForecast(bars, sig, exDays = []) {
   bars.forEach((b, i) => { if (ex.has(i) || ex.has(b.t) || (ex.has(b.t.slice(0, 10)) && (!i || bars[i - 1].t.slice(0, 10) !== b.t.slice(0, 10)))) start = Math.max(start, i); });
   const recent = bars.slice(start);
   if (recent.length < 9) return null;
-  if (sig && !sig.exCut && sig.status !== "failed" && [sig.breakLevel, sig.failRef, sig.target].every(Number.isFinite)) {
+  if (sig && !tcEvidence(bars, sig).active) return null;
+  if (sig && [sig.breakLevel, sig.failRef, sig.target].every(Number.isFinite)) {
     const bull = sig.dir === "bull";
     return { source: "pattern", asOf, confirmed: false,
       buyPrice: bull ? sig.breakLevel : sig.target, sellPrice: bull ? sig.target : sig.breakLevel, riskPrice: sig.failRef,
-      buyReason: bull ? "收完 K 棒突破旗面上緣，或回測突破區止跌後再觀察" : "看跌測量目標附近觀察是否止跌，尚未確認買回",
-      sellReason: bull ? "接近形態測量目標時觀察轉弱；跌破失效參考則取消原假設" : "收完 K 棒跌破旗面下緣後才確認" };
+      buyReason: bull ? "觀察上緣突破後回測能否止跌" : "看跌測量目標附近觀察是否止跌，尚未確認買回",
+      sellReason: bull ? "接近形態測量目標時觀察轉弱；跌破失效參考則取消原假設" : "觀察跌破下緣後反彈是否受阻" };
   }
+  if (recent.at(-1).partial) return null;
   const buyPrice = Math.min(...recent.map((b) => b.low)), sellPrice = Math.max(...recent.map((b) => b.high));
   if (!(sellPrice > buyPrice)) return null;
   return { source: "range", asOf, confirmed: false, buyPrice, sellPrice, riskPrice: buyPrice,
@@ -8225,7 +8251,20 @@ function tcPath(points) {
   let move = true;
   return points.map((p) => { if (!p) { move = true; return ""; } const cmd = move ? "M" : "L"; move = false; return `${cmd}${p.x.toFixed(2)},${p.y.toFixed(2)}`; }).join(" ");
 }
-function TechnicalForecast({ forecast }) {
+function PatternEvidence({ res, sig }) {
+  const state = tcEvidence(res.bars, sig);
+  if (!state) return null;
+  const i = res.bars.length - 1, ma = res.ind?.ma[20][i], close = res.bars[i].close;
+  const trend = !Number.isFinite(ma) ? "MA20 暖機中" : close === ma ? "貼近 MA20" : close > ma ? "收在 MA20 上方" : "收在 MA20 下方";
+  return <div data-pattern-evidence className="rounded-lg px-2 py-2 text-[11px] leading-[17px]" style={{ background: COLORS.panel, color: COLORS.sub }}>
+    <b style={{ color: COLORS.text }}>{state.label} · {res.bars[i].t}</b>
+    <div>{state.note}</div>
+    {res.bars.slice(sig.start, -2).some(b => b.partial) && <div>早期取樣不全，高低價可能有偏差。</div>}
+    <div>{trend} · {sig.volume || (sig.breakClose == null ? "尚無突破量" : "突破量資料不足")}</div>
+  </div>;
+}
+function TechnicalForecast({ forecast, sig }) {
+  if (!forecast && sig) return null;
   if (!forecast) return <div className="text-[11px] leading-[17px]" style={{ color: COLORS.sub }}>樣本不足，先看 K 棒；暫不預測買賣價位。</div>;
   return <div data-technical-forecast className="space-y-1 text-[11px] leading-[17px]" style={{ color: COLORS.sub }}>
     <div className="grid grid-cols-2 gap-2">
@@ -8233,7 +8272,7 @@ function TechnicalForecast({ forecast }) {
       <div className="rounded-lg px-2 py-1.5" style={{ border: `1px dashed ${COLORS.sub}` }}><b style={{ color: COLORS.text }}>◇ 預測賣點 {psPrice(forecast.sellPrice)}</b><div>{forecast.sellReason}</div></div>
     </div>
     <div>{forecast.source === "pattern" ? `形態測量目標／失效參考 ${psPrice(forecast.riskPrice)}` : "依最近最多 20 根已收完 K 棒的支撐／壓力估計"}・截至 {forecast.asOf}</div>
-    <div>虛線／◇ 是尚未確認的條件預測，● 才是已確認的形態點；不代表一定觸及、成交或獲利。</div>
+    <div>虛線／◇ 是尚未確認的條件預測，● 標示歷史形態事件，▲ 標示規則買賣點；不代表一定觸及、成交或獲利。</div>
   </div>;
 }
 // 命中率＋自動修正結果。每次打開重算，只放記憶體。
@@ -8253,7 +8292,7 @@ function PatternHitRate({ tune, period }) {
     {tune.changed
       ? <div>自動修正：買點多方條件 {base.params.minUp}→{params.minUp} 項、賣點空方條件 {base.params.minWeak}→{params.minWeak} 項。驗證期命中率 {pct(base.valid)} → {pct(use.valid)}；預設門檻全期 {pct(base.all)}{avg(base.all)}。</div>
       : <div>維持預設門檻（多方 {params.minUp} 項、空方 {params.minWeak} 項）：{tune.reason}{pick && pick !== base && pick.valid.n ? `（候選多方 ${pick.params.minUp}／空方 ${pick.params.minWeak} 項，驗證期 ${pct(pick.valid)}，預設 ${pct(base.valid)}）` : ""}。</div>}
-    <div>命中＝賣點參考價高於買點參考價，未計手續費與稅；{period === "day" ? "最後仍持有中的不計。" : "當天收盤還持有的以收盤價結算。"}前 2/3 期間挑門檻、後 1/3 驗證，驗證期較好才換；每次打開重算，不另存。</div>
+    <div>命中＝賣點參考價高於買點參考價，未計手續費與稅；{period === "day" ? "最後仍持有中的不計。" : "當天收盤還持有的以收盤價結算。"}前 2/3 期間挑門檻、後 1/3 驗證，跨期交易只計入全期，驗證期較好才換；每次打開重算，不另存。</div>
     <div>先前回測這套規則沒有優勢，自動修正可能只是貼合過去的雜訊。{use.all.n < 30 ? "樣本不足 30 筆，請勿由命中率推論成效。" : ""}{tune.missing ? `有 ${tune.missing} 天的資料沒抓到，已略過。` : ""}</div>
   </div>;
 }
@@ -8301,7 +8340,7 @@ function TechnicalPlot({ res, sig, technical, width = 360, compact = false, coun
   const my = (v) => macd ? macd.top + (mh - v) / (2 * mh) * (macd.bottom - macd.top) : 0;
   const ky = (v) => kd ? kd.top + (100 - v) / 100 * (kd.bottom - kd.top) : 0;
   const indicatorLine = (key, y) => tcPath(res.bars.slice(g.from, g.to + 1).map((b, k) => Number.isFinite(technical.series[g.from + k]?.[key]) ? { x: g.x(g.from + k), y: y(technical.series[g.from + k][key]) } : null));
-  const overlays = knownSig ? [[knownSig.target, "測量目標"], [knownSig.failRef, "失效參考"]] : [];
+  const overlays = knownSig && !knownSig.reachedDay && !knownSig.exCut ? [[knownSig.target, "測量目標"], [knownSig.failRef, "失效參考"]] : [];
   // 圖表沿用既有 navy 主題色，讓白色 App 主題也能讀深色 K 線；不加入新色票。
   const chartTheme = { background: "#171717", borderRadius: 8, padding: "6px 0", "--z-bg": "#171717", "--z-text": "#ffffff", "--z-sub": "#b5bcc8", "--z-gold": "#22d3ee", "--z-line": "rgba(255,255,255,.16)", "--z-gain": "#ff9999", "--z-loss": "#00d26a" };
   return <div data-technical-chart data-candle-count={g.candles.length} data-first-index={g.from} className="min-w-0" style={chartTheme}>
@@ -8330,12 +8369,12 @@ function TechnicalPlot({ res, sig, technical, width = 360, compact = false, coun
         {overlays.filter(([p]) => Number.isFinite(p)).map(([p, label]) => <line key={label} x1={g.left} x2={g.right} y1={g.y(p)} y2={g.y(p)} style={{ stroke: COLORS.sub }} strokeDasharray={label === "測量目標" ? "5 4" : "2 3"} />)}
         {Number.isInteger(inspect) && <line x1={g.x(at)} x2={g.x(at)} y1={g.top} y2={g.bottom} style={{ stroke: COLORS.text }} strokeDasharray="2 2" />}
       </g>
-      {forecast && [[forecast.buyPrice, "預測買", COLORS.gold], [forecast.sellPrice, "預測賣", COLORS.text]].map(([price, label, tone]) => {
+      {!compact && forecast && [[forecast.buyPrice, "預測買", COLORS.gold], [forecast.sellPrice, "預測賣", COLORS.text]].map(([price, label, tone]) => {
         const rawY = g.y(price), outside = rawY < g.top || rawY > g.bottom, py = labelY(rawY);
         return <text key={label} x={g.left + 6} y={py} textAnchor="start" fontSize={compact ? 9 : 11} style={{ fill: tone }}>◇ {label} {psPrice(price)}{outside ? "（圖外）" : ""}</text>;
       })}
-      {(res.trader?.points || []).filter((p) => p.i >= g.from && p.i <= g.to).map((p) => <g key={`rule-${p.i}-${p.side}`}><title>{p.reasons.join("、")}</title><path d={`M${g.x(p.i)-3},${g.y(p.price)+7}l3,-6l3,6z`} style={{ fill: COLORS.gold }} /><text x={clampX(g.x(p.i))} y={labelY(g.y(p.price)+(p.side === "buy" ? 27 : -23))} textAnchor={anchor(g.x(p.i))} fontSize={10} style={{ fill: COLORS.gold }}>{p.side === "buy" ? "買點參考" : "賣點參考"}</text></g>)}
-      {marks.map((m, i) => <g key={`${m.i}-${i}`}><circle cx={g.x(m.i)} cy={g.y(m.price)} r={3.5} style={{ fill: COLORS.gold }} /><text x={clampX(g.x(m.i))} y={labelY(g.y(m.price) + (m.side === "buy" ? 18 : -10))} textAnchor={anchor(g.x(m.i))} fontSize={compact ? 9 : 11} style={{ fill: COLORS.text }}>{m.reason.includes("目標") || m.reason.includes("失效") ? "出場確認" : m.side === "buy" ? "突破確認" : "跌破確認"} {psPrice(m.price)}</text></g>)}
+      {(res.trader?.points || []).filter((p) => p.i >= g.from && p.i <= g.to).map((p) => <g key={`rule-${p.i}-${p.side}`}><title>{p.reasons.join("、")}</title><path d={`M${g.x(p.i)-3},${g.y(p.price)+7}l3,-6l3,6z`} style={{ fill: COLORS.gold }} />{!compact && <text x={clampX(g.x(p.i))} y={labelY(g.y(p.price)+(p.side === "buy" ? 27 : -23))} textAnchor={anchor(g.x(p.i))} fontSize={10} style={{ fill: COLORS.gold }}>{p.side === "buy" ? "買點參考" : "賣點參考"}</text>}</g>)}
+      {marks.map((m, i) => <g key={`${m.i}-${i}`}><circle cx={g.x(m.i)} cy={g.y(m.price)} r={3.5} style={{ fill: COLORS.gold }} />{!compact && <text x={clampX(g.x(m.i))} y={labelY(g.y(m.price) + (m.side === "buy" ? 18 : -10))} textAnchor={anchor(g.x(m.i))} fontSize={compact ? 9 : 11} style={{ fill: COLORS.text }}>{m.reason.includes("目標") || m.reason.includes("失效") ? "出場確認" : m.side === "buy" ? "首次突破" : "首次跌破"} {psPrice(m.price)}</text>}</g>)}
       {[[g.highest, "高", -7], [g.lowest, "低", 14]].map(([p, label, dy]) => <text key={label} x={clampX(g.x(p.i))} y={labelY(g.y(p.price) + dy)} textAnchor={anchor(g.x(p.i))} {...txt}>{label} {psPrice(p.price)}</text>)}
       {g.timeTicks.map((p, i) => <text key={p.i} x={p.x} y={mainHeight - 4} textAnchor={i === 0 ? "start" : i === g.timeTicks.length - 1 ? "end" : "middle"} {...txt}>{psTick(p.t)}</text>)}
       {volume && <>
@@ -8357,19 +8396,20 @@ function TechnicalPlot({ res, sig, technical, width = 360, compact = false, coun
         {!g.kd.length && <text x={g.left} y={ky(50) - 4} {...txt}>暖機中：KD9 需 9 根收完 K 棒</text>}
       </>}
     </svg>
-    {!compact && <><div className="text-[11px] leading-[17px]" style={{ color: COLORS.sub }}>點圖查該根 OHLC；左右滑動平移，也可用下方按鈕操作。MA5 實線、MA10 短虛線、MA20 點線。收完價 {psPrice(res.bars[g.to].close)}。</div><TechnicalForecast forecast={forecast} /></>}
+    {!compact && <><div className="text-[11px] leading-[17px]" style={{ color: COLORS.sub }}>點圖查該根 OHLC；左右滑動平移，也可用下方按鈕操作。MA5 實線、MA10 短虛線、MA20 點線。收完價 {psPrice(res.bars[g.to].close)}。</div>{knownSig && <PatternEvidence res={res} sig={knownSig} />}<TechnicalForecast forecast={forecast} sig={knownSig} /></>}
   </div>;
 }
 function PatternChart({ res, sig, name, onExpand }) {
   const technical = useMemo(() => globalThis.ZinfTechnical.analyze(res.bars, { sessionStart: res.sessionStart || 0, exDays: res.exDays }), [res]);
   const forecast = tcForecast(res.bars, sig, res.exDays);
   return <div className="space-y-1.5 min-w-0" data-ps-chart>
+    {sig && <PatternEvidence res={res} sig={sig} />}
     <button type="button" onClick={onExpand} aria-label={`放大圖表：${name || ""} ${sig?.name || "完整 K 線"}`} className="forma-tap block w-full p-0 text-left" style={{ background: "transparent", border: 0 }}>
       <TechnicalPlot res={res} sig={sig} technical={technical} compact />
       <span className="block text-right text-[11px]" style={{ color: COLORS.gold }}>放大・完整 K 線／MACD／KD →</span>
     </button>
     {sig && <><PatternChartFacts sig={sig} trade={psTrade(res.bars, sig, res.exDays)} /><PatternChartLegend sig={sig} /></>}
-    <TechnicalForecast forecast={forecast} />
+    <TechnicalForecast forecast={forecast} sig={sig} />
   </div>;
 }
 function PatternChartDialog({ list, symbol, onSymbol, period, onPeriod, ready, status, onRetry, res, sig, records, auditError, tune = null, onClose }) {
@@ -8403,7 +8443,7 @@ function PatternChartDialog({ list, symbol, onSymbol, period, onPeriod, ready, s
       <div className="flex justify-between items-center gap-2"><b className="text-[13px]" style={{ color: COLORS.text }}>完整 K 線・{symbol}</b><button type="button" autoFocus onClick={onClose} style={btn}>關閉</button></div>
       <div className="flex flex-wrap items-center gap-2"><select aria-label="圖表標的" value={symbol} onChange={(e) => onSymbol(e.target.value)} style={{ ...btn, fontSize: 16, minWidth: 0, maxWidth: "100%" }}>{list.map((x) => <option value={x.sym} key={x.sym}>{x.name} {x.sym}</option>)}</select>
         <div role="group" aria-label="大圖K棒週期" className="flex gap-1">{PS_PERIODS.map(([key, label]) => <button key={key} type="button" aria-pressed={period === key} onClick={() => onPeriod(key)} style={{ ...btn, color: period === key ? COLORS.gold : COLORS.sub }}>{label}</button>)}</div></div>
-      <div className="flex flex-wrap gap-2">{period !== "day" && <button type="button" aria-pressed={includeHistory} onClick={() => { setIncludeHistory((v) => !v); setOffset(0); setInspect(null); }} style={btn}>前日 K 棒</button>}<button type="button" onClick={() => setMacd((v) => !v)} aria-pressed={macd} style={btn}>MACD</button><button type="button" onClick={() => setKd((v) => !v)} aria-pressed={kd} style={btn}>KD</button><span className="text-[11px] leading-[17px]" style={{ color: COLORS.sub }}>{sig ? `${sig.name}・${sig.statusText}` : "沒有旗形也顯示 K 棒與技術指標"}</span></div>
+      <div className="flex flex-wrap gap-2">{period !== "day" && <button type="button" aria-pressed={includeHistory} onClick={() => { setIncludeHistory((v) => !v); setOffset(0); setInspect(null); }} style={btn}>前日 K 棒</button>}<button type="button" onClick={() => setMacd((v) => !v)} aria-pressed={macd} style={btn}>MACD</button><button type="button" onClick={() => setKd((v) => !v)} aria-pressed={kd} style={btn}>KD</button><span className="text-[11px] leading-[17px]" style={{ color: COLORS.sub }}>{sig ? `${sig.name}・${tcEvidence(res.bars, sig).label}` : "沒有旗形也顯示 K 棒與技術指標"}</span></div>
       {!ready ? status === "error" ? <div role="alert" style={{ color: COLORS.sub }}>暫時抓不到 K 棒。<button type="button" onClick={onRetry} style={btn}>重試</button></div> : <div role="status" style={{ color: COLORS.sub }}>讀取 K 棒中…</div> : !res?.bars?.length ? <div role="status" style={{ color: COLORS.sub }}>這個標的／週期尚無有效 K 棒，請切換標的或週期。</div> : <>
         <div className="text-[11px] leading-[17px]" style={{ color: COLORS.sub }}>資料 {res.bars[0].t} ～ {res.bars.at(-1).t}{period !== "day" ? "・形態只判讀所選交易日；前日資料供指標暖機與對照。" : ""}</div>
         <TechnicalPlot res={res} sig={sig} technical={technical} width={width} count={count} offset={offset} showMacd={macd} showKd={kd} inspect={inspect} onInspect={setInspect} onPan={pan} includeHistory={includeHistory} />
@@ -8614,7 +8654,7 @@ function PatternSignalCard({ holdings }) {
                   {sig ? (
                     <span className="flex items-center gap-2 flex-none">
                       <span style={{ color: COLORS.text }}>{sig.name}・{periodLabel}</span>
-                      <span className="rounded-full px-2 font-bold" data-ps-status={sig.status} style={badge(sig.status)}>{sig.statusText}</span>
+                      <span className="rounded-full px-2 font-bold" data-ps-status={sig.status} style={badge(sig.status)}>{tcEvidence(res.bars, sig).label}</span>
                     </span>
                   ) : <span className="flex-none" style={{ color: COLORS.sub }}>{!res ? "暫時抓不到日K" : res.ok ? "目前無符合形態" : res.reason}</span>}
                 </button>

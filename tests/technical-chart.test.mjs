@@ -122,3 +122,23 @@ test('forecast memory ignores a stale optional remote store and serializes local
   await Promise.all(['a','b'].map(key=>c.update(async current=>({records:[...current.records,{key}]}))));
   assert.deepEqual(JSON.parse(data.get('patternForecastHistory')).records.map(x=>x.key),['a','b']);
 });
+
+test('breakouts need two consecutive closes and retire when the target or invalidation occurs',()=>{
+  const evidence=vm.runInContext('tcEvidence',context);
+  for(const sign of [1,-1]){
+    const b=bars(13),sig={dir:sign===1?'bull':'bear',status:'broken',start:3,e:11,interval:5,breakLevel:40,boundary:40+sign*.004,failRef:40-sign,target:40+2*sign};
+    b[11].close=b[12].close=40+.1*sign;
+    assert.equal(evidence(b.slice(0,-1),sig).label,'待確認');
+    assert.equal(api.forecast(b.slice(0,-1),sig),null);
+    assert.equal(api.forecast(b,sig).source,'pattern');
+    assert.equal(api.forecast(b,{...sig,reachedDay:b.at(-1).t}),null);
+    assert.equal(api.forecast(b,{...sig,status:'failed'}),null);
+    assert.equal(api.forecast(b,{...sig,exCut:true}),null);
+    assert.equal(api.forecast(b.filter((_,i)=>i!==7),{...sig,e:10}),null);
+    b[12].partial=true;
+    assert.equal(api.forecast(b,sig),null);
+    b[12].partial=false;b[12].close=40+.002*sign;
+    assert.equal(evidence(b,sig).label,'退回旗面');
+    assert.equal(api.forecast(b,sig),null);
+  }
+});

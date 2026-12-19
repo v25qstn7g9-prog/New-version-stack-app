@@ -175,7 +175,7 @@ test('dropLast：還沒收完的最後一根不算', () => {
 });
 
 test('App：載入核心、持股頁預設收合、免責固定顯示、不用交易用詞', () => {
-  assert.match(html, /<script src="\/pattern-core\.js\?v=4"><\/script>/);
+  assert.match(html, /<script src="\/pattern-core\.js\?v=5"><\/script>/);
   assert.ok(html.indexOf('/pattern-core.js') < html.indexOf('<script src="/app.js'));
   const ui = jsx.slice(jsx.indexOf('// <pattern-signal-ui>'), jsx.indexOf('// </pattern-signal-ui>'));
   assert.ok(ui.length > 500);
