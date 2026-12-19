@@ -2678,17 +2678,26 @@ function AssetTracker() {
   const ytdGain = ytdBase ? totalToday - ytdBase.total : 0;
   const ytdPct = ytdBase && ytdBase.total ? (ytdGain / ytdBase.total) * 100 : 0;
 
-  const holdingsWithShares = useMemo(() => holdings.map((h) => {
-    const bought = trades.filter((t) => normalizeStockSymbol(t.symbol) === normalizeStockSymbol(h.symbol) && t.action === "buy")
+  const holdingsWithShares = useMemo(() => {
+    // Keep original trade order for share totals and same-day cost snapshots.
+    const bySymbol = new Map();
+    for (const t of trades) {
+      const key = normalizeStockSymbol(t.symbol);
+      if (!bySymbol.has(key)) bySymbol.set(key, []);
+      bySymbol.get(key).push(t);
+    }
+    return holdings.map((h) => {
+    const matching = bySymbol.get(normalizeStockSymbol(h.symbol)) || [];
+    const bought = matching.filter((t) => t.action === "buy")
       .reduce((s, t) => s + t.shares, 0);
-    const sold = trades.filter((t) => normalizeStockSymbol(t.symbol) === normalizeStockSymbol(h.symbol) && t.action === "sell")
+    const sold = matching.filter((t) => t.action === "sell")
       .reduce((s, t) => s + t.shares, 0);
-    const current = holdingShareCount(h, trades);
+    const current = holdingShareCount(h, matching);
     const pct = h.target2035 ? Math.min(100, (current / h.target2035) * 100) : 0;
 
-    const symbolTrades = trades.filter((t) => normalizeStockSymbol(t.symbol) === normalizeStockSymbol(h.symbol))
+    const symbolTrades = matching
       .slice().sort((a, b) => a.date.localeCompare(b.date));
-    const { avgCost, estCostBasis, isManualAvgCost: hasManualAvgCost, missingInitialCost } = holdingCostAt(h, trades);
+    const { avgCost, estCostBasis, isManualAvgCost: hasManualAvgCost, missingInitialCost } = holdingCostAt(h, matching);
     let runningSharesNoFee = 0, runningCostNoFee = 0;
     for (const t of symbolTrades) {
       if (t.action === "buy") {
@@ -2750,7 +2759,8 @@ function AssetTracker() {
       ...h, bought, sold, current, pct, avgCost, estCostBasis, missingInitialCost, isManualAvgCost: hasManualAvgCost, avgTradePrice,
       quarterSharesAdded, quarterNum, yearSharesAdded, projectedLabel,
     };
-  }), [holdings, trades, showEnglish]);
+    });
+  }, [holdings, trades, showEnglish]);
 
   // 台股成本：優先沿用「持股進度」逐檔算出的持有成本；沒有才退回每日紀錄。
   // 美股成本：每日紀錄中的 usCost 已經是新台幣，優先使用它，避免把美元成本直接和台幣相加。
@@ -9733,13 +9743,13 @@ function UsBrokerCalibrationCard({ usLive, calibration, setCalibration }) {
 
 function HoldingsWorkspace({ trades = [], holdings, setHoldings, usLive, market, setMarket, showUsFields = false, usBrokerCalibration, setUsBrokerCalibration }) {
   const activeMarket = showUsFields && market === "us" ? "us" : "tw";
-  const visibleHoldings = holdings.filter((h) => activeMarket === "tw" ? isTaiwanSymbol(h.symbol) : !isTaiwanSymbol(h.symbol));
+  const visibleHoldings = useMemo(() => holdings.filter((h) => activeMarket === "tw" ? isTaiwanSymbol(h.symbol) : !isTaiwanSymbol(h.symbol)), [holdings, activeMarket]);
   return (
     <div className="space-y-2">
       {showUsFields && <div className="flex gap-1 rounded-xl p-1" style={{ background: COLORS.panel, border: `1px solid ${COLORS.panelBorder}` }}>
         {[["tw", "台股", "TW"], ["us", "美股", "US"]].map(([key, zh, en]) => (
           <button key={key} onClick={() => setMarket(key)} aria-pressed={activeMarket === key}
-            className="flex-1 rounded-lg py-2 text-xs font-bold"
+            className="holding-market flex-1 rounded-lg py-2 text-xs font-bold"
             style={{ background: activeMarket === key ? COLORS.bg : "transparent", color: activeMarket === key ? COLORS.gold : COLORS.sub }}>
             {UI_SHOW_ENGLISH ? en : zh}
           </button>
@@ -9801,15 +9811,19 @@ function HoldingsPanel({ trades = [], holdings, allHoldings = holdings, setHoldi
   const [holdingQuotes, setHoldingQuotes] = useState({});
 
   useEffect(() => {
-    let cancelled = false;
+    if (market !== "tw") return;
+    let cancelled = false, received = false;
     const onLivePricesUpdated = (e) => {
-      if (!cancelled && e?.detail?.map) setHoldingQuotes(e.detail.map);
+      if (cancelled || !e?.detail?.map) return;
+      received = true;
+      const next = e.detail.map;
+      setHoldingQuotes((prev) => holdings.every(({ symbol }) => prev[symbol]?.price === next[symbol]?.price) ? prev : next);
     };
     window.addEventListener("livePricesUpdated", onLivePricesUpdated);
 
     (async () => {
       const cached = await loadKey("livePrices", null);
-      if (cancelled) return;
+      if (cancelled || received) return;
       setHoldingQuotes(cached?.map || {});
     })();
 
@@ -9817,7 +9831,7 @@ function HoldingsPanel({ trades = [], holdings, allHoldings = holdings, setHoldi
       cancelled = true;
       window.removeEventListener("livePricesUpdated", onLivePricesUpdated);
     };
-  }, []);
+  }, [market, holdings]);
 
   const add = () => {
     if (!isStockSymbol(form.symbol) || allHoldings.some((h) => normalizeStockSymbol(h.symbol) === normalizeStockSymbol(form.symbol))) return;
@@ -9864,7 +9878,7 @@ function HoldingsPanel({ trades = [], holdings, allHoldings = holdings, setHoldi
 
   // 總持有成本：加總每一檔目前的持有成本（起始成本＋歷來買賣紀錄），
   // 用來跟「每日紀錄」的台股成本互相核對、同步。
-  const shareFormat = (n) => Number(n || 0).toLocaleString("en-US", { maximumFractionDigits: 6 });
+  const shareFormat = useMemo(() => new Intl.NumberFormat("en-US", { maximumFractionDigits: 6 }).format, []);
   const totalHoldingCost = holdings.reduce((s, h) => s + (h.estCostBasis || 0), 0);
 
   // 資產配置圓餅圖：優先用「即時股價 × 目前股數」算市值佔比（比較貼近再平衡要看的
@@ -9882,7 +9896,8 @@ function HoldingsPanel({ trades = [], holdings, allHoldings = holdings, setHoldi
       const value = marketValue != null ? marketValue : Number(h.estCostBasis || 0);
       return { symbol: h.symbol, name: h.name, value, usedCostFallback: marketValue == null };
     }).filter((x) => x.value > 0);
-  }, [holdings, holdingQuotes, usLive]);
+  }, [holdings, holdingQuotes, usLive?.state?.quotes, usLive?.state?.fx, usLive?.brokerCalibrationActive, usLive?.calibrationFactor]);
+  const allocationIndex = useMemo(() => new Map(allocationData.map((x, i) => [x.symbol, i])), [allocationData]);
   const allocationTotal = allocationData.reduce((s, x) => s + x.value, 0);
   const hasCostFallback = allocationData.some((x) => x.usedCostFallback);
 
@@ -9917,6 +9932,7 @@ function HoldingsPanel({ trades = [], holdings, allHoldings = holdings, setHoldi
           <div className="forma-alloc-card mb-3" data-alloc-card>
             {allocationData.length > 0 && (
               <div className="forma-alloc-donut" aria-hidden="true">
+                <span className="holding-count">{allocationData.length}<small>{M("assets", "檔")}</small></span>
                 <ResponsiveContainer width="100%" height="100%">
                   <PieChart>
                     <Pie data={allocationData} dataKey="value" nameKey="symbol" innerRadius={30} outerRadius={45} paddingAngle={2} isAnimationActive={false}>
@@ -9997,7 +10013,7 @@ function HoldingsPanel({ trades = [], holdings, allHoldings = holdings, setHoldi
 
         <div className="space-y-3">
           {holdings.map((h) => (
-            <div key={h.id} className="rounded-xl p-3" style={{ background: COLORS.bg, border: `1px solid ${COLORS.panelBorder}` }}>
+            <div key={h.id} className="holding-record rounded-xl p-3" style={{ "--holding-color": ALLOC_COLORS[allocationIndex.get(h.symbol) % ALLOC_COLORS.length] || COLORS.sub }}>
               {editingId === h.id ? (
                 <div className="space-y-2">
                   <div className="grid grid-cols-2 gap-2">
@@ -10037,7 +10053,7 @@ function HoldingsPanel({ trades = [], holdings, allHoldings = holdings, setHoldi
                 <>
                   <div className="holding-header flex justify-between items-start">
                     <div className="flex flex-wrap items-baseline gap-2 min-w-0">
-                      <span className="font-bold mono">{h.symbol}</span>
+                      <span className="holding-ticker font-bold mono">{h.symbol}</span>
                       <span className="holding-name text-[11px]" style={{ color: COLORS.sub }}>{h.name}</span>
                     </div>
                     <div className="holding-actions flex items-center shrink-0" style={{ gap: 16 }}>
@@ -10050,7 +10066,7 @@ function HoldingsPanel({ trades = [], holdings, allHoldings = holdings, setHoldi
                     const { estimatedPnl, cumulativePct } = holdingPnl(h);
                     const tone = (v) => (v == null ? COLORS.sub : (pnlTone(v)));
                     return (
-                      <div className="forma-holding-key mono" data-holding-key>
+                      <div className="forma-holding-key mono" data-holding-key key={`${estimatedPnl}:${cumulativePct?.toFixed(1)}`}>
                         <div className="min-w-0">
                           <div className="forma-holding-key-lab" style={{ color: COLORS.sub }}><UiLabel zh="預估損益" inline /></div>
                           <b style={{ color: tone(estimatedPnl) }}>{estimatedPnl == null ? "--" : <><PnlMark v={estimatedPnl} />NT$ {signedNf(estimatedPnl)}</>}</b>
@@ -10080,9 +10096,9 @@ function HoldingsPanel({ trades = [], holdings, allHoldings = holdings, setHoldi
                       <span className="text-right shrink-0" style={{ color: COLORS.gold }}>{h.avgTradePrice != null ? `NT$ ${formatNtdPrice(h.avgTradePrice)}${M(" / sh", "／股")}` : M("— (no trade records)", "—（尚無交易紀錄）")}</span>
                     </div>
                   </div>
-                  <div className="flex justify-between text-xs mono mt-2">
+                  <div className="holding-shares flex justify-between text-xs mono mt-2">
                     <span style={{ color: COLORS.sub }}>{M(`Current ${shareFormat(h.current)} shares`, `目前 ${shareFormat(h.current)} 股`)}</span>
-                    <span style={{ color: COLORS.sub }}>{M(`Target ${shareFormat(h.target2035)} shares`, `目標 ${shareFormat(h.target2035)} 股`)}</span>
+                    {h.target2035 > 0 && <span style={{ color: COLORS.sub }}>{M(`Target ${shareFormat(h.target2035 || 0)} shares`, `目標 ${shareFormat(h.target2035 || 0)} 股`)}</span>}
                   </div>
                   {!mobile && (() => {
                     const { estimatedPnl, cumulativePct } = holdingPnl(h);
@@ -10115,13 +10131,13 @@ function HoldingsPanel({ trades = [], holdings, allHoldings = holdings, setHoldi
                       </span>
                     </span>
                   </div>
-                  <div className="mt-1 h-1.5 rounded-full overflow-hidden" style={{ background: COLORS.panelBorder }}>
-                    <div className="h-full rounded-full" style={{ width: `${h.pct}%`, background: COLORS.gold }} />
-                  </div>
+                  {h.target2035 > 0 && <div className="holding-meter mt-1 h-1.5 rounded-full overflow-hidden" role="progressbar" aria-label={h.symbol + M(" target", " 目標達成率")} aria-valuenow={Math.max(0, h.pct)} style={{ background: COLORS.panelBorder }}>
+                    <div className="h-full rounded-full" style={{ width: `${Math.max(0, h.pct)}%`, background: COLORS.gold }} />
+                  </div>}
                   <div className="flex justify-between items-baseline mt-1">
                     <span className="text-[11px] mono" style={{ color: COLORS.sub }}>{h.projectedLabel || M("Est. —", "預定 —")}</span>
                     <span className="text-[11px] mono" style={{ color: COLORS.gold }}>
-                      <UiLabel zh="達成率" inline /> {h.pct.toFixed(1)}%
+                      {h.target2035 > 0 ? <><UiLabel zh="達成率" inline /> {h.pct.toFixed(1)}%</> : M("No target set", "尚未設定目標")}
                     </span>
                   </div>
                 </>

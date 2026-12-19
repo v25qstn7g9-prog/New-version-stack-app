@@ -7,7 +7,7 @@ const html = readAppSource();
 
 test('holding cost card keeps total and per-share average on one mobile row', () => {
   const start = html.indexOf('className="holding-cost-summary text-xs mono mt-2"');
-  const end = html.indexOf('<div className="flex justify-between text-xs mono mt-2">', start);
+  const end = html.indexOf('<div className="holding-shares flex justify-between text-xs mono mt-2">', start);
   const block = html.slice(start, end);
   assert.ok(start > 0 && end > start);
   assert.match(block, /holding-cost-primary grid grid-cols-2 gap-2/);
@@ -18,7 +18,7 @@ test('holding cost card keeps total and per-share average on one mobile row', ()
 
 test('transaction average is merged inside the same holding cost card', () => {
   const start = html.indexOf('className="holding-cost-summary text-xs mono mt-2"');
-  const end = html.indexOf('<div className="flex justify-between text-xs mono mt-2">', start);
+  const end = html.indexOf('<div className="holding-shares flex justify-between text-xs mono mt-2">', start);
   const block = html.slice(start, end);
   assert.match(block, /holding-trade-average/);
   assert.match(block, /成交均價（不含手續費）/);
