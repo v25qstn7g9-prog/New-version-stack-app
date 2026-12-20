@@ -121,9 +121,9 @@ test("the hero renders each formatted total immediately", () => {
   for (const english of [false, true]) {
     for (const totalToday of [1000, 2000, 1500, 0]) {
       const r = renderDashboard(dashProps({ totalToday }), { english });
-      const total = r.hero.match(/<div class="forma-asset-total[^"]*">([^<]+)<\/div>/);
-      assert.ok(total, "total is direct text");
-      assert.equal(total[1], `NT$ ${totalToday.toLocaleString("en-US")}`);
+      const total = r.hero.match(/<div class="forma-asset-total[^"]*"><small>NT\$<\/small> ([^<]+)<\/div>/);
+      assert.ok(total, "currency and amount render immediately");
+      assert.equal(total[1], totalToday.toLocaleString("en-US"));
     }
   }
   assert.doesNotMatch(jsx, /AnimatedNumber/);
@@ -176,7 +176,7 @@ test("progress rows allow labels to wrap while values retain right alignment", (
 });
 
 test("changed assets have updated cache keys and preserve stylesheet order", () => {
-  for (const [asset, version] of [["app.js", "25"], ["tw.css", "6"], ["forma-ledger.css", "3"], ["forma-plain.css", "12"], ["forma-hero.css", "3"], ["clean.css", "ui-v21-5"]]) {
+  for (const [asset, version] of [["app.js", "26"], ["tw.css", "6"], ["forma-ledger.css", "3"], ["forma-plain.css", "12"], ["forma-hero.css", "3"], ["clean.css", "ui-v21-6"]]) {
     assert.ok(html.includes(`/${asset}?v=${version}"`), asset);
   }
   const sheets = ["clean.css", "tw.css", "forma-hero.css", "forma-ledger.css", "forma-plain.css"].map((name) => html.indexOf(`href="/${name}?v=`));
