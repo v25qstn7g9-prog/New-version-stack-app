@@ -1,0 +1,17 @@
+[data-forma-theme] .forma-orbit {
+  background:#09152b; color:#ecf6ff; border:1px solid #263b57; border-radius:16px;
+  margin:4px 0 16px; overflow:hidden; font:500 12px/1.45 system-ui,sans-serif;
+  font-variant-numeric:tabular-nums; container-type:inline-size;
+}
+.forma-orbit canvas { display:block; width:100%; aspect-ratio:400/258; }
+.forma-orbit .fo-top,.forma-orbit .fo-player { display:flex; align-items:center; gap:4px; padding:4px 9px; }
+.forma-orbit .fo-top { justify-content:space-between; border-bottom:1px solid #263b57; }
+.forma-orbit .fo-top select { background:#102541; color:#e5f4ff; border:1px solid #294467; max-width:60%; min-width:0; height:44px; border-radius:9px; font-size:16px; padding:0 5px; }
+.forma-orbit .fo-top span { font:600 clamp(11px,3.6cqw,15px) monospace; }
+.forma-orbit .fo-quotes { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); text-align:center; color:#b4c9e1; }
+.forma-orbit .fo-quotes b { display:block; font:600 clamp(11px,3.65cqw,16px) monospace; margin:3px 0; overflow-wrap:anywhere; }
+.forma-orbit .fo-caption { font-size:11px; text-align:center; color:#9db5d5; padding:5px 0 9px; }
+.forma-orbit .fo-player { border-top:1px solid #263b57; background:#102038; }
+.forma-orbit .fo-player span { margin-right:auto; color:#c6e0ff; font-weight:600; }
+.forma-orbit .fo-player button { background:#1b3452; color:#eef7ff; border-radius:9px; min-width:44px; min-height:44px; padding:0 6px; }
+.forma-orbit .fo-player button[aria-pressed=true] { background:#31557c; }
