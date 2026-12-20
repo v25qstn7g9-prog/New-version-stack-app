@@ -582,6 +582,46 @@ html.za-clean .premium-ai-launcher.za-ai-cat:focus-visible{outline:2px solid var
 @keyframes za-select{0%{transform:scale(.95)}60%{transform:scale(1.025)}100%{transform:none}}
 @keyframes za-quote{from{background:color-mix(in srgb,currentColor 14%,transparent)}to{background:transparent}}
 
+/* Shared workspace surfaces and compact reading rhythm. */
+html.za-clean[data-theme] [data-forma-theme="portfolio"] .premium-main{
+  --workspace-tint:color-mix(in srgb,var(--c-accent) 6%,var(--c-card));
+  --workspace-edge:color-mix(in srgb,var(--c-accent) 14%,var(--c-line));
+  padding-inline:clamp(10px,3vw,24px)!important;padding-top:10px!important;
+}
+html.za-clean[data-theme] [data-forma-theme="portfolio"] .premium-main :is(.premium-panel,.trend-radar-shell,.premium-dashboard>.rounded-xl){
+  padding:12px!important;
+}
+html.za-clean[data-theme] [data-forma-theme="portfolio"] .premium-dashboard{gap:8px!important}
+html.za-clean[data-theme] [data-forma-theme="portfolio"] .premium-tab>:is(.space-y-2,.space-y-3)>:not([hidden])~:not([hidden]){margin-top:8px!important}
+html.za-clean[data-theme] [data-forma-theme="portfolio"] .premium-main .premium-panel>.premium-panel-title{
+  color:var(--c-ink)!important;margin-bottom:6px!important;
+}
+html.za-clean [data-forma-theme="portfolio"] .premium-panel-title:not(button)::before{
+  content:"";display:inline-block;width:3px;height:.82em;margin-right:7px;vertical-align:-.03em;
+  border-radius:3px;background:var(--c-accent);
+}
+html.za-clean [data-forma-theme="portfolio"] .premium-header h1 span{letter-spacing:-.045em}
+html.za-clean [data-forma-theme="portfolio"] .premium-tabbar button[data-active="true"]>span:first-child{
+  box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--c-accent) 22%,transparent)!important;
+}
+html.za-clean[data-theme] [data-forma-theme="portfolio"] .premium-main .premium-asset-hero{
+  background-image:radial-gradient(ellipse at 100% 0%,color-mix(in srgb,var(--c-accent) 12%,transparent), transparent 65%)!important;
+}
+html.za-clean [data-forma-theme="portfolio"] .premium-field .input{width:100%;min-width:0;padding-inline:10px}
+html.za-clean [data-forma-theme="portfolio"] .premium-field select.input{padding-right:34px!important}
+html.za-clean [data-forma-theme="portfolio"] .premium-field:focus-within .premium-field-label{color:var(--c-accent)!important}
+html.za-clean[data-theme] [data-forma-theme="portfolio"] .premium-main .forma-composer>.forma-composer-body>.premium-panel{
+  background:transparent!important;padding:10px 12px 12px!important;
+}
+[data-pattern-signal] .pattern-record{overflow:hidden}
+.pattern-record>button{background:var(--workspace-tint);border-bottom:1px solid var(--workspace-edge)}
+.pattern-record .pattern-width{margin:4px 0}
+.pattern-chart-details{border-top:1px solid var(--c-line)}
+.pattern-chart-details summary{padding:0 4px}
+@media (prefers-reduced-motion:no-preference){
+  .pattern-chart-details[open]>div{animation:za-reveal .21s ease-out}
+}
+
 /* ════ 手機版面 2026-11-12（依 stack-app-fable52-design-v2 設計稿；只在 ≤767px，只改外觀與排列）════
    ≥768px 一律不套用（維持 #86 現況）。顏色全部沿用既有變數（--c-card／--c-line／--c-accent／--c-btn…），
    深色模式自動換成對應值；淡藍底 --forma-m-tint 由重點色混卡片色算出，淺色／深色各一組。

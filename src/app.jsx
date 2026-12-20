@@ -8327,7 +8327,7 @@ function PatternForecastRate({ records, symbol, period, error }) {
 function TechnicalPlot({ res, sig, technical, width = 360, compact = false, count = 60, offset = 0, showMacd = true, showKd = true, inspect = null, onInspect = null, onPan = null, includeHistory = false }) {
   const uid = window.React.useId().replace(/:/g, "");
   const down = useRef(null);
-  const mainHeight = compact ? 210 : Math.max(260, Math.min(380, width * .9)) + (showMacd ? 0 : 60) + (showKd ? 0 : 60);
+  const mainHeight = compact ? 180 : Math.max(260, Math.min(380, width * .9)) + (showMacd ? 0 : 60) + (showKd ? 0 : 60);
   const g = useMemo(() => tcGeometry(res.bars, technical, { width, mainHeight, count, offset, sessionStart: includeHistory ? 0 : res.sessionStart || 0 }), [res, technical, width, mainHeight, count, offset, includeHistory]);
   if (!g) return null;
   const at = Number.isInteger(inspect) ? Math.max(g.from, Math.min(g.to, inspect)) : g.to;
@@ -8422,10 +8422,15 @@ function PatternChart({ res, sig, name, onExpand }) {
     {sig && <PatternEvidence res={res} sig={sig} />}
     <button type="button" onClick={onExpand} aria-label={`放大圖表：${name || ""} ${sig?.name || "完整 K 線"}`} className="forma-tap block w-full p-0 text-left" style={{ background: "transparent", border: 0 }}>
       <TechnicalPlot res={res} sig={sig} technical={technical} compact />
-      <span className="block text-right text-[11px]" style={{ color: COLORS.gold }}>放大・完整 K 線／MACD／KD →</span>
+      <span className="block text-right text-[11px]" style={{ color: COLORS.gold }}>完整 K 線 ↗</span>
     </button>
-    {sig && <><PatternChartFacts sig={sig} trade={psTrade(res.bars, sig, res.exDays)} /><PatternChartLegend sig={sig} /></>}
-    <TechnicalForecast forecast={forecast} sig={sig} />
+    {(sig || forecast) && <details className="pattern-summary pattern-chart-details">
+      <summary>價位與判讀明細</summary>
+      <div>
+        {sig && <><PatternChartFacts sig={sig} trade={psTrade(res.bars, sig, res.exDays)} /><PatternChartLegend sig={sig} /></>}
+        {forecast && <TechnicalForecast forecast={forecast} sig={sig} />}
+      </div>
+    </details>}
   </div>;
 }
 function PatternChartDialog({ list, symbol, onSymbol, period, onPeriod, ready, status, onRetry, res, sig, records, auditError, tune = null, onClose }) {
@@ -8663,7 +8668,7 @@ function PatternSignalCard({ holdings }) {
             const sig = psPick(res);
             const isOpen = open === sym && sig;
             return (
-              <div key={sym} className="rounded-lg min-w-0" style={{ background: COLORS.bg, border: `1px solid ${COLORS.panelBorder}` }}>
+              <div key={sym} className="pattern-record rounded-lg min-w-0" style={{ background: COLORS.bg, border: `1px solid ${COLORS.panelBorder}` }}>
                 <button type="button" aria-expanded={!!isOpen} onClick={() => sig ? setOpen(isOpen ? null : sym) : setChartSymbol(sym)}
                   className="forma-tap w-full flex items-center justify-between gap-2 px-3 text-left text-[11px] leading-[17px]" style={tap}>
                   <span className="min-w-0 truncate font-bold" style={{ color: COLORS.text }}>{name} <span className="mono" style={{ color: COLORS.sub }}>{sym}</span></span>
@@ -10446,7 +10451,8 @@ function TradesPanel({ highlightId = null, onHighlightDone, trades, setTrades, h
 
       {/* 成本追蹤是設定一次的東西，放在最下面，不擋住每天的「新增交易」 */}
       {costBasis && (
-        <Panel title="成本追蹤">
+        <ComposerFold kind="fold" label="成本追蹤" hint="查看本金與成本明細">
+      <Panel title="成本追蹤">
           {costTrack?.derived ? (
             <div className="text-sm mono space-y-2" data-cost-tracking="derived">
               <div className="flex justify-between items-baseline">
@@ -10483,6 +10489,7 @@ function TradesPanel({ highlightId = null, onHighlightDone, trades, setTrades, h
             </div>
           </>)}
         </Panel>
+      </ComposerFold>
       )}
     </div>
   );
@@ -11022,6 +11029,7 @@ function PlanPanel({ advanced = false, setAdvancedMode, planItems, setPlanItems,
       </Panel>
 
       {advanced && (<>
+      <ComposerFold kind="fold" label="退休目標設定" hint="目標金額與年份">
       <Panel title="退休目標設定">
         <div className="grid grid-cols-2 gap-2">
           <Field label="目標金額 (NTD)"><input type="number" value={goal.targetAmount}
@@ -11030,6 +11038,7 @@ function PlanPanel({ advanced = false, setAdvancedMode, planItems, setPlanItems,
             onChange={(e) => setGoal({ ...goal, targetYear: Number(e.target.value) })} className="input" /></Field>
         </div>
       </Panel>
+      </ComposerFold>
 
       <Panel title={M(`Monthly Recurring (Total NT$ ${nf(planTotal)})`, `每月定期定額（合計 NT$ ${nf(planTotal)}）`)}>
         <div className="space-y-2">
@@ -11104,6 +11113,7 @@ function PlanPanel({ advanced = false, setAdvancedMode, planItems, setPlanItems,
         </Panel>
       )}
 
+      <ComposerFold kind="fold" label="AI 問答（Puter）" hint="查看登入與連線狀態">
       <Panel title="AI 問答（Puter）">
         <div className="text-[11px] leading-5" style={{ color: COLORS.sub }}>
           {UI_SHOW_ENGLISH
@@ -11111,6 +11121,7 @@ function PlanPanel({ advanced = false, setAdvancedMode, planItems, setPlanItems,
             : "AI 問答已改用你自己的 Puter 帳號（每個人用自己的 Puter 免費額度）。打開右下角的 AI 問答，用 Puter 帳號登入就能用；在那裡登出就停止使用。問題和持股摘要會從你的瀏覽器直接送到 Puter，不需要金鑰，也不再有 Cloudflare／Gemini 雙層備援。"}
         </div>
       </Panel>
+      </ComposerFold>
 
       {isOwner && <Panel title="系統管理">
         <div className="text-[11px] leading-5 mb-3" style={{ color: COLORS.sub }}>
@@ -11271,6 +11282,7 @@ function ProgressPanel({ planSchedule, setPlanSchedule, planTotal, schedule, tot
         )}
       </Panel>
 
+      <ComposerFold kind="fold" label="計畫參數設定" hint="開始日、投入金額與推算年限">
       <Panel title="計畫參數設定">
         <div className="grid grid-cols-2 gap-2">
           <Field label="計畫開始日"><input type="date" value={planSchedule.startDate}
@@ -11302,7 +11314,9 @@ function ProgressPanel({ planSchedule, setPlanSchedule, planTotal, schedule, tot
           {M(`Send Current Monthly Recurring Total to "Plan Settings" (NT$ ${nf(planTotal)})`, `帶入「設定」目前每月定期定額合計（NT$ ${nf(planTotal)}）`)}
         </button>
       </Panel>
+      </ComposerFold>
 
+      <ComposerFold kind="fold" label="每月本金與資產推算" hint={M(`${schedule.length} rows`, `共 ${schedule.length} 筆`)}>
       <Panel title={M(`Monthly Principal & Asset Projection (${schedule.length} rows)`, `每月本金與資產推算（共 ${schedule.length} 筆）`)}>
         <div className="forma-proj"><div className="forma-proj-table">
         <div className="forma-proj-row grid grid-cols-4 gap-1 text-[10px] font-bold px-1 pb-1.5" style={{ color: COLORS.sub, borderBottom: `1px solid ${COLORS.panelBorder}` }}>
@@ -11338,6 +11352,7 @@ function ProgressPanel({ planSchedule, setPlanSchedule, planTotal, schedule, tot
         </div>
         </div></div>
       </Panel>
+      </ComposerFold>
     </div>
   );
 }
@@ -11390,14 +11405,6 @@ function Field({ label, children }) {
     <label className="premium-field block">
       <div className="premium-field-label text-[10px] mb-1" style={{ color: COLORS.sub }}><UiLabel zh={label} /></div>
       {children}
-      <style>{`
-        .input {
-          width: 100%; background: ${COLORS.bg}; border: 1px solid ${COLORS.panelBorder};
-          color: ${COLORS.text}; border-radius: 10px; padding: 8px 10px; font-size: 13px;
-          outline: none; font-family: 'JetBrains Mono', monospace;
-        }
-        .input:focus { border-color: ${COLORS.gold}; }
-      `}</style>
     </label>
   );
 }
