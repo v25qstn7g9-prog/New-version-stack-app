@@ -3889,6 +3889,93 @@ function SessionSparkline({ points, baseline=null, width=300, height=34, tone=nu
   );
 }
 
+const seasonTracks = [
+  ["春・星雲初芽", "Spring · Nebula"],
+  ["夏・潮汐之光", "Summer · Tides"],
+  ["秋・落葉軌道", "Autumn · Orbit"],
+  ["冬・極夜回聲", "Winter · Echo"],
+  ["雪・銀河微光", "Snow · Starlight"],
+];
+
+function HoldingPlanet({ rows, closed }) {
+  const [symbol, setSymbol] = useState("");
+  const [paused, setPaused] = useState(false);
+  const [track, setTrack] = useState(0);
+  const [playing, setPlaying] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const audio = useRef(null);
+  const canvas = useRef(null);
+  const request = useRef(0);
+  const row = rows.find(r => r.symbol === symbol) || rows[0];
+  const en = UI_SHOW_ENGLISH;
+  const price = Number(row.price);
+  const base = row.prevCloseOk ? Number(row.prevClose) : null;
+  const high = Number(row.high) >= price && price > 0 ? Number(row.high) : null;
+  const low = Number(row.low) > 0 && Number(row.low) <= price ? Number(row.low) : null;
+  const cached = row.quoteIsStale || row.isFromCache || row.lastSeen;
+  const status = cached ? (en ? "Previous quote" : "上次報價") : !row.isUS && closed ? (en ? "Closed" : "休市") : "";
+  const stamp = new Date(row.asOfDate || row.fetchedAt || NaN);
+  const time = Number.isFinite(stamp.getTime()) ? tpeStamp(stamp) : "";
+  const session = Number.isFinite(stamp.getTime()) ? stamp.toLocaleDateString("sv-SE", {
+    timeZone: row.isUS ? "America/New_York" : "Asia/Taipei"
+  }) : "";
+  function tpeStamp(d) {
+    return d.toLocaleString(en ? "en-GB" : "zh-TW", {timeZone:"Asia/Taipei", month:"2-digit", day:"2-digit", hour:"2-digit", minute:"2-digit",hour12:false});
+  }
+  const values = [
+    [en ? "Prev" : "昨收",base], [en ? "High" : "最高",high],
+    [en ? "Low" : "最低",low], [en ? "Last" : "最新",price],
+  ];
+  const scene = useRef(null);
+  useLayoutEffect(() => {
+    scene.current = window.mountHoldingPlanet(canvas.current);
+    return () => scene.current.destroy();
+  }, []);
+  useLayoutEffect(() => {
+    scene.current.update({symbol:row.symbol,session,base,price,high,low,cached,paused});
+  }, [row.symbol,session,base,price,high,low,cached,paused]);
+  useEffect(() => {
+    const player = audio.current;
+    return () => { request.current++; player.pause(); };
+  }, []);
+  async function play(index) {
+    const player = audio.current;
+    const id = ++request.current;
+    setFailed(false);
+    if (!player.src || failed || index !== track) {
+      setTrack(index);
+      player.src = "/seasons/season-" + (index + 1) + ".mp3";
+    }
+    try { await player.play(); }
+    catch { if (id === request.current) setFailed(true); }
+  }
+  function next() { play((track+1)%seasonTracks.length); }
+  function toggle() {
+    if (audio.current.paused) play(track);
+    else { request.current++; audio.current.pause(); }
+  }
+  return <section className="forma-orbit" aria-label={en ? "Holdings planet" : "持股星球"}>
+    <div className="fo-top">
+      <select aria-label={en ? "Holding" : "選擇持股"} value={row.symbol} onChange={e => setSymbol(e.target.value)}>
+        {rows.map(r => <option key={r.id} value={r.symbol}>{r.symbol} {r.name}</option>)}
+      </select>
+      <span>{row.isUS ? "USD" : "TWD"} · {base && price>0 ? signedPct((price/base-1)*100) : "—"}</span>
+    </div>
+    <canvas aria-hidden="true" ref={canvas} />
+    <div className="fo-quotes">{values.map(([label,value]) =>
+      <div key={label}>{label}<b style={{color:base && value>0 && value!==base ? (value>base ? "#ff9ab0" : "#67e2bd") : "inherit"}}>{value>0 ? value.toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:2}) : "—"}</b></div>
+    )}</div>
+    <div className="fo-caption">{base ? (en ? "Sphere = previous close" : "球面為昨收") : (en ? "Awaiting reference" : "待昨收資料")} · {status} {time} {time && (en ? "Taipei" : "台北")}</div>
+    <div className="fo-player">
+      <audio ref={audio} preload="none" onEnded={next} onPlay={()=>setPlaying(true)} onPause={()=>setPlaying(false)} onError={()=>setFailed(true)} />
+      <span aria-live="polite">{failed ? (en ? "Retry audio" : "音樂載入失敗") : seasonTracks[track][en ? 1 : 0]}</span>
+      <button type="button" onClick={toggle} aria-pressed={playing}>{playing ? (en ? "Pause" : "暫停") : (en ? "Play" : "播放")}</button>
+      <button type="button" onClick={next}>{en ? "Next" : "下首"}</button>
+      <button type="button" onClick={()=>setPaused(v=>!v)}>{paused ? (en ? "Animate" : "轉動") : (en ? "Freeze" : "定格")}</button>
+    </div>
+  </section>;
+}
+
 function LivePricePanel({ onGoHoldings, holdings, usLive, onFillDailyTw, yesterdayTwValue, yesterdayUsValue, hasUsAssets }) {
   // 精簡版面：每檔一行摘要（代號・現價・漲跌％・今日損益），點一下才展開高／低／昨收與市值。
   const [openRows, setOpenRows] = useState({});
@@ -4155,7 +4242,7 @@ function LivePricePanel({ onGoHoldings, holdings, usLive, onFillDailyTw, yesterd
     const quoteIsStale = Boolean(l.isStale);
     // quote.js 抓不到真正的前收時會把 prevClose 設成現價並加 warning，那不是昨收，不能顯示成昨收。
     const prevCloseOk = l.warning !== "no_prevClose_available" && Number.isFinite(Number(l.prevClose)) && Number(l.prevClose) > 0;
-    return { ...h, price: l.price, prevClose: l.prevClose, prevCloseOk, high: l.high, low: l.low, chg, chgPct, value, isUS, asOfDate: l.asOfDate, fetchedAt: l.fetchedAt, isFromCache, quoteIsStale };
+    return { ...h, price: l.price, prevClose: l.prevClose, prevCloseOk, high: l.high, low: l.low, chg, chgPct, value, isUS, asOfDate: l.asOfDate, fetchedAt: l.fetchedAt, isFromCache, quoteIsStale, lastSeen: l.priceSource === "last-seen" };
   }).filter(Boolean);
 
   // 美股：股價照原幣（US$）實際價格顯示，下方另附換算的新台幣參考價。
@@ -4273,6 +4360,7 @@ function LivePricePanel({ onGoHoldings, holdings, usLive, onFillDailyTw, yesterd
 
       {hasLive && (
         <div>
+          <HoldingPlanet rows={rows} closed={marketClosedNow} />
           <div className="live-quote-list">
             <div className="portfolio-columns">
               <span>{uiText("名稱／代號")}</span><span>{uiText("市值")}</span><span>{uiText("今日損益")}</span>
