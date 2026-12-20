@@ -267,6 +267,9 @@ const UI_EN = {
   "持股新聞": "Holding News",
   "持股快訊": "Holding News",
   "查看新聞": "View News",
+  "查看標的": "Select a holding",
+  "市場與風險": "Market and risk",
+  "持股集中度、新聞與波浪觀察": "Concentration, news, and wave patterns",
   "持股總市值": "Total Holdings Value",
   "台股＋美股合計": "TW + US Combined",
   "台股合計": "TW Total",
@@ -3562,6 +3565,7 @@ function AssetTracker() {
                     width: childWidthPct, flexShrink: 0, minWidth: 0,
                     WebkitTransform: `translate3d(0, ${shift}px, 0)`, transform: `translate3d(0, ${shift}px, 0)`,
                   }}>
+                    {id !== "dashboard" && <WorkspaceTitle id={id} />}
                     {renderTabContent(id)}
                   </div>
                   );
@@ -3637,6 +3641,16 @@ function PendingTradesBanner({ trades, onApply, onDismiss, showEnglish }) {
   );
 }
 
+function WorkspaceTitle({ id }) {
+  const page = TABS.find((item) => item.id === id);
+  if (!page) return null;
+  const Icon = page.icon;
+  return <h2 className="workspace-title">
+    <span aria-hidden="true"><Icon size={21} /></span>
+    {UI_SHOW_ENGLISH ? page.en : page.label}
+  </h2>;
+}
+
 // ---------------- Header ----------------
 function Header({ assistantSlotRef, goal, totalToday, goalDate, backupOverdue, hideBackupBanner = false, backupAgeDays, showEnglish, onToggleBilingual, onOpenBackup, hideAmounts = false, onToggleHideAmounts }) {
   return (
@@ -3655,7 +3669,7 @@ function Header({ assistantSlotRef, goal, totalToday, goalDate, backupOverdue, h
         <div className="flex items-center justify-between gap-3">
           <h1 className="text-base font-semibold tracking-tight min-w-0" style={{ color: COLORS.gold }}>
             {/* 版本號移到「設定」頁最底下（標題列瘦身）。 */}
-            <span className="block whitespace-nowrap">Z∞ Assets</span>
+            <span className="workspace-brand whitespace-nowrap"><b aria-hidden="true">Z∞</b><span className="workspace-brand-word">Z∞ Assets</span></span>
           </h1>
           <div className="flex items-center gap-1 flex-shrink-0">
           {/* 小貓選單（za-catlife.js 會把「🐱」按鈕放進這個空位；React 不管裡面的內容） */}
@@ -8488,6 +8502,7 @@ function PatternSignalCard({ holdings }) {
   const [period, setPeriod] = useState(psReadPeriod);
   const [state, setState] = useState({ status: "idle", data: null, clock: null, period: null });
   const [open, setOpen] = useState(null);
+  const [previewSymbol, setPreviewSymbol] = useState(null);
   const [chartSymbol, setChartSymbol] = useState(null);
   const closeChart = useCallback(() => setChartSymbol(null), []);
   const [auditRecords, setAuditRecords] = useState([]), [auditError, setAuditError] = useState(false);
@@ -8619,6 +8634,7 @@ function PatternSignalCard({ holdings }) {
   const periodLabel = PS_PERIODS.find(([k]) => k === period)[1];
   // 盤中只列有分 K 紀錄的持股；更新到哪一根以最後一根收完的時間為準
   const shown = intraday ? list.filter(({ sym }) => results[sym]) : list;
+  const activePreview = shown.find((item) => item.sym === previewSymbol) || shown[0];
   const lastAt = intraday ? Object.values(results).reduce((m, r) => {
     const t = r?.last?.t;
     if (!t || !t.startsWith(state.data.day)) return m;
@@ -8663,7 +8679,16 @@ function PatternSignalCard({ holdings }) {
       {ready && <PatternHitRate tune={tune} period={period} />}
       {ready && shown.length > 0 && (
         <div className="space-y-2">
-          {shown.map(({ sym, name }) => {
+          {shown.length > 1 && <label className="workspace-symbol-picker">
+            <span>{uiText("查看標的")}</span>
+            <select value={activePreview.sym} onChange={(event) => {
+              setPreviewSymbol(event.target.value);
+              setOpen(null);
+            }}>
+              {shown.map(({ sym, name }) => <option key={sym} value={sym}>{sym} · {name}</option>)}
+            </select>
+          </label>}
+          {[activePreview].map(({ sym, name }) => {
             const res = results[sym];
             const sig = psPick(res);
             const isOpen = open === sym && sig;
@@ -8963,7 +8988,7 @@ function Dashboard({ totalToday, onGoHoldings, currentTwValue, currentUsValue, d
             </button>
           )}
         </div>
-        <div className="forma-asset-total">NT$ {nf(totalToday)}</div>
+        <div className="forma-asset-total"><small>NT$</small> {nf(totalToday)}</div>
         {/* 當日漲跌只在「可比較」時顯示（同一批持股、完整報價）；其餘顯示原因，不硬算。 */}
         {ledgerChange && !ledgerChange.comparable ? (
           <div className="forma-hero-change inline-flex items-center gap-1 mt-1.5 text-xs rounded-full px-2 py-0.5" data-ledger-change="not-comparable"
@@ -9122,11 +9147,18 @@ function Dashboard({ totalToday, onGoHoldings, currentTwValue, currentUsValue, d
         </DashboardCollapsibleSection>
       )}
 
+      <DashboardCollapsibleSection
+        storageKey="dashboardResearchOpen"
+        title="市場與風險"
+        subtitle="持股集中度、新聞與波浪觀察">
+      <div className="workspace-research space-y-2">
       <ConcentrationCard token={syncToken} />
       <NewsCarousel holdings={holdings} />
 
       {/* 波浪圖層（加權指數／0050／0056 日線）：預設關閉，打開才抓資料與計算 */}
       <ElliottWaveCard />
+      </div>
+      </DashboardCollapsibleSection>
 
 
       <DashboardCollapsibleSection

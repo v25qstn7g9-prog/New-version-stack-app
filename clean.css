@@ -622,6 +622,68 @@ html.za-clean[data-theme] [data-forma-theme="portfolio"] .premium-main .forma-co
   .pattern-chart-details[open]>div{animation:za-reveal .21s ease-out}
 }
 
+/* Portfolio workspace: tonal navigation, strong page identity, and a single accent surface. */
+html.za-clean[data-theme] [data-forma-theme="portfolio"] .premium-dashboard>.premium-asset-hero{
+  --z-bg:#142b35;--z-panel:#142b35;--z-text:#f2f8f9;--z-sub:#bdced3;
+  --z-line:#49616b;--z-gold:#90e9e9;--z-gain:#ffada8;--z-loss:#80efbd;
+  --c-ink:var(--z-text);--c-muted:var(--z-sub);--c-accent:var(--z-gold);
+  --c-line:var(--z-line);--forma-m-tint:#234955;
+  background:
+    radial-gradient(ellipse at 100% 8%,#286773 0%,transparent 66%),
+    linear-gradient(150deg,#132630,#193c47)!important;
+  color:var(--z-text);border:1px solid #416b76!important;
+  border-radius:22px!important;padding:16px!important;
+}
+html.za-clean[data-theme] [data-forma-theme="portfolio"] .premium-asset-hero .forma-asset-heading>div{
+  color:var(--z-sub)!important;
+}
+.workspace-symbol-picker{
+  display:flex;align-items:center;gap:8px;padding:4px 0;font-size:12px;color:var(--z-sub);
+}
+.workspace-symbol-picker span{flex:none}
+.workspace-symbol-picker select{
+  flex:1;min-width:0;width:100%;padding-inline:9px;border-radius:10px;
+}
+html.za-clean[data-theme] [data-forma-theme="portfolio"] .premium-asset-hero .forma-asset-total{
+  color:var(--z-text)!important;font-size:clamp(30px,8vw,48px)!important;font-weight:750;
+  line-height:1.08!important;letter-spacing:-.055em;margin-block:7px 4px!important;
+}
+.forma-asset-total small{font-size:.46em;font-weight:650;letter-spacing:0;vertical-align:.15em;color:var(--z-sub)}
+.premium-asset-hero .portfolio-metrics{border:0;padding:0;gap:8px;margin-top:10px}
+.premium-asset-hero .portfolio-metrics>div{
+  min-width:0;padding:7px 9px;border:1px solid var(--z-line);border-radius:11px;
+  background:color-mix(in srgb,var(--z-bg) 65%,transparent);
+}
+.premium-asset-hero .portfolio-metrics>div+div{padding-left:9px}
+.premium-asset-hero .portfolio-actions{margin-top:8px}
+html.za-clean [data-forma-theme="portfolio"] .premium-asset-hero .forma-ledger-cta{
+  background:var(--z-gold)!important;color:var(--z-bg)!important;
+  border-radius:24px!important;padding-inline:12px!important;
+}
+.workspace-title{display:flex;align-items:center;gap:10px;min-width:0;margin:0 0 10px;
+  color:var(--c-ink);font-size:clamp(20px,5vw,27px);font-weight:750;letter-spacing:-.025em;line-height:1.2}
+.workspace-title>span{display:grid;place-items:center;flex:none;width:37px;height:37px;border-radius:13px;
+  background:color-mix(in srgb,var(--c-accent) 13%,var(--c-card));color:var(--c-accent);
+  border:1px solid color-mix(in srgb,var(--c-accent) 21%,var(--c-line))}
+.workspace-brand{display:inline-flex;gap:5px;align-items:center}
+.workspace-brand>b{display:grid;place-items:center;min-width:23px;height:23px;border-radius:8px;
+  color:var(--c-card);background:var(--c-accent);font-size:11px;letter-spacing:-.055em}
+.workspace-brand-word{font-weight:750}
+html.za-clean[data-theme] [data-forma-theme="portfolio"] .premium-tabbar>div{
+  border:1px solid var(--c-line);border-radius:18px;
+  background:var(--c-card);margin:4px auto;padding:2px 4px;
+}
+html.za-clean[data-theme] [data-forma-theme="portfolio"] .premium-tabbar{
+  background:var(--c-bg)!important;padding-inline:8px;
+}
+html.za-clean[data-theme] [data-forma-theme="portfolio"] .premium-tabbar button[data-active="true"]{
+  border-radius:13px;background:color-mix(in srgb,var(--c-accent) 12%,var(--c-card));
+}
+html.za-clean[data-theme] [data-forma-theme="portfolio"] .premium-tabbar button[data-active="true"]>span:first-child{
+  background:transparent!important;box-shadow:none!important;
+}
+html.za-clean[data-theme] [data-forma-theme="portfolio"] .premium-tabbar button[data-active="true"]::before{display:none!important}
+
 /* ════ 手機版面 2026-11-12（依 stack-app-fable52-design-v2 設計稿；只在 ≤767px，只改外觀與排列）════
    ≥768px 一律不套用（維持 #86 現況）。顏色全部沿用既有變數（--c-card／--c-line／--c-accent／--c-btn…），
    深色模式自動換成對應值；淡藍底 --forma-m-tint 由重點色混卡片色算出，淺色／深色各一組。
