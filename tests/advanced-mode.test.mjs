@@ -56,7 +56,7 @@ test('wiring: every goal surface is gated by the advanced flag', () => {
   assert.ok(html.includes('showGoal && goal?.targetAmount > 0 && (() => {'), 'goal bar');
   assert.ok(html.includes('{showGoal && goal?.targetAmount > 0 && <ReferenceLine'), 'chart goal line');
   assert.ok(html.includes('if (!ready || !advanced || celebratedMilestones === null'), 'milestone toast');
-  assert.ok(html.includes('{advanced && (<>\n      <Panel title="退休目標設定">'), 'goal + recurring panels');
+  assert.ok(html.includes('{advanced && (<>\n      <ComposerFold kind="fold" label="退休目標設定"'), 'goal + recurring panels');
   assert.ok(html.includes('visibleTabs.findIndex'), 'tap navigation uses visible tabs');
   assert.ok(html.includes('visibleTabsRef.current'), 'swipe uses visible tabs');
   assert.ok(html.includes('<TabBar tabs={visibleTabs}'), 'tab bar uses visible tabs');
