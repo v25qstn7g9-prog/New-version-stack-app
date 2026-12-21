@@ -9,14 +9,75 @@ function onArc(sx,sy,cx,cy,x,y,t) {
   const q=1-t;
   return [q*q*sx+2*t*q*cx+t*t*x,q*q*sy+2*t*q*cy+t*t*y];
 }
-// Card trails grow from the label, then fade in place on arrival.
-// Independent metric sparks retain their short, freely moving tails.
+// Accelerate along the incoming arc and release a short flash at contact.
+function anchoredComet(ctx, sx, sy, cx, cy, u, v, phase, color, opacity) {
+  if (phase <= 0 || phase >= 1) return;
+  const arrival = 0.78;
+  const progress = Math.min(1, phase / arrival);
+  const head = 0.28 * progress + 0.72 * progress ** 1.7;
+  const impact = Math.max(0, (phase - arrival) / (1 - arrival));
+  const brightness = opacity * Math.min(1, phase * 18) * (1 - impact) ** 2;
+  const [x, y] = onArc(sx, sy, cx, cy, u, v, head);
+  const controlX = sx + (cx - sx) * head;
+  const controlY = sy + (cy - sy) * head;
+  const length = Math.hypot(y - sy, x - sx) || 1;
+  const width = 1.18 * Math.min(1, progress * 5);
+  const nx = (sy - y) / length * width;
+  const ny = (x - sx) / length * width;
+  ctx.save();
+  ctx.globalAlpha = brightness;
+  const light = ctx.createLinearGradient(sx, sy, x, y);
+  light.addColorStop(0, color + '24');
+  light.addColorStop(0.58, color + '80');
+  light.addColorStop(1, '#f0faff');
+  ctx.fillStyle = light;
+  ctx.beginPath();
+  ctx.moveTo(sx, sy);
+  ctx.quadraticCurveTo(controlX + nx * 0.5, controlY + ny * 0.5, x + nx, y + ny);
+  ctx.lineTo(x - nx, y - ny);
+  ctx.quadraticCurveTo(controlX - nx * 0.5, controlY - ny * 0.5, sx, sy);
+  ctx.fill();
+
+  const flash = Math.min(1, impact * 18) * (1 - impact) ** 3;
+  const atmosphericGlow = progress ** 5;
+  const radius = 5 + 7 * atmosphericGlow + 21 * impact;
+  const glow = ctx.createRadialGradient(x, y, 0, x, y, radius);
+  glow.addColorStop(0, '#fff');
+  glow.addColorStop(0.22, color + 'ae');
+  glow.addColorStop(1, color + '00');
+  ctx.globalAlpha = Math.min(1, brightness * (0.55 + 0.45 * atmosphericGlow) + opacity * flash);
+  ctx.fillStyle = glow;
+  ctx.fillRect(x - radius, y - radius, radius * 2, radius * 2);
+
+  if (impact > 0) {
+    ctx.globalAlpha = opacity * flash;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1;
+    const spread = 3 + impact * 20;
+    ctx.beginPath();
+    ctx.ellipse(x, y, spread, spread * 0.38, Math.atan2(v - cy, u - cx) + Math.PI / 2, 0, 2 * Math.PI);
+    ctx.stroke();
+    ctx.fillStyle = '#ecf7ff';
+    const heading = Math.atan2(cy - v, cx - u);
+    for (let i = -2; i <= 2; i++) {
+      const angle = heading + i * 0.42;
+      const distance = (11 + 3 * Math.abs(i)) * Math.sqrt(impact);
+      ctx.beginPath();
+      ctx.arc(x + Math.cos(angle) * distance, y + Math.sin(angle) * distance, 0.95 - impact * 0.5, 0, 2 * Math.PI);
+      ctx.fill();
+    }
+  }
+  ctx.restore();
+}
+
+// Independent metric sparks keep their short, freely moving tails.
 function comet(ctx,sx,sy,cx,cy,u,v,phase,color,opacity,anchored=false) {
-  const flight=phase*1.23;
-  const head=anchored ? Math.min(1,flight) : flight;
-  const fade=anchored ? Math.max(0,Math.min(1,flight*12,(1.23-flight)/.23)) : 1;
-  if(!fade)return;
-  const step=anchored ? head/17 : .014;
+  if (anchored) {
+    anchoredComet(ctx,sx,sy,cx,cy,u,v,phase,color,opacity);
+    return;
+  }
+  const head=phase*1.23;
+  const step=.014;
   ctx.save();
   ctx.lineCap='round';
   ctx.strokeStyle=color;
@@ -24,11 +85,9 @@ function comet(ctx,sx,sy,cx,cy,u,v,phase,color,opacity,anchored=false) {
     const t=head-k*step;
     if(t<=0 || t>1)continue;
     const [x,y]=onArc(sx,sy,cx,cy,u,v,t);
-    const [a,b]=onArc(sx,sy,cx,cy,u,v,k===16 && anchored ? 0 : Math.max(0,t-step));
+    const [a,b]=onArc(sx,sy,cx,cy,u,v,Math.max(0,t-step));
     const power=1-k/17;
-    ctx.globalAlpha=opacity*(anchored
-      ? fade*fade*(3-2*fade)*(.21+.79*power*power)
-      : power*power*Math.min(1,t*20,(1-t)*18));
+    ctx.globalAlpha=opacity*power*power*Math.min(1,t*20,(1-t)*18);
     ctx.lineWidth=.55+power*1.9;
     ctx.beginPath();
     ctx.moveTo(a,b);
@@ -84,7 +143,7 @@ window.createTraceMap = function(canvas) {
       const cx=vertical?sx+(u-sx)*.12+bend:sx+(u-sx)*.48;
       const cy=vertical?sy+(v-sy)*.48:sy+(v-sy)*.12+bend;
       if(still)continue;
-      const phase=(time*.51+i*.618034)%1;
+      const phase=(time*.41+i*.618034)%1;
       comet(ctx,sx,sy,cx,cy,u,v,phase,color,fade*(labels.length>20 ? .68 : 1),true);
     }
     ctx.globalAlpha=1;

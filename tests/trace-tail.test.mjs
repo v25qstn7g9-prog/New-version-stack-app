@@ -8,23 +8,24 @@ test('彗尾固定在卡片，光頭沿弧前進，到達後整條淡出',()=>{
   const scope={window:{}};
   vm.runInNewContext(src,scope);
   function frame(phase){
-    const segments=[];
-    const ctx={save(){},restore(){},beginPath(){},stroke(){},arc(){},fill(){},
-      moveTo(x,y){segments.push({x,y,alpha:this.globalAlpha,width:this.lineWidth});},
-      lineTo(x,y){Object.assign(segments.at(-1),{endX:x,endY:y});}};
-    scope.window.drawOrbitComet(ctx,10,20,60,60,110,20,phase,'white',1,true);
-    return segments;
+    const starts=[], heads=[], rings=[];
+    const gradient={addColorStop(){}};
+    const ctx={save(){},restore(){},beginPath(){},stroke(){},arc(){},fill(){},fillRect(){},
+      createLinearGradient(){return gradient;},
+      createRadialGradient(x,y){heads.push([x,y,this.globalAlpha]);return gradient;},
+      moveTo(x,y){starts.push([x,y]);},
+      lineTo(){},quadraticCurveTo(){},
+      ellipse(x,y,r){rings.push([x,y,r]);}};
+    scope.window.drawOrbitComet(ctx,10,20,60,60,110,20,phase,'#eeeeff',1,true);
+    return {starts,heads,rings};
   }
-  for(const phase of [.12,.5,.8,.94]){
-    const path=frame(phase), start=path[0], head=path.at(-1);
-    assert.deepEqual([start.x,start.y],[10,20]);
-    assert.ok(start.alpha>0 && start.alpha<head.alpha && start.width<head.width);
-    const t=Math.min(1,phase*1.23);
-    assert.ok(Math.abs(head.endX-(10+100*t))<1e-6);
-    assert.ok(Math.abs(head.endY-(20+80*t*(1-t)))<1e-6);
-  }
-  assert.ok(frame(.94)[0].alpha<frame(.83)[0].alpha);
-  assert.equal(frame(1).length,0);
+  const early=frame(.19), middle=frame(.39), late=frame(.59), contact=frame(.78), impact=frame(.9);
+  for(const frame of [early,middle,late,contact,impact]) assert.deepEqual(frame.starts[0],[10,20]);
+  assert.ok(late.heads[0][0]-middle.heads[0][0]>middle.heads[0][0]-early.heads[0][0]);
+  assert.deepEqual(contact.heads[0].slice(0,2),[110,20]);
+  assert.deepEqual(impact.rings[0].slice(0,2),[110,20]);
+  assert.ok(impact.heads[0][2]<contact.heads[0][2]);
+  assert.equal(frame(1).heads.length,0);
 });
 
 const {quotePoint}=vm.runInNewContext(readFileSync(new URL('../holding-planet.js',import.meta.url),'utf8').split('window.mountHoldingPlanet')[0]+'return {quotePoint};})();');

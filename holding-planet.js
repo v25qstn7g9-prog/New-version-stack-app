@@ -82,10 +82,15 @@ function quotePoint(points,sites,row,price) {
   return [x/norm,y/norm,z/norm];
 }
 
+const AXIAL_TILT = 23.44 * Math.PI / 180;
+const TILT_COS = Math.cos(AXIAL_TILT);
+const TILT_SIN = Math.sin(AXIAL_TILT);
+
 function project(node,point,height,c,s) {
   const [x,y,z] = point, r = 72+height;
-  node[0] = (x*c-z*s)*r;
-  node[1] = y*r;
+  const east = x*c-z*s;
+  node[0] = (east*TILT_COS-y*TILT_SIN)*r;
+  node[1] = (east*TILT_SIN+y*TILT_COS)*r;
   node[2] = x*s+z*c;
 }
 window.mountHoldingPlanet = function (canvas) {
