@@ -1,8 +1,16 @@
 // Same local-space relief and projection as tw-paper-trader V102.
 // Kept local to avoid cross-origin requests with private holdings.
 (() => {
-function offset(price,base) {
-  return Math.max(-21,Math.min(28,(price/base-1)*320));
+const HOLDING_PRICE_RANGE = 0.10;
+const HOLDING_MAX_RELIEF = 40;
+
+function offset(price, base, isIndex) {
+  const change = (price - base) / base;
+  if (isIndex) return Math.max(-21, Math.min(28, change * 320));
+  const position = Math.min(1, Math.abs(change) / HOLDING_PRICE_RANGE);
+  // Give small moves more space near the previous close, with symmetric limits.
+  const relief = position * (1.5 - 0.5 * position);
+  return Math.sign(change) * relief * HOLDING_MAX_RELIEF;
 }
 
 // Stable symbol sites keep the whole portfolio in place when focus changes.
@@ -29,7 +37,7 @@ function profile(rows, points) {
   const count = rows.filter(r=>!r.index).length;
   let slot = 0;
   for (const row of rows) {
-    const values = [0,...[row.low,row.price,row.high].map(v=>v>0 && row.base>0 ? offset(v,row.base) : 0),0];
+    const values = [0,...[row.low,row.price,row.high].map(v=>v>0 && row.base>0 ? offset(v,row.base,row.index) : 0),0];
     const i = row.index ? -1 : slot++;
     const lon = row.index ? -.72 : .66+i*2.399963;
     const lat = row.index ? .32 : Math.asin(.92*((2*i+1)/count-1));
@@ -207,7 +215,7 @@ window.mountHoldingPlanet = function (canvas) {
     for (const {row,sites,values,from} of terrain) {
       const p=vertices[sites[1]];
       const price=row.price+(from-row.price)*blend;
-      project(p.node,quotePoint(points,sites,row,price),offset(price,row.base),c,s);
+      project(p.node,quotePoint(points,sites,row,price),offset(price,row.base,row.index),c,s);
       p.u=p.node[0]*82/72;
       p.v=p.node[1]*82/72;
       p.depth=p.node[2];

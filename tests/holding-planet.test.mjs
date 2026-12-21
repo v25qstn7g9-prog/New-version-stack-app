@@ -64,3 +64,12 @@ test('引線只畫移動短尾，沒有跨整條路徑的常駐實線',()=>{
   comet(ctx,0,0,50,0,100,0,.999,'white',1);
   assert.equal(xs.length,0);
 });
+
+test('持股地形以前收為零，放大微幅變動，並在正負 10% 封頂', () => {
+  const values = (price, low = 90, high = 110) =>
+    Array.from(profile([{ symbol: '2330', price, base: 100, low, high }], points)[0].values);
+  assert.deepEqual(values(100), [0, -40, 0, 40, 0]);
+  assert.deepEqual(values(100, 80, 120), values(100));
+  assert.ok(values(101)[2] > 3.2);
+  assert.equal(values(99)[2], -values(101)[2]);
+});
