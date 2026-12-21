@@ -52,12 +52,43 @@ function tails(ctx,x,y,vx,vy,length,color,alpha) {
     ctx.fill();
   }
 }
+// Free fall toward the planet. Energy conservation (vis-viva) gives the
+// speed along the path, v² = μ(2/r − 1/a), with r measured from the planet's
+// centre and a set to the starting distance, so the comet starts at the local
+// orbital speed and speeds up as it nears the surface. μ only scales the
+// whole flight, which the cycle length sets, so the shape of the speed curve
+// is the physical one. Returns the path parameter reached after fraction f
+// of the flight time.
+const GRAVITY_STEPS = 32;
+function gravityHead(sx,sy,cx,cy,x,y,body,f) {
+  if (!body) return 0.45 * f + 0.55 * f ** 1.45;
+  if (f <= 0) return 0;
+  if (f >= 1) return 1;
+  const r0 = Math.max(body.r * 1.05, Math.hypot(sx - body.x, sy - body.y));
+  const times = [0];
+  let [px, py] = [sx, sy], total = 0;
+  for (let i = 1; i <= GRAVITY_STEPS; i++) {
+    const [qx, qy] = onArc(sx, sy, cx, cy, x, y, i / GRAVITY_STEPS);
+    const r = Math.max(body.r * .9, Math.hypot((px + qx) / 2 - body.x, (py + qy) / 2 - body.y));
+    const speed = Math.sqrt(Math.max(.05 / r0, 2 / r - 1 / r0));
+    total += Math.hypot(qx - px, qy - py) / speed;
+    times.push(total);
+    px = qx; py = qy;
+  }
+  if (!total) return f;
+  const target = f * total;
+  let i = 1;
+  while (i < GRAVITY_STEPS && times[i] < target) i++;
+  const span = times[i] - times[i - 1] || 1;
+  return (i - 1 + (target - times[i - 1]) / span) / GRAVITY_STEPS;
+}
+
 // Fall in along a faint path that links the card to its point, speeding up
 // near the planet. On impact the debris continues downrange.
-function anchoredComet(ctx, sx, sy, cx, cy, u, v, phase, color, opacity) {
+function anchoredComet(ctx, sx, sy, cx, cy, u, v, phase, color, opacity, body) {
   if (phase <= 0 || phase >= 1) return;
   const progress = Math.min(1, phase / CONTACT_PHASE);
-  const head = 0.45 * progress + 0.55 * progress ** 1.45;
+  const head = gravityHead(sx, sy, cx, cy, u, v, body, progress);
   const impact = Math.max(0, (phase - CONTACT_PHASE) / (1 - CONTACT_PHASE));
   const fadeIn = Math.min(1, phase * 18);
   const brightness = opacity * fadeIn * (1 - impact) ** 2;
@@ -111,14 +142,15 @@ function anchoredComet(ctx, sx, sy, cx, cy, u, v, phase, color, opacity) {
 }
 
 // Independent metric sparks: a short faint path, a head and anti-sun tails.
-function comet(ctx,sx,sy,cx,cy,u,v,phase,color,opacity,anchored=false) {
+function comet(ctx,sx,sy,cx,cy,u,v,phase,color,opacity,anchored=false,body=null) {
   if (anchored) {
-    anchoredComet(ctx,sx,sy,cx,cy,u,v,phase,color,opacity);
+    anchoredComet(ctx,sx,sy,cx,cy,u,v,phase,color,opacity,body);
     return;
   }
-  const head=phase*1.23;
-  if(head<=0 || head>1)return;
-  const envelope=Math.min(1,head/.17,(1-head)/.20);
+  const flight=phase*1.23;
+  if(flight<=0 || flight>1)return;
+  const head=body ? gravityHead(sx,sy,cx,cy,u,v,body,flight) : flight;
+  const envelope=Math.min(1,flight/.17,(1-flight)/.20);
   const alpha=opacity*envelope*envelope*(3-2*envelope);
   const [x,y]=onArc(sx,sy,cx,cy,u,v,head);
   const [a,b]=onArc(sx,sy,cx,cy,u,v,Math.max(0,head-.2));
@@ -141,12 +173,17 @@ function comet(ctx,sx,sy,cx,cy,u,v,phase,color,opacity,anchored=false) {
 }
 window.drawOrbitComet=comet;
 window.cometTailDirections=tailDirections;
-window.createTraceMap = function(canvas) {
+window.cometGravityHead=gravityHead;
+// planetRadius: the planet's radius as a fraction of the map canvas width.
+window.createTraceMap = function(canvas, {planetRadius = 82/400} = {}) {
   const host=canvas.closest('.trace-map');
   const layer=host.querySelector('.trace-overlay');
   const ctx=layer.getContext('2d');
   const lists=[...host.querySelectorAll('.trace-list')];
   let labels=[], signature='', layout, latest;
+  // Fade a comet in or out when its quote turns stale or fresh, instead of
+  // cutting it mid-flight. Kept by id across label rebuilds.
+  const shown=new Map();
   function measure(){
     const rect=host.getBoundingClientRect(), map=canvas.getBoundingClientRect();
     if(!rect.width || !map.width){layout=null;return;}
@@ -168,10 +205,23 @@ window.createTraceMap = function(canvas) {
     if(!layout)return;
     const {x,y,size,w,h}=layout;
     ctx.clearRect(0,0,w,h);
+    const body={x,y,r:size*planetRadius};
     for(const item of labels){
-      const p=nodes.get(item.id);
-      if(!p || item.cached)continue;
-      const fade=visibility(p[2]);
+      const live=nodes.get(item.id);
+      const want=live && !item.cached ? 1 : 0;
+      let state=shown.get(item.id);
+      if(!state){
+        if(!want)continue;
+        state={alpha:0,at:time};
+        shown.set(item.id,state);
+      }
+      const step=Math.max(0,Math.min(.25,time-state.at))/.45;
+      state.at=time;
+      state.alpha=Math.max(0,Math.min(1,state.alpha+(want ? step : -step)));
+      if(live)state.p=live;
+      const p=state.p;
+      if(!p || !state.alpha)continue;
+      const fade=visibility(p[2])*state.alpha;
       if(!fade)continue;
       const u=x+p[0]*size,v=y+p[1]*size;
       const {sx,sy,vertical,color}=item;
@@ -180,7 +230,7 @@ window.createTraceMap = function(canvas) {
       const cy=vertical?sy+(v-sy)*.48:sy+(v-sy)*.12+bend;
       if(still)continue;
       const phase=(time / COMET_CYCLE_SECONDS + item.phaseOffset) % 1;
-      comet(ctx,sx,sy,cx,cy,u,v,phase,color,fade*(labels.length>20 ? .68 : 1),true);
+      comet(ctx,sx,sy,cx,cy,u,v,phase,color,fade*(labels.length>20 ? .68 : 1),true,body);
     }
     ctx.globalAlpha=1;
   }
