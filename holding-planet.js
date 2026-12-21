@@ -8,7 +8,7 @@ function offset(price,base) {
 // Stable symbol sites keep the whole portfolio in place when focus changes.
 function profile(rows, points) {
   const bands = [];
-  const used = new Set([349,238,939,809]);
+  const used = new Set([349,238,939,809,441,675,845,248]);
   function nearest(x,y,z) {
     let best = Infinity, index;
     for (let i=0;i<points.length;i++) {
@@ -69,7 +69,17 @@ function project(node,point,height,c,s) {
   node[1] = y*r;
   node[2] = x*s+z*c;
 }
-window.mountHoldingPlanet = function (canvas) {
+function hitStock(hits,x,y,radius) {
+  let best=Infinity, symbol=null;
+  for(const p of hits) {
+    const distance=Math.hypot(p.x-x,p.y-y);
+    const score=distance+(p.depth<0?3:0);
+    if(distance<=radius && score<best) { best=score; symbol=p.symbol; }
+  }
+  return symbol;
+}
+
+window.mountHoldingPlanet = function (canvas,focusStock) {
   const ctx = canvas.getContext("2d");
   if (!ctx) return {update(){}, destroy(){}};
   const tau = Math.PI*2;
@@ -103,6 +113,14 @@ window.mountHoldingPlanet = function (canvas) {
     ctx.stroke();
   }
   let visible=false, frame, last, time=0, quote, marks=[], started=0;
+  const hits=[];
+  const bursts=new Map();
+  function pick(event) {
+    const rect=canvas.getBoundingClientRect(), k=400/rect.width;
+    const id=hitStock(hits,(event.clientX-rect.left)*k-200,(event.clientY-rect.top-rect.height/2)*k,22*k);
+    if(id)focusStock(id);
+  }
+  canvas.addEventListener("click",pick);
   function draw() {
     const scale = canvas.width/400;
     ctx.setTransform(scale,0,0,scale,canvas.width/2,canvas.height/2);
@@ -116,27 +134,38 @@ window.mountHoldingPlanet = function (canvas) {
     for (let i=0;i<96;i++) arc(116,i%8 ? "#abc8ed55" : "#e0f5ff",i*tau/96,i*tau/96+.009);
     const progress = Math.min(1,(time-started)/.68);
     const blend = (1-progress)**3;
-    function orbit(front) {
+    const dense=terrain.length>60;
+    hits.length=0;
+    const drawRing=(front,tilt,radius,rate,color)=>{
+      if(!Number.isFinite(rate))return;
       ctx.save();
-      ctx.rotate(-.44);
-      ctx.scale(1,.165);
-      ctx.strokeStyle=front?"#d5ecffbd":"#a6c5ff66";
+      ctx.rotate(tilt);
+      ctx.scale(1,.19);
       ctx.lineWidth=3;
-      arc(157,ctx.strokeStyle,front?0:Math.PI,front?Math.PI:tau);
-      ctx.restore();
-      const a=time*1.23%tau;
+      arc(radius,color+(front?"b0":"44"),front?0:Math.PI,front?Math.PI:tau);
+      const a=(time*.55+tau+Math.atan(rate/5))%tau;
       if ((a<Math.PI)===front) {
-        ctx.save();
-        ctx.rotate(-.44);
-        for(let i=18;i>=0;i--){
-          const phase=a-i*.024;
-          ctx.globalAlpha=(1-i/19)**2;
-          glow(157*Math.cos(phase),26*Math.sin(phase),i?5:10);
-        }
-        ctx.restore();
+        ctx.scale(1,1/.19);
+        const x=radius*Math.cos(a), y=radius*.19*Math.sin(a);
+        glow(x,y,9);
+        ctx.fillStyle=color;
+        ctx.beginPath();
+        ctx.arc(x,y,2.7,0,tau);
+        ctx.fill();
       }
+      ctx.restore();
+    };
+    function orbit(front) {
+      drawRing(front,-.44,147,quote.metrics[3],"#ffdb81");
+      drawRing(front,.33,131,quote.metrics[7],"#74bdff");
     }
     orbit(false);
+    if(quote.movement>0) {
+      ctx.save();
+      ctx.globalAlpha=Math.min(.55,quote.movement*.09);
+      glow(0,0,120);
+      ctx.restore();
+    }
     const fill=ctx.createRadialGradient(-36,-49,0,0,0,84);
     fill.addColorStop(0,"#b3ddff");
     fill.addColorStop(.38,"#355583");
@@ -146,6 +175,10 @@ window.mountHoldingPlanet = function (canvas) {
     ctx.beginPath();
     ctx.arc(0,0,82,0,tau);
     ctx.fill();
+    if(quote.metrics[0]!=null) {
+      const core=quote.hidden?13:6+Math.min(20,Math.log10(1+quote.metrics[0])*2.5);
+      glow(0,0,core);
+    }
     const c=Math.cos(time*.32), s=Math.sin(time*.32);
     vertices.forEach((p,i)=>{
       const h=heights[i]+(prior[i]-heights[i])*blend;
@@ -158,7 +191,8 @@ window.mountHoldingPlanet = function (canvas) {
       ctx.beginPath();
       ctx.strokeStyle=front?"#c7e7ff62":"#89acea28";
       ctx.lineWidth=.6;
-      for(const p of vertices) {
+      for(let k=0;k<vertices.length;k+=dense?2:1) {
+        const p=vertices[k];
         if ((p.depth>0)!==front) continue;
         for(const q of p.edges) {
           ctx.moveTo(p.u,p.v);
@@ -178,12 +212,16 @@ window.mountHoldingPlanet = function (canvas) {
     for (const {row,sites,values} of terrain) {
       if(row.index)continue;
       const p=vertices[sites[1]];
+      hits.push({x:p.u,y:p.v,depth:p.depth,symbol:row.symbol});
+      const focused=row.symbol===quote.symbol;
+      const important=focused || row.weight>=.1;
+      const detail=terrain.length<=30 || important;
       const color=row.cached || !values[2] ? "#bdcada" : values[2]>0 ? "#ff9ab0" : "#67e2bd";
       ctx.save();
       ctx.globalAlpha=.32+.68*Math.max(0,Math.min(1,.5+p.depth*2));
       ctx.lineWidth=1;
       ctx.strokeStyle=color;
-      for(const j of [0,2]){
+      if(detail)for(const j of [0,2]){
         if(!(j===0?row.low:row.high))continue;
         const q=vertices[sites[j]];
         ctx.beginPath();
@@ -195,15 +233,36 @@ window.mountHoldingPlanet = function (canvas) {
         ctx.stroke();
       }
       const r=2+5*Math.sqrt(row.weight);
-      glow(p.u,p.v,r*2.6);
-      ctx.fillStyle=color;
+      const change=row.price/row.base-1;
+      ctx.save();
+      ctx.translate(p.u,p.v);
+      if(!row.cached && Number.isFinite(row.relative) && Math.abs(row.relative)>.005) {
+        ctx.lineWidth=1.6;
+        arc(r+2,row.relative>0?"#ffdc8b":"#69baff");
+        if(change*quote.metrics[3]<0)glow(0,-r-3,6);
+      }
+      if(!row.cached && row.weight>.3 && quote.metrics[6]!=null)arc(r+5,"#ffad42");
+      if(focused)arc(r+8,"#e9f8ff");
+      if(!row.cached && (important || !dense))glow(0,0,r*(2+Math.min(2,Math.abs(change)*30)));
+      ctx.restore();
+      for(const j of [0,2]){
+        const burst=bursts.get(row.symbol+j);
+        if(burst==null || time-burst>=1.25 || reduced.matches)continue;
+        const q=vertices[sites[j]];
+        ctx.save();
+        ctx.translate(q.u,q.v);
+        ctx.globalAlpha*=1-(time-burst)/1.25;
+        arc(3+(time-burst)*18,j===2?"#ff9ab0":"#67e2bd");
+        ctx.restore();
+      }
+      ctx.fillStyle=row.cached?"#98a5bc":"#fff";
       ctx.beginPath();
       ctx.arc(p.u,p.v,r,0,tau);
       ctx.fill();
       ctx.restore();
     }
     for(const mark of marks) {
-      const {u:x,v:y,depth} = vertices[mark.site];
+      const {u:x,v:y,depth} = mark.core ? {u:0,v:0,depth:1} : vertices[mark.site];
       const f=Math.max(0,Math.min(1,.5+depth*3));
       const front=f*f*(3-2*f);
       if(mark.tip){
@@ -220,7 +279,26 @@ window.mountHoldingPlanet = function (canvas) {
         ctx.restore();
         continue;
       }
-      const sx=mark.left?-143:143, sy=mark.labelY;
+      const sx=mark.factor?mark.sx:mark.left?-143:143, sy=mark.labelY;
+      if(mark.factor) {
+        const visible=Math.min(1,Math.max(0,(depth+.35)*3));
+        if(!visible)continue;
+        ctx.save();
+        ctx.globalAlpha=.68*visible;
+        ctx.strokeStyle=mark.color;
+        ctx.lineWidth=.95;
+        const bend=(mark.sx>0?1:-1)*18;
+        const cx=(sx+x)/2+bend,cy=sy*.68+y*.32;
+        const u=visible, q=1-u;
+        ctx.beginPath();
+        ctx.moveTo(sx,sy);
+        ctx.quadraticCurveTo(sx*q+cx*u,sy*q+cy*u,q*q*sx+2*q*u*cx+u*u*x,q*q*sy+2*q*u*cy+u*u*y);
+        ctx.stroke();
+        const t=(reduced.matches?1:(time*.56+mark.phase)%1)*u;
+        glow((1-t)**2*sx+2*t*(1-t)*cx+t*t*x,(1-t)**2*sy+2*t*(1-t)*cy+t*t*y,8);
+        ctx.restore();
+        continue;
+      }
       const bend=mark.left ? .17:-.17;
       const cx=(x+sx)/2-(y-sy)*bend,cy=(y+sy)/2+(x-sx)*bend;
       const color=mark.color;
@@ -257,17 +335,10 @@ window.mountHoldingPlanet = function (canvas) {
       ctx.textAlign="center";
       ctx.fillText(mark.name,mark.left?-170:170,sy+5,56);
       ctx.restore();
-      const age=time-mark.burst;
-      if(age<1&&!reduced.matches){
-        ctx.save();
-        ctx.translate(x,y);
-        ctx.globalAlpha=1-age;
-        arc(4+age*21,color);
-        ctx.restore();
-      }
     }
   }
   function tick(now) {
+    if(!visible || document.hidden || reduced.matches)return;
     time+=Math.min(50,Math.max(0,now-last))/1000;
     last=now;
     draw();
@@ -291,6 +362,7 @@ window.mountHoldingPlanet = function (canvas) {
   reduced.addEventListener("change",sync);
   document.addEventListener("visibilitychange",sync);
   return {
+    canRotate(){return visible && !document.hidden && !reduced.matches;},
     update(next) {
       const same=quote && next.session && next.session===quote.session && next.symbol===quote.symbol && quote.base===next.base && !quote.cached && !next.cached;
       const index=next.marketIndex;
@@ -298,23 +370,32 @@ window.mountHoldingPlanet = function (canvas) {
       if(index)rows.unshift({index:true,base:Number(index.prevClose),price:Number(index.price),
         low:index.low>0 && Number(index.low)<=Number(index.price)?Number(index.low):null,
         high:Number(index.high)>=Number(index.price)?Number(index.high):null});
+      for(const [key,at] of bursts)if(time-at>1.25)bursts.delete(key);
+      const lastRows=new Map(terrain.map(b=>[b.row.symbol,b.row]));
+      next.movement=0;
+      for(const row of next.portfolio) {
+        if(row.cached)continue;
+        next.movement+=Math.abs(row.price/row.base-1)*row.weight*100;
+        const prev=lastRows.get(row.symbol);
+        if(!prev || prev.cached || !row.session || row.session!==prev.session || row.base!==prev.base)continue;
+        if(prev.high && row.high>prev.high)bursts.set(row.symbol+2,time);
+        if(prev.low && row.low && row.low<prev.low)bursts.set(row.symbol+0,time);
+      }
       terrain=profile(rows,points);
       const band=terrain.find(b=>b.row.symbol===next.symbol);
       const benchmark=index && terrain[0];
       const fields=[next.low,next.price,next.high];
       const available=fields.map(v=>band && next.base>0 && Number.isFinite(v) && v>0);
-      const old=marks;
+
       prior=heights;
       heights=relief(terrain,points);
       if(!same)prior=heights;
       marks=[];
       fields.forEach((value,j)=>{
         if(!available[j])return;
-        const previous=same && old.find(m=>m.site===band.sites[j] && !m.factor);
-        const breakout=previous && (j===2 && value>previous.value || j===0 && value<previous.value);
         const h=band.values[j+1];
         marks.push({name:["L",next.en?"NOW":"最新","H"][j],site:band.sites[j],value,
-          phase:j/3,left:j!==1,labelY:[91,0,-91][j],burst:breakout?time:-Infinity,
+          phase:j/3,left:j!==1,labelY:[91,0,-91][j],
           color:next.cached||!h?"#d3e9ff":h>0?"#ff9ab0":"#67e2bd"});
       });
       if(benchmark) {
@@ -325,16 +406,16 @@ window.mountHoldingPlanet = function (canvas) {
         });
       }
       // Non-price factors have distinct anchor sites, never price elevations.
-      const factors=[
-        [next.shares,"股數","Shares",349,true,-31],
-        [next.value,"市值","Value",238,false,-67],
-        [next.day,"損益","Day",939,false,67],
-        [next.weight,"占比","Weight",809,true,31]
-      ];
-      factors.forEach(([v,zh,en,site,left,labelY],i)=>{
-        if(!Number.isFinite(v))return;
-        marks.push({name:next.en?en:zh,site,left,labelY,phase:(i+.35)/4,factor:true,
-          color:i===2&&v?(v>0?"#ff9ab0":"#67e2bd"):["#b0ccff","#f5d6a5","#d2e9ff","#cbb8ff"][i]});
+      const stocks=terrain.filter(b=>!b.row.index);
+      const strongest=score=>stocks.reduce((best,b)=>!best || score(b.row)>score(best.row)?b:best,null)?.sites[1];
+      const largest=strongest(r=>r.weight);
+      const mover=strongest(r=>r.weight*Math.abs(1-r.base/r.price));
+      const relative=strongest(r=>Math.abs(r.relative||0)*r.weight);
+      const sites=[349,mover,939,benchmark?.sites[1],809,relative,largest,675];
+      next.metrics.forEach((v,i)=>{
+        if(!Number.isFinite(v) || sites[i]==null)return;
+        marks.push({factor:true,core:i===0,site:sites[i],sx:-150+i%4*100,labelY:i<4?-128:128,
+          phase:i*.38197,color:i===3?"#ffdb81":i===7?"#74bdff":"#92bded"});
       });
       quote=next;
       started=time;
@@ -343,6 +424,7 @@ window.mountHoldingPlanet = function (canvas) {
     destroy(){
       cancelAnimationFrame(frame);
       observer.disconnect();
+      canvas.removeEventListener("click",pick);
       resize.disconnect();
       reduced.removeEventListener("change",sync);
       document.removeEventListener("visibilitychange",sync);

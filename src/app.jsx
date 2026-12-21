@@ -3895,9 +3895,14 @@ function holdingDayAmount(row,closed,usLive) {
   return Math.sign(value)*Math.round(Math.abs(value));
 }
 
-function HoldingPlanet({ rows, closed, usLive, marketIndex, holdingCount }) {
+function HoldingPlanet({ rows, closed, usLive, marketIndex, holdingCount, rowDay, twRowDay }) {
   const [symbol, setSymbol] = useState("");
   const canvas = useRef(null);
+  const holdUntil = useRef(0);
+  function focusStock(id) {
+    holdUntil.current = Date.now()+30000;
+    setSymbol(id);
+  }
   const row = rows.find(r => r.symbol === symbol) || rows[0];
   const en = UI_SHOW_ENGLISH;
   const price = Number(row.price);
@@ -3918,43 +3923,89 @@ function HoldingPlanet({ rows, closed, usLive, marketIndex, holdingCount }) {
     [en ? "Prev" : "昨收",base], [en ? "High" : "最高",high],
     [en ? "Low" : "最低",low], [en ? "Last" : "最新",price],
   ];
-  const day = holdingDayAmount(row,closed,usLive);
+  const day = cached ? null : holdingDayAmount(row,closed,usLive);
   const total = rows.reduce((sum,r)=>sum+(Number.isFinite(r.value)?r.value:0),0);
   const weight = total>0 && Number.isFinite(row.value) ? row.value/total*100 : null;
   const factors = [
-    [en?"Shares":"股數", Number(row.current).toLocaleString("en-US",{maximumFractionDigits:6})],
+    [en?"Shares":"股數", maskAmt(Number(row.current).toLocaleString("en-US",{maximumFractionDigits:6}))],
     [en?"Value NT$":"市值 NT$", Number.isFinite(row.value)?nf(row.value):"—"],
-    [en?"Day NT$":"今日損益 NT$", day==null?"—":signedNf(day)],
+    [en?"Day NT$":"今日損益", day==null?"—":signedNf(day)],
     [en?"Priced weight":"已估值占比", weight==null?"—":weight.toFixed(2)+"%"],
   ];
   const indexDate = new Date(marketIndex?.asOfDate || marketIndex?.fetchedAt || NaN);
   const indexTime = Number.isFinite(indexDate.getTime()) ? tpeStamp(indexDate) : "";
   const indexChange = marketIndex ? (marketIndex.price/marketIndex.prevClose-1)*100 : null;
+  const complete = holdingCount===rows.length && rows.every(r=>Number.isFinite(r.value) && Number(r.price)>0);
+  const cost = holdingCount===rows.length ? knownHoldingCost(rows) : null;
+  const unrealized = complete && cost!=null ? total-cost : null;
+  const ownCost = knownHoldingCost([row]);
+  const ownGain = ownCost!=null && Number.isFinite(row.value) ? row.value-ownCost : null;
+  const freshIndex = marketIndex && !marketIndex.isStale && indexTime && taipeiDateKey(indexDate)===todayStr();
+  const comparable = freshIndex && !closed && twRowDay && rows.every(r=>r.isUS || (!r.lastSeen && r.asOfDate && taipeiDateKey(new Date(r.asOfDate))===todayStr()));
+  const gap = comparable ? twRowDay.pct-indexChange : null;
+  const largest = complete && total>0 ? Math.max(...rows.map(r=>r.value/total*100)) : null;
+  const fresh = complete && rows.every(r=>!r.quoteIsStale && !r.isFromCache && !r.lastSeen);
+  const summary = [
+    [en?"Value":"持股市值",complete?total:null,"cash"],
+    [en?"Today":"今日損益",fresh?rowDay?.change:null,"delta"],
+    [en?"Cost":"持股成本",cost,"cash"],
+    [en?"TAIEX":"加權漲跌",marketIndex?.isStale?null:indexChange,"pct"],
+    [en?"Open P/L":"未實現",unrealized,"delta"],
+    [en?"TW gap":"台股差距",gap,"gap"],
+    [en?"Largest":"最大占比",largest,"weight"],
+    [en?"Return":"持股報酬",cost>0 && unrealized!=null ? unrealized/cost*100 : null,"pct"]
+  ];
+  const metrics = summary.map(([,v])=>Number.isFinite(v)?v:null);
+  function strip(start) {
+    return <div className="fo-quotes fo-strip">{summary.slice(start,start+4).map(([label,v,kind],i)=>{
+      const signed = kind!=="cash" && kind!=="weight";
+      const color = !Number.isFinite(v)?"#93a7bf":kind==="weight" && v>30?"#ffd184":signed && v?(v>0?"#ff9ab0":"#67e2bd"):"#e4efff";
+      const text = !Number.isFinite(v)?"—":kind==="cash"?nf(v):kind==="delta"?signedNf(v):kind==="weight"?v.toFixed(1)+"%":kind==="gap"?(v>0?"+":"")+v.toFixed(2)+" pp":signedPct(v);
+      return <div key={label} style={{borderColor:metrics[start+i]==null?"transparent":start+i===3?"#ffdb81":start+i===7?"#78bdff":"#688fb8"}}>{label}<b style={{color}}>{text}</b></div>;
+    })}</div>;
+  }
   const portfolio = rows.map(r=>({
     symbol:r.symbol,price:Number(r.price),base:r.prevCloseOk ? Number(r.prevClose) : null,
     low:Number(r.low)>0 && Number(r.low)<=Number(r.price)?Number(r.low):null,
     high:Number(r.high)>=Number(r.price)?Number(r.high):null,
+    session:r.asOfDate && Number.isFinite(new Date(r.asOfDate).getTime()) ? new Date(r.asOfDate).toLocaleDateString("sv-SE",{timeZone:r.isUS?"America/New_York":"Asia/Taipei"}) : null,
+    relative:comparable && !r.isUS ? r.chgPct-indexChange : null,
     cached:Boolean(r.quoteIsStale || r.isFromCache || r.lastSeen),
     weight:total>0 && Number.isFinite(r.value) ? r.value/total : 0,
   })).filter(r=>r.price>0 && r.base>0);
-  const portfolioKey = JSON.stringify(portfolio);
+  const portfolioKey = JSON.stringify([portfolio,metrics,HIDE_AMOUNTS]);
+  const movers = rows.filter(r=>rowDay && fresh && holdingDayAmount(r,closed,usLive)!=null)
+    .map(r=>({symbol:r.symbol,amount:holdingDayAmount(r,closed,usLive)})).sort((a,b)=>b.amount-a.amount);
+  const leaders = [movers[0]?.amount>0?movers[0]:null,movers.at(-1)?.amount<0?movers.at(-1):null];
+  const symbols = portfolio.map(r=>r.symbol).join(",");
+  useEffect(()=>{
+    const ids = symbols.split(",");
+    if(ids.length<2)return;
+    const timer=setInterval(()=>{
+      if(document.hidden || Date.now()<holdUntil.current || !scene.current?.canRotate?.())return;
+      setSymbol(prev=>ids[(Math.max(0,ids.indexOf(prev))+1)%ids.length]);
+    },6500);
+    return ()=>clearInterval(timer);
+  },[symbols]);
   const scene = useRef(null);
   useLayoutEffect(() => {
-    scene.current = window.mountHoldingPlanet(canvas.current);
+    scene.current = window.mountHoldingPlanet(canvas.current,focusStock);
     return () => scene.current.destroy();
   }, []);
   useLayoutEffect(() => {
-    scene.current.update({symbol:row.symbol,session,base,price,high,low,cached,en,day,weight,shares:Number(row.current),value:row.value,marketIndex,portfolio});
+    scene.current.update({symbol:row.symbol,session,base,price,high,low,cached,en,day,weight,shares:Number(row.current),value:row.value,marketIndex,portfolio,metrics,hidden:HIDE_AMOUNTS});
   }, [row.symbol,session,base,price,high,low,cached,en,day,weight,row.current,row.value,marketIndex,portfolioKey]);
   return <section className="forma-orbit" aria-label={en ? "Holdings planet" : "持股星球"}>
     <div className="fo-top">
-      <select aria-label={en ? "Holding" : "選擇持股"} value={row.symbol} onChange={e => setSymbol(e.target.value)}>
+      <select aria-label={en ? "Holding" : "選擇持股"} value={row.symbol} onChange={e => focusStock(e.target.value)} onFocus={()=>{holdUntil.current=Date.now()+30000;}}>
         {rows.map(r => <option key={r.id} value={r.symbol}>{r.symbol} {r.name}</option>)}
       </select>
       <span>{row.isUS ? "USD" : "TWD"} · {base && price>0 ? signedPct((price/base-1)*100) : "—"}</span>
     </div>
     <div className="fo-key">{en?"On globe":"同球持股"} {portfolio.length}/{holdingCount} · {en?"Larger dots = higher weight":"光點大小代表占比"}{portfolio.some(r=>r.cached) ? (en?" · Grey = cached":" · 灰色為舊報價") : ""}</div>
+    {strip(0)}
     <canvas aria-hidden="true" ref={canvas} />
+    {strip(4)}
     <div className="fo-index">
       <span>{en?"TAIEX":"加權指數"}</span>
       {marketIndex ? <>
@@ -3963,6 +4014,8 @@ function HoldingPlanet({ rows, closed, usLive, marketIndex, holdingCount }) {
         <small>{marketIndex.isStale ? (en?"Previous ":"上次報價 ") : ""}{indexTime} {indexTime && (en?"Taipei":"台北")}</small>
       </> : <span>{en?"Awaiting data":"待報價"}</span>}
     </div>
+    {leaders.some(Boolean) && <div className="fo-movers">{leaders.map((m,i)=>m && <button key={m.symbol} type="button" onClick={()=>focusStock(m.symbol)}>
+      {i?(en?"Drag":"拖累"):(en?"Lift":"拉抬")} {m.symbol} <b style={{color:i?"#67e2bd":"#ff9ab0"}}>{signedNf(m.amount)}</b></button>)}</div>}
     <div className="fo-quotes">{values.map(([label,value]) =>
       <div key={label}>{label}<b style={{color:base && value>0 && value!==base ? (value>base ? "#ff9ab0" : "#67e2bd") : "inherit"}}>{value>0 ? value.toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:2}) : "—"}</b></div>
     )}</div>
@@ -3970,6 +4023,10 @@ function HoldingPlanet({ rows, closed, usLive, marketIndex, holdingCount }) {
     <div className="fo-quotes fo-factors">{factors.map(([label,value],i)=>
       <div key={label}>{label}<b style={{color:i===2 && day ? (day>0?"#ff9ab0":"#67e2bd"):"inherit"}}>{value}</b></div>
     )}</div>
+    <div className="fo-basis">NT$ · {row.symbol} · {en?"Cost":"成本"} {ownCost==null?"—":nf(ownCost)} · {en?"Open P/L":"未實現"} {ownGain==null?"—":signedNf(ownGain)}</div>
+    <details className="fo-help"><summary>{en?"Tap a dot · Guide":"點光點看個股 · 圖例與計算"}</summary>
+      {en?"NT$ · Gold orbit = TAIEX, blue = unrealized return. Gold/blue halos indicate TW daily outperformance/underperformance in percentage points (pp). Amber ring = weight above 30%. A white spark marks a contrarian move. Missing data appears as —. Picking a stock holds focus for 30 seconds.":"金額為新台幣。金環為加權指數，藍環為未實現報酬率。金色／藍色光暈代表台股當日領先／落後大盤，差距以百分點（pp）表示。逆勢股有白色亮點，占比超過 30% 有琥珀圈。缺資料顯示 —。選股後停留 30 秒再輪播。"}
+    </details>
   </section>;
 }
 
@@ -4359,7 +4416,7 @@ function LivePricePanel({ onGoHoldings, holdings, usLive, onFillDailyTw, yesterd
 
       {hasLive && (
         <div>
-          <HoldingPlanet rows={rows} holdingCount={activeHoldings.length} closed={marketClosedNow} usLive={usLive} marketIndex={indexPrevCloseOk ? marketIndex : null} />
+          <HoldingPlanet rowDay={rowDay} twRowDay={twRowDay} rows={rows} holdingCount={activeHoldings.length} closed={marketClosedNow} usLive={usLive} marketIndex={indexPrevCloseOk ? marketIndex : null} />
           <div className="live-quote-list">
             <div className="portfolio-columns">
               <span>{uiText("名稱／代號")}</span><span>{uiText("市值")}</span><span>{uiText("今日損益")}</span>
