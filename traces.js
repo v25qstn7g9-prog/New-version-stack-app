@@ -1,22 +1,31 @@
 // One coordinate system for the card edges and the rotating mesh.
 // Layout is measured only after a size or quote-label change.
 (() => {
+const COMET_CYCLE_SECONDS = 3.125;
+const CONTACT_PHASE = 0.64;
+
+function phaseOffset(id) {
+  let hash = 0;
+  for (const char of id) hash = (Math.imul(hash, 31) + char.charCodeAt(0)) >>> 0;
+  return (hash * 0.61803398875) % 1;
+}
+
 function visibility(z) {
-  const t=Math.max(0,Math.min(1,(z+.12)/.48));
+  const t=Math.max(0,Math.min(1,(z+.24)/.57));
   return t*t*(3-2*t);
 }
 function onArc(sx,sy,cx,cy,x,y,t) {
   const q=1-t;
   return [q*q*sx+2*t*q*cx+t*t*x,q*q*sy+2*t*q*cy+t*t*y];
 }
-// Accelerate along the incoming arc and release a short flash at contact.
+// Keep the tail readable on approach and let the impact glow cool gradually.
 function anchoredComet(ctx, sx, sy, cx, cy, u, v, phase, color, opacity) {
   if (phase <= 0 || phase >= 1) return;
-  const arrival = 0.78;
-  const progress = Math.min(1, phase / arrival);
-  const head = 0.28 * progress + 0.72 * progress ** 1.7;
-  const impact = Math.max(0, (phase - arrival) / (1 - arrival));
-  const brightness = opacity * Math.min(1, phase * 18) * (1 - impact) ** 2;
+  const progress = Math.min(1, phase / CONTACT_PHASE);
+  const head = 0.45 * progress + 0.55 * progress ** 1.45;
+  const impact = Math.max(0, (phase - CONTACT_PHASE) / (1 - CONTACT_PHASE));
+  const fadeIn = Math.min(1, phase * 18);
+  const brightness = opacity * fadeIn * (1 - impact) ** 2;
   const [x, y] = onArc(sx, sy, cx, cy, u, v, head);
   const controlX = sx + (cx - sx) * head;
   const controlY = sy + (cy - sy) * head;
@@ -38,14 +47,17 @@ function anchoredComet(ctx, sx, sy, cx, cy, u, v, phase, color, opacity) {
   ctx.quadraticCurveTo(controlX - nx * 0.5, controlY - ny * 0.5, sx, sy);
   ctx.fill();
 
-  const flash = Math.min(1, impact * 18) * (1 - impact) ** 3;
+  const cooling = (1 - impact) ** 1.5;
+  const flash = Math.min(1, impact * 10) * cooling;
   const atmosphericGlow = progress ** 5;
   const radius = 5 + 7 * atmosphericGlow + 21 * impact;
+  const glowIntensity = fadeIn * (0.55 + 0.45 * atmosphericGlow) * cooling;
+  ctx.globalAlpha = opacity * Math.min(1, glowIntensity + flash * 0.35);
   const glow = ctx.createRadialGradient(x, y, 0, x, y, radius);
   glow.addColorStop(0, '#fff');
   glow.addColorStop(0.22, color + 'ae');
   glow.addColorStop(1, color + '00');
-  ctx.globalAlpha = Math.min(1, brightness * (0.55 + 0.45 * atmosphericGlow) + opacity * flash);
+  ctx.globalAlpha = Math.min(1, opacity * Math.min(1, Math.min(1, phase * 18) * (0.55 + 0.45 * atmosphericGlow) * cooling + flash * 0.35));
   ctx.fillStyle = glow;
   ctx.fillRect(x - radius, y - radius, radius * 2, radius * 2);
 
@@ -132,7 +144,7 @@ window.createTraceMap = function(canvas) {
     if(!layout)return;
     const {x,y,size,w,h}=layout;
     ctx.clearRect(0,0,w,h);
-    for(const [i,item] of labels.entries()){
+    for(const item of labels){
       const p=nodes.get(item.id);
       if(!p || item.cached)continue;
       const fade=visibility(p[2]);
@@ -143,7 +155,7 @@ window.createTraceMap = function(canvas) {
       const cx=vertical?sx+(u-sx)*.12+bend:sx+(u-sx)*.48;
       const cy=vertical?sy+(v-sy)*.48:sy+(v-sy)*.12+bend;
       if(still)continue;
-      const phase=(time*.41+i*.618034)%1;
+      const phase=(time / COMET_CYCLE_SECONDS + item.phaseOffset) % 1;
       comet(ctx,sx,sy,cx,cy,u,v,phase,color,fade*(labels.length>20 ? .68 : 1),true);
     }
     ctx.globalAlpha=1;
@@ -167,7 +179,7 @@ window.createTraceMap = function(canvas) {
           small.textContent=item.note;
           card.append(small);
         }
-        return {...item,card,first:i<half};
+        return {...item,card,first:i<half,phaseOffset:phaseOffset(item.id)};
       });
       lists[0].replaceChildren(...labels.slice(0,half).map(x=>x.card));
       lists[1].replaceChildren(...labels.slice(half).map(x=>x.card));

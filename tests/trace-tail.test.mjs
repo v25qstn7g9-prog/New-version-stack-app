@@ -19,12 +19,14 @@ test('彗尾固定在卡片，光頭沿弧前進，到達後整條淡出',()=>{
     scope.window.drawOrbitComet(ctx,10,20,60,60,110,20,phase,'#eeeeff',1,true);
     return {starts,heads,rings};
   }
-  const early=frame(.19), middle=frame(.39), late=frame(.59), contact=frame(.78), impact=frame(.9);
+  const early=frame(.16), middle=frame(.32), late=frame(.48), contact=frame(.64), impact=frame(.82);
   for(const frame of [early,middle,late,contact,impact]) assert.deepEqual(frame.starts[0],[10,20]);
   assert.ok(late.heads[0][0]-middle.heads[0][0]>middle.heads[0][0]-early.heads[0][0]);
   assert.deepEqual(contact.heads[0].slice(0,2),[110,20]);
   assert.deepEqual(impact.rings[0].slice(0,2),[110,20]);
   assert.ok(impact.heads[0][2]<contact.heads[0][2]);
+  assert.ok(impact.heads[0][2]>.3, '撞擊約半秒後仍看得到餘光');
+  assert.ok(frame(.94).heads[0][2]<impact.heads[0][2]);
   assert.equal(frame(1).heads.length,0);
 });
 
