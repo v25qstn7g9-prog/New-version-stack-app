@@ -1,21 +1,91 @@
-// Rotate the mesh beneath three fixed price markers. Distance from the
-// reference sphere uses one common linear scale for the selected security.
+// Same local-space relief and projection as tw-paper-trader V102.
+// Kept local to avoid cross-origin requests with private holdings.
+(() => {
+function offset(price,base) {
+  return Math.max(-21,Math.min(28,(price/base-1)*320));
+}
+
+// Stable symbol sites keep the whole portfolio in place when focus changes.
+function profile(rows, points) {
+  const bands = [];
+  const used = new Set([349,238,939,809]);
+  function nearest(x,y,z) {
+    let best = Infinity, index;
+    for (let i=0;i<points.length;i++) {
+      const p = points[i];
+      const d = (x-p[0])**2+(y-p[1])**2+(z-p[2])**2;
+      if (d < best && !used.has(i)) { index=i; best=d; }
+    }
+    // Very large portfolios may share a sample with another symbol.
+    if(index==null) {
+      used.clear();
+      return nearest(x,y,z);
+    }
+    used.add(index);
+    return index;
+  }
+  // Golden-angle spiral on a sphere. Keep the order independent of focus,
+  // quote value and portfolio weight so changing selection cannot move a peak.
+  const count = rows.filter(r=>!r.index).length;
+  let slot = 0;
+  for (const row of rows) {
+    const values = [0,...[row.low,row.price,row.high].map(v=>v>0 && row.base>0 ? offset(v,row.base) : 0),0];
+    const i = row.index ? -1 : slot++;
+    const lon = row.index ? -.72 : .66+i*2.399963;
+    const lat = row.index ? .32 : Math.asin(.92*((2*i+1)/count-1));
+    const sites = [1,0,-1].map(sign=>{
+      const t = lat+sign*.25, a = lon-sign*.18;
+      return nearest(Math.sin(a)*Math.cos(t),Math.sin(t),Math.cos(a)*Math.cos(t));
+    });
+    bands.push({sites,values,row});
+  }
+  return bands;
+}
+
+// Spread each sample across its neighbourhood only once per quote snapshot.
+// Pin the centres after blending so the guide tips always show exact offsets.
+function relief(bands,points) {
+  const heights = new Float32Array(points.length);
+  const weights = new Float32Array(points.length);
+  for (const band of bands) band.sites?.forEach((site,j)=>{
+    const [x,y,z] = points[site];
+    for(let i=0;i<points.length;i++) {
+      const p = points[i];
+      const d = (x-p[0])**2+(y-p[1])**2+(z-p[2])**2;
+      if (d>=.12) continue;
+      const w = (1-d/.12)**3;
+      heights[i] += w*band.values[j+1];
+      weights[i] += w;
+    }
+  });
+  for(let i=0;i<heights.length;i++) heights[i] /= Math.max(1,weights[i]);
+  for(const band of bands) band.sites?.forEach((site,j)=>{ heights[site]=band.values[j+1]; });
+  return heights;
+}
+
+function project(node,point,height,c,s) {
+  const [x,y,z] = point, r = 72+height;
+  node[0] = (x*c-z*s)*r;
+  node[1] = y*r;
+  node[2] = x*s+z*c;
+}
 window.mountHoldingPlanet = function (canvas) {
   const ctx = canvas.getContext("2d");
   if (!ctx) return {update(){}, destroy(){}};
   const tau = Math.PI*2;
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
-  const vertices = Array.from({length:760}, (_,i) => {
-    const y = (i+.5)/380-1;
-    const r = Math.sqrt(1-y*y), a = i*2.399963;
-    return {x:r*Math.cos(a),y,z:r*Math.sin(a),edges:[]};
+  const points = Array.from({length:1200}, (_,i) => {
+    const y = (i+.5)/600-1, r = Math.sqrt(1-y*y), a = i*2.399963;
+    return [r*Math.cos(a),y,r*Math.sin(a)];
   });
-  vertices.forEach((p,i) => {
-    for (let j=Math.max(0,i-65); j<i; j++) {
-      const q = vertices[j];
-      if ((p.x-q.x)**2+(p.y-q.y)**2+(p.z-q.z)**2 < .023) p.edges.push(q);
+  const vertices = points.map(()=>({edges:[],node:[]}));
+  points.forEach(([x,y,z],i) => {
+    for (let j=Math.max(0,i-72);j<i;j++) {
+      const [a,b,c] = points[j];
+      if ((x-a)**2+(y-b)**2+(z-c)**2 < .118**2) vertices[i].edges.push(vertices[j]);
     }
   });
+  let heights, prior, terrain=[];
   const halo = document.createElement("canvas");
   halo.width = halo.height = 64;
   const brush = halo.getContext("2d");
@@ -45,7 +115,7 @@ window.mountHoldingPlanet = function (canvas) {
     arc(118,"#7396c62e");
     for (let i=0;i<96;i++) arc(116,i%8 ? "#abc8ed55" : "#e0f5ff",i*tau/96,i*tau/96+.009);
     const progress = Math.min(1,(time-started)/.68);
-    for (const mark of marks) mark.height=mark.to+(mark.from-mark.to)*(1-progress)**3;
+    const blend = (1-progress)**3;
     function orbit(front) {
       ctx.save();
       ctx.rotate(-.44);
@@ -76,18 +146,14 @@ window.mountHoldingPlanet = function (canvas) {
     ctx.beginPath();
     ctx.arc(0,0,82,0,tau);
     ctx.fill();
-    const c=Math.cos(time*.29), s=Math.sin(time*.29);
-    for(const p of vertices) {
-      const x=p.x*c-p.z*s;
-      p.depth=p.x*s+p.z*c;
-      let r=82;
-      for(const mark of marks) {
-        const alignment=Math.max(0,x*mark.cos+p.y*mark.sin);
-        r+=mark.height*alignment**36;
-      }
-      p.u=x*r;
-      p.v=p.y*r;
-    }
+    const c=Math.cos(time*.32), s=Math.sin(time*.32);
+    vertices.forEach((p,i)=>{
+      const h=heights[i]+(prior[i]-heights[i])*blend;
+      project(p.node,points[i],h,c,s);
+      p.u=p.node[0]*82/72;
+      p.v=p.node[1]*82/72;
+      p.depth=p.node[2];
+    });
     for(const front of [false,true]){
       ctx.beginPath();
       ctx.strokeStyle=front?"#c7e7ff62":"#89acea28";
@@ -109,32 +175,90 @@ window.mountHoldingPlanet = function (canvas) {
     });
     arc(82,"#d8ecff82");
     orbit(true);
+    for (const {row,sites,values} of terrain) {
+      if(row.index)continue;
+      const p=vertices[sites[1]];
+      const color=row.cached || !values[2] ? "#bdcada" : values[2]>0 ? "#ff9ab0" : "#67e2bd";
+      ctx.save();
+      ctx.globalAlpha=.32+.68*Math.max(0,Math.min(1,.5+p.depth*2));
+      ctx.lineWidth=1;
+      ctx.strokeStyle=color;
+      for(const j of [0,2]){
+        if(!(j===0?row.low:row.high))continue;
+        const q=vertices[sites[j]];
+        ctx.beginPath();
+        ctx.moveTo(p.u,p.v);
+        ctx.lineTo(q.u,q.v);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(q.u,q.v,1.6,0,tau);
+        ctx.stroke();
+      }
+      const r=2+5*Math.sqrt(row.weight);
+      glow(p.u,p.v,r*2.6);
+      ctx.fillStyle=color;
+      ctx.beginPath();
+      ctx.arc(p.u,p.v,r,0,tau);
+      ctx.fill();
+      ctx.restore();
+    }
     for(const mark of marks) {
-      const r=82+mark.height;
-      const x=r*mark.cos,y=r*mark.sin;
-      const sx=mark.left?-147:147, sy=mark.labelY;
-      const cx=(x+sx)/2,cy=sy*.7+y*.3-13;
-      const color=quote.cached||!mark.height?"#d3e9ff":mark.height>0?"#ff9ab0":"#67e2bd";
-      ctx.lineWidth=1.1;
+      const {u:x,v:y,depth} = vertices[mark.site];
+      const f=Math.max(0,Math.min(1,.5+depth*3));
+      const front=f*f*(3-2*f);
+      if(mark.tip){
+        ctx.save();
+        ctx.globalAlpha=.27+.66*front;
+        ctx.strokeStyle=quote.marketIndex.isStale?"#b7bdc9":"#ffdb81";
+        ctx.beginPath();
+        ctx.moveTo(vertices[mark.mid].u,vertices[mark.mid].v);
+        ctx.lineTo(x,y);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(x,y,1.9,0,tau);
+        ctx.stroke();
+        ctx.restore();
+        continue;
+      }
+      const sx=mark.left?-143:143, sy=mark.labelY;
+      const bend=mark.left ? .17:-.17;
+      const cx=(x+sx)/2-(y-sy)*bend,cy=(y+sy)/2+(x-sx)*bend;
+      const color=mark.color;
+      ctx.save();
+      ctx.lineWidth=mark.factor ? .85:1.35;
       ctx.strokeStyle=color;
       ctx.beginPath();
       ctx.moveTo(sx,sy);
       ctx.quadraticCurveTo(cx,cy,x,y);
+      ctx.globalAlpha=.45*(1-front);
+      ctx.setLineDash([2,3]);
       ctx.stroke();
-      const u=(time*.52+mark.angle+tau)%1;
-      ctx.globalAlpha=Math.sin(Math.PI*u);
-      glow((1-u)**2*sx+2*u*(1-u)*cx+u*u*x,(1-u)**2*sy+2*u*(1-u)*cy+u*u*y,8);
-      ctx.globalAlpha=1;
-      glow(x,y,10);
+      ctx.setLineDash([]);
+      ctx.globalAlpha=front*(mark.factor ? .64:.96);
+      ctx.stroke();
+      if(!reduced.matches) {
+        const phase=(time*.52+mark.phase)%1;
+        for(let i=9;i>=0;i--){
+          const t=phase-i*.014;
+          if(t<0)continue;
+          const q=1-t;
+          ctx.globalAlpha=(.34+.66*front)*(1-i/10)*Math.min(1,q*9,t*14);
+          glow(q*q*sx+2*t*q*cx+t*t*x,q*q*sy+2*t*q*cy+t*t*y,i?4:10);
+        }
+      }
+      ctx.globalAlpha=.5+.5*front;
+      glow(x,y,mark.factor?6:10);
       ctx.fillStyle=color;
       ctx.beginPath();
-      ctx.arc(x,y,3,0,tau);
-      ctx.fill();
-      ctx.font="bold 14px monospace";
+      ctx.arc(x,y,mark.factor?2:3,0,tau);
+      if(depth>=0)ctx.fill();else ctx.stroke();
+      ctx.globalAlpha=1;
+      ctx.font="bold 14px system-ui";
       ctx.textAlign="center";
-      ctx.fillText(mark.name,mark.left?-167:167,sy+5);
+      ctx.fillText(mark.name,mark.left?-170:170,sy+5,56);
+      ctx.restore();
       const age=time-mark.burst;
-      if(age<1){
+      if(age<1&&!reduced.matches){
         ctx.save();
         ctx.translate(x,y);
         ctx.globalAlpha=1-age;
@@ -156,9 +280,9 @@ window.mountHoldingPlanet = function (canvas) {
     if(!w)return;
     if(canvas.width!==w){canvas.width=w;canvas.height=Math.round(w*258/400);}
     last=performance.now();
-    if(reduced.matches||quote.paused)started=time-1;
+    if(reduced.matches)started=time-1;
     draw();
-    if(!reduced.matches&&!quote.paused)frame=requestAnimationFrame(tick);
+    if(!reduced.matches)frame=requestAnimationFrame(tick);
   }
   const resize=new ResizeObserver(sync);
   resize.observe(canvas);
@@ -169,15 +293,48 @@ window.mountHoldingPlanet = function (canvas) {
   return {
     update(next) {
       const same=quote && next.session && next.session===quote.session && next.symbol===quote.symbol && quote.base===next.base && !quote.cached && !next.cached;
-      const fields=[["H",next.high,-2.17,-73],["L",next.low,2.26,91],["NOW",next.price,.22,37]];
-      const available=fields.filter(([,value])=>next.base>0 && Number.isFinite(value) && value>0);
-      const span=Math.max(.05,...available.map(([,v])=>Math.abs(v/next.base-1)));
-      marks=available.map(([name,value,angle,labelY])=>{
-        const to=33*(value/next.base-1)/span;
-        const previous=same && marks.find(m=>m.name===name);
-        const breakout=previous && (name==="H" && value>previous.value || name==="L" && value<previous.value);
-        return {name,value,angle,labelY,left:name!=="NOW",to,from:previous?previous.height:to,height:to,
-          cos:Math.cos(angle),sin:Math.sin(angle),burst:breakout?time:-Infinity};
+      const index=next.marketIndex;
+      const rows=next.portfolio.slice().sort((a,b)=>a.symbol.localeCompare(b.symbol));
+      if(index)rows.unshift({index:true,base:Number(index.prevClose),price:Number(index.price),
+        low:index.low>0 && Number(index.low)<=Number(index.price)?Number(index.low):null,
+        high:Number(index.high)>=Number(index.price)?Number(index.high):null});
+      terrain=profile(rows,points);
+      const band=terrain.find(b=>b.row.symbol===next.symbol);
+      const benchmark=index && terrain[0];
+      const fields=[next.low,next.price,next.high];
+      const available=fields.map(v=>band && next.base>0 && Number.isFinite(v) && v>0);
+      const old=marks;
+      prior=heights;
+      heights=relief(terrain,points);
+      if(!same)prior=heights;
+      marks=[];
+      fields.forEach((value,j)=>{
+        if(!available[j])return;
+        const previous=same && old.find(m=>m.site===band.sites[j] && !m.factor);
+        const breakout=previous && (j===2 && value>previous.value || j===0 && value<previous.value);
+        const h=band.values[j+1];
+        marks.push({name:["L",next.en?"NOW":"最新","H"][j],site:band.sites[j],value,
+          phase:j/3,left:j!==1,labelY:[91,0,-91][j],burst:breakout?time:-Infinity,
+          color:next.cached||!h?"#d3e9ff":h>0?"#ff9ab0":"#67e2bd"});
+      });
+      if(benchmark) {
+        marks.push({name:next.en?"TAIEX":"加權",site:benchmark.sites[1],left:false,labelY:99,
+          phase:.81,color:index.isStale?"#b7bdc9":"#ffdb81"});
+        [0,2].forEach(j=>{
+          if(benchmark.row[j===0?"low":"high"]>0)marks.push({tip:true,site:benchmark.sites[j],mid:benchmark.sites[1]});
+        });
+      }
+      // Non-price factors have distinct anchor sites, never price elevations.
+      const factors=[
+        [next.shares,"股數","Shares",349,true,-31],
+        [next.value,"市值","Value",238,false,-67],
+        [next.day,"損益","Day",939,false,67],
+        [next.weight,"占比","Weight",809,true,31]
+      ];
+      factors.forEach(([v,zh,en,site,left,labelY],i)=>{
+        if(!Number.isFinite(v))return;
+        marks.push({name:next.en?en:zh,site,left,labelY,phase:(i+.35)/4,factor:true,
+          color:i===2&&v?(v>0?"#ff9ab0":"#67e2bd"):["#b0ccff","#f5d6a5","#d2e9ff","#cbb8ff"][i]});
       });
       quote=next;
       started=time;
@@ -192,3 +349,5 @@ window.mountHoldingPlanet = function (canvas) {
     }
   };
 };
+
+})();
