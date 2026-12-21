@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 
-test('彗尾固定在卡片，光頭沿弧前進，到達後整條淡出',()=>{
+test('軌跡線從卡片出發，光頭沿弧加速，到達後整條淡出',()=>{
   const src=readFileSync(new URL('../traces.js',import.meta.url),'utf8');
   const scope={window:{}};
   vm.runInNewContext(src,scope);
@@ -28,6 +28,24 @@ test('彗尾固定在卡片，光頭沿弧前進，到達後整條淡出',()=>{
   assert.ok(impact.heads[0][2]>.3, '撞擊約半秒後仍看得到餘光');
   assert.ok(frame(.94).heads[0][2]<impact.heads[0][2]);
   assert.equal(frame(1).heads.length,0);
+});
+
+test('彗尾背向光源，與飛行方向無關；撞擊碎屑往前方噴',()=>{
+  const src=readFileSync(new URL('../traces.js',import.meta.url),'utf8');
+  const scope={window:{}};
+  vm.runInNewContext(src,scope);
+  const left=scope.window.cometTailDirections(-1,0), right=scope.window.cometTailDirections(1,0);
+  assert.deepEqual([...left.ion],[...right.ion]);
+  assert.ok(left.ion[0]>0 && left.ion[1]>0, '光源在左上，離子尾朝右下');
+  assert.ok(left.dust[0]>0, '塵埃尾偏向來的方向');
+  const dots=[];
+  const gradient={addColorStop(){}};
+  const ctx={save(){},restore(){},beginPath(){},stroke(){},fill(){},fillRect(){},moveTo(){},lineTo(){},quadraticCurveTo(){},ellipse(){},
+    createLinearGradient(){return gradient;},createRadialGradient(){return gradient;},
+    arc(x,y){dots.push([x,y]);}};
+  scope.window.drawOrbitComet(ctx,10,20,60,60,110,20,.82,'#eeeeff',1,true);
+  const [mx,my]=dots.reduce(([a,b],[x,y])=>[a+x/dots.length,b+y/dots.length],[0,0]);
+  assert.ok((mx-110)*50+(my-20)*-40>0, '碎屑平均位置在入射方向前方');
 });
 
 const {quotePoint}=vm.runInNewContext(readFileSync(new URL('../holding-planet.js',import.meta.url),'utf8').split('window.mountHoldingPlanet')[0]+'return {quotePoint};})();');

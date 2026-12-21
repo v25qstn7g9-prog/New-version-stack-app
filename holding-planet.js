@@ -93,6 +93,25 @@ function project(node,point,height,c,s) {
   node[1] = (east*TILT_SIN+y*TILT_COS)*r;
   node[2] = x*s+z*c;
 }
+// One star lights the planet from the upper left, slightly in front,
+// matching the highlight of the sphere's fill gradient.
+const LIGHT = (() => {
+  const x = -36/82, y = -49/82;
+  return [x, y, Math.sqrt(1-x*x-y*y)];
+})();
+function shade(nx, ny, nz) {
+  return .22 + .78*Math.max(0, nx*LIGHT[0] + ny*LIGHT[1] + nz*LIGHT[2]);
+}
+// Fade across the limb instead of switching at depth 0.
+function limb(z) {
+  const t = Math.max(0, Math.min(1, (z+.04)/.16));
+  return t*t*(3-2*t);
+}
+// Kepler's third law: both rings circle the same planet, so the outer
+// ring moves slower (angular speed ∝ radius^-1.5).
+function ringRate(radius) {
+  return .55 * (131/radius) ** 1.5;
+}
 window.mountHoldingPlanet = function (canvas) {
   const ctx = canvas.getContext("2d");
   if (!ctx) return {update(){}, destroy(){}};
@@ -127,6 +146,7 @@ window.mountHoldingPlanet = function (canvas) {
     ctx.stroke();
   }
   let visible=false, frame, last, time=0, quote, marks=[], started=0;
+  const edgeLevels=6;
   const traces=window.createTraceMap(canvas);
   const bursts=new Map();
   function draw() {
@@ -150,7 +170,7 @@ window.mountHoldingPlanet = function (canvas) {
       ctx.scale(1,.19);
       ctx.lineWidth=3;
       arc(radius,color+(front?"b0":"44"),front?0:Math.PI,front?Math.PI:tau);
-      const a=(time*.55+tau+Math.atan(rate/5))%tau;
+      const a=(time*ringRate(radius)+tau+Math.atan(rate/5))%tau;
       if ((a<Math.PI)===front) {
         ctx.scale(1,1/.19);
         const x=radius*Math.cos(a), y=radius*.19*Math.sin(a);
@@ -194,31 +214,42 @@ window.mountHoldingPlanet = function (canvas) {
       p.v=p.node[1]*82/72;
       p.depth=p.node[2];
     });
-    for(const front of [false,true]){
+    // Brightness follows the star, the far side fainter than any lit face, and a smooth
+    // fade across the limb so no vertex or edge pops in or out.
+    vertices.forEach((p,i)=>{
+      const r=72+heights[i];
+      p.facing=limb(p.depth);
+      p.lit=shade(p.node[0]/r,p.node[1]/r,p.depth);
+      p.light=.07+(.38*p.lit-.07)*p.facing;
+    });
+    ctx.lineWidth=.6;
+    ctx.strokeStyle="#bfdcff";
+    for(let level=0;level<edgeLevels;level++){
+      ctx.globalAlpha=(level+.5)/edgeLevels*.38;
       ctx.beginPath();
-      ctx.strokeStyle=front?"#c7e7ff62":"#89acea28";
-      ctx.lineWidth=.6;
       for(let k=0;k<vertices.length;k+=dense?2:1) {
         const p=vertices[k];
-        if ((p.depth>0)!==front) continue;
         for(const q of p.edges) {
+          if(Math.min(edgeLevels-1,Math.floor((p.light+q.light)/.76*edgeLevels))!==level)continue;
           ctx.moveTo(p.u,p.v);
           ctx.lineTo(q.u,q.v);
         }
       }
       ctx.stroke();
     }
-    ctx.fillStyle="#daf4ffc9";
+    ctx.fillStyle="#daf4ff";
     vertices.forEach((p,i)=>{
-      if(p.depth<0)return;
+      if(p.facing<.01)return;
+      ctx.globalAlpha=.79*p.facing*p.lit;
       ctx.fillRect(p.u-.7,p.v-.7,1.4,1.4);
       if(i%61===0){
-        const limb = Math.min(1,p.depth/.22);
-        ctx.globalAlpha = limb*limb*(3-2*limb);
-        glow(p.u,p.v,5+2*Math.sin(time*2+i));
-        ctx.globalAlpha = 1;
+        // Glints only where the star lights the surface.
+        const lit=(p.lit-.22)/.78;
+        ctx.globalAlpha=p.facing*lit*lit;
+        if(ctx.globalAlpha>.02)glow(p.u,p.v,5+2*Math.sin(time*2+i));
       }
     });
+    ctx.globalAlpha=1;
     arc(82,"#d8ecff82");
     orbit(true);
     // Reuse this frame's marker for both the quote and the incoming comet.
@@ -310,9 +341,12 @@ window.mountHoldingPlanet = function (canvas) {
         continue;
       }
       const sx=mark.sx, sy=mark.labelY;
-      if(reduced.matches || !front)continue;
+      // A comet can only land on the hemisphere facing the viewer.
+      const v=Math.max(0,Math.min(1,(depth+.02)/.4));
+      const facing=v*v*(3-2*v);
+      if(reduced.matches || !facing)continue;
       const cx=(sx+x)/2+(sx>0?18:-18),cy=sy*.68+y*.32;
-      window.drawOrbitComet(ctx,sx,sy,cx,cy,x,y,(time*.40+mark.phase)%1,mark.color,front*.70);
+      window.drawOrbitComet(ctx,sx,sy,cx,cy,x,y,(time*.40+mark.phase)%1,mark.color,facing*.70);
     }
   }
   function tick(now) {
