@@ -295,7 +295,9 @@ window.mountHoldingPlanet = function (canvas) {
     for (const {row,sites,values,from} of terrain) {
       const p=vertices[sites[1]];
       const price=row.price+(from-row.price)*blend;
-      project(p.node,quotePoint(points,sites,row,price),offset(price,row.base,row.index),c,s);
+      const height=offset(price,row.base,row.index);
+      project(p.node,quotePoint(points,sites,row,price),height,c,s);
+      p.quoteRadius=(72+height)*82/72;
       p.u=p.node[0]*82/72;
       p.v=p.node[1]*82/72;
       p.depth=p.node[2];
@@ -362,7 +364,7 @@ window.mountHoldingPlanet = function (canvas) {
     const targets=new Map();
     for(const {sites,row} of terrain){
       const p=vertices[sites[1]];
-      targets.set(row.index?"@index":row.symbol,[p.u/400,p.v/400,p.depth]);
+      targets.set(row.index?"@index":row.symbol,[p.u/400,p.v/400,p.depth,p.quoteRadius/400]);
     }
     traces.draw(targets,time,reduced.matches);
     easedAt=time;

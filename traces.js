@@ -23,23 +23,11 @@ function onArc(sx,sy,cx,cy,x,y,t) {
 function velocity(sx,sy,cx,cy,x,y,t) {
   return [(1-t)*(cx-sx)+t*(x-cx),(1-t)*(cy-sy)+t*(y-cy)];
 }
-// The star sits off-screen to the upper left, like the sphere's highlight,
-// SUN_DISTANCE planet radii from the planet's centre. Being that near, its
-// rays spread: each ion tail points straight away from the star along that
-// comet's own line to it, so tails across the view fan out slightly.
-// The dust tail lags along the orbit, between that line and the path behind
-// the head, so comets on different paths carry differently bent dust tails.
+// The light source is far enough away that the solar wind is parallel
+// across the viewport. Dust still bends according to the comet's velocity.
 const ANTI_SUN=(()=>{const x=.62,y=.78,n=Math.hypot(x,y);return [x/n,y/n];})();
-const SUN_DISTANCE=4;
-function sunAt(body) {
-  return [body.x-ANTI_SUN[0]*SUN_DISTANCE*body.r,body.y-ANTI_SUN[1]*SUN_DISTANCE*body.r];
-}
-function tailDirections(vx,vy,x,y,body) {
-  let ion=[...ANTI_SUN];
-  if(body && Number.isFinite(x) && Number.isFinite(y)){
-    const [sx,sy]=sunAt(body), dx=x-sx, dy=y-sy, n=Math.hypot(dx,dy);
-    if(n)ion=[dx/n,dy/n];
-  }
+function tailDirections(vx,vy) {
+  const ion=[...ANTI_SUN];
   const speed=Math.hypot(vx,vy)||1;
   const dx=ion[0]*.5-vx/speed*.5, dy=ion[1]*.5-vy/speed*.5;
   const n=Math.hypot(dx,dy);
@@ -101,8 +89,8 @@ function dustPoint(x,y,dust,back,length,t) {
   const bend=.6*t*t;
   return [x+length*(dust[0]*t+(back[0]-dust[0])*bend),y+length*(dust[1]*t+(back[1]-dust[1])*bend)];
 }
-function tails(ctx,x,y,vx,vy,length,alpha,body=null) {
-  const {ion,dust}=tailDirections(vx,vy,x,y,body);
+function tails(ctx,x,y,vx,vy,length,alpha) {
+  const {ion,dust}=tailDirections(vx,vy);
   const speed=Math.hypot(vx,vy)||1, back=[-vx/speed,-vy/speed];
   const dustLength=length*.55;
   const ionImage=sprite('ion'), dustImage=sprite('dust');
@@ -179,12 +167,24 @@ function gravityHead(sx,sy,cx,cy,x,y,body,f) {
   return (i - 1 + (target - times[i - 1]) / span) / GRAVITY_STEPS;
 }
 
+// Lift the screen-space arc in camera depth. Its clearance falls to zero
+// at the quote's local terrain radius, so crossing the visible disk alone
+// cannot trigger the burst. Orbit markers do not provide a surface radius.
+function touchesSurface(body, x, y, surfaceRadius, pathProgress) {
+  if (!body || !(surfaceRadius > 0)) return false;
+  const planar = Math.hypot(x-body.x,y-body.y);
+  const altitude = body.r * (1-pathProgress);
+  const flightRadius = surfaceRadius + altitude;
+  const depth = Math.sqrt(Math.max(0, (flightRadius-planar)*(flightRadius+planar)));
+  return Math.hypot(planar,depth) <= surfaceRadius + 1e-7;
+}
+
 // Fall in along a faint path that links the card to its point, speeding up
 // near the planet. On impact the debris continues downrange.
 // size: 0 to 1, already on a log scale of the money held, sets the head.
 // activity: 0 to 1 from today's move, sets brightness and tail length, the
 // way a more active comet sheds more gas and dust. Missing values use 0.5.
-function anchoredComet(ctx, sx, sy, cx, cy, u, v, phase, color, opacity, body, size = 0.5, activity = 0.5) {
+function anchoredComet(ctx, sx, sy, cx, cy, u, v, phase, color, opacity, body, size = 0.5, activity = 0.5, surfaceRadius) {
   const scale = 0.6 + 0.8 * Math.max(0, Math.min(1, size));
   const active = Math.max(0, Math.min(1, activity));
   opacity *= 0.55 + 0.45 * active;
@@ -208,17 +208,18 @@ function anchoredComet(ctx, sx, sy, cx, cy, u, v, phase, color, opacity, body, s
   const [vx, vy] = velocity(sx, sy, cx, cy, u, v, head);
   // A long tail, about the planet's size, that brightens as the comet heats up.
   const tailLength = (body ? body.r * 1.1 * (0.6 + 0.4 * progress) : 12 + 22 * progress) * (0.75 + 0.25 * scale) * (0.6 + 0.7 * active);
-  if (brightness > 0.01) tails(ctx, x, y, vx, vy, tailLength, brightness, body);
+  if (brightness > 0.01) tails(ctx, x, y, vx, vy, tailLength, brightness);
 
   const cooling = (1 - impact) ** 1.5;
-  const flash = Math.min(1, impact * 10) * cooling;
+  const contact = touchesSurface(body, x, y, surfaceRadius, head);
+  const flash = contact ? Math.min(1, impact * 10) * cooling : 0;
   const atmosphericGlow = progress ** 5;
   const radius = (5 + 7 * atmosphericGlow + 21 * impact) * scale;
   const glowIntensity = fadeIn * (0.55 + 0.45 * atmosphericGlow) * cooling;
   ctx.globalAlpha = opacity * Math.min(1, glowIntensity + flash * 0.35);
   headGlow(ctx, x, y, radius, color);
 
-  if (impact > 0) {
+  if (contact && impact > 0) {
     ctx.globalAlpha = opacity * flash;
     ctx.strokeStyle = color;
     ctx.lineWidth = 1;
@@ -241,9 +242,9 @@ function anchoredComet(ctx, sx, sy, cx, cy, u, v, phase, color, opacity, body, s
 }
 
 // Independent metric sparks: a short faint path, a head and anti-sun tails.
-function comet(ctx,sx,sy,cx,cy,u,v,phase,color,opacity,anchored=false,body=null,size,activity) {
+function comet(ctx,sx,sy,cx,cy,u,v,phase,color,opacity,anchored=false,body=null,size,activity,surfaceRadius) {
   if (anchored) {
-    anchoredComet(ctx,sx,sy,cx,cy,u,v,phase,color,opacity,body,size,activity);
+    anchoredComet(ctx,sx,sy,cx,cy,u,v,phase,color,opacity,body,size,activity,surfaceRadius);
     return;
   }
   const flight=phase*1.23;
@@ -262,7 +263,7 @@ function comet(ctx,sx,sy,cx,cy,u,v,phase,color,opacity,anchored=false,body=null,
   ctx.lineTo(x,y);
   ctx.stroke();
   const [vx,vy]=velocity(sx,sy,cx,cy,u,v,head);
-  tails(ctx,x,y,vx,vy,body ? body.r*.6 : 16,alpha,body);
+  tails(ctx,x,y,vx,vy,body ? body.r*.6 : 16,alpha);
   ctx.globalAlpha=alpha;
   ctx.fillStyle='#fff';
   ctx.beginPath();
@@ -330,7 +331,7 @@ window.createTraceMap = function(canvas, {planetRadius = 82/400} = {}) {
       const cy=vertical?sy+(v-sy)*.48:sy+(v-sy)*.12+bend;
       if(still)continue;
       const phase=(time / COMET_CYCLE_SECONDS + item.phaseOffset) % 1;
-      comet(ctx,sx,sy,cx,cy,u,v,phase,color,fade*(labels.length>20 ? .68 : 1),true,body,item.size,item.activity);
+      comet(ctx,sx,sy,cx,cy,u,v,phase,color,fade*(labels.length>20 ? .68 : 1),true,body,item.size,item.activity,p[2]>=0 && p[3]>0 ? p[3]*size : undefined);
     }
     ctx.globalAlpha=1;
   }

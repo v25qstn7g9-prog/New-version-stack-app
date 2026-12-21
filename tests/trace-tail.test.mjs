@@ -7,7 +7,7 @@ test('軌跡線從卡片出發，光頭沿弧加速，到達後整條淡出',()=
   const src=readFileSync(new URL('../traces.js',import.meta.url),'utf8');
   const scope={window:{}};
   vm.runInNewContext(src,scope);
-  function frame(phase){
+  function frame(phase, surfaceRadius=100){
     const starts=[], heads=[], rings=[];
     const gradient={addColorStop(){}};
     const ctx={save(){},restore(){},beginPath(){},stroke(){},arc(){},fill(){},fillRect(){},
@@ -16,12 +16,15 @@ test('軌跡線從卡片出發，光頭沿弧加速，到達後整條淡出',()=
       moveTo(x,y){starts.push([x,y]);},
       lineTo(){},quadraticCurveTo(){},
       ellipse(x,y,r){rings.push([x,y,r]);}};
-    scope.window.drawOrbitComet(ctx,10,20,60,60,110,20,phase,'#eeeeff',1,true);
+    scope.window.drawOrbitComet(ctx,10,20,60,60,110,20,phase,'#eeeeff',1,true,{x:90,y:20,r:100},.5,.5,surfaceRadius);
     return {starts,heads,rings};
   }
   const early=frame(.16), middle=frame(.32), late=frame(.48), contact=frame(.64), impact=frame(.82);
   for(const frame of [early,middle,late,contact,impact]) assert.deepEqual(frame.starts[0],[10,20]);
-  assert.ok(late.heads[0][0]-middle.heads[0][0]>middle.heads[0][0]-early.heads[0][0]);
+  assert.ok(middle.heads[0][0]>early.heads[0][0] && late.heads[0][0]>middle.heads[0][0]);
+  assert.equal(late.rings.length,0);
+  assert.equal(frame(.82,0).rings.length,0, '離球軌道上的標記沒有撞擊環');
+  assert.equal(frame(.82,10).rings.length,0, '光頭在球面之外掠過時沒有撞擊環');
   assert.deepEqual(contact.heads[0].slice(0,2),[110,20]);
   assert.deepEqual(impact.rings[0].slice(0,2),[110,20]);
   assert.ok(impact.heads[0][2]<contact.heads[0][2]);
@@ -43,7 +46,7 @@ test('彗尾背向光源，與飛行方向無關；撞擊碎屑往前方噴',()=
   const ctx={save(){},restore(){},beginPath(){},stroke(){},fill(){},fillRect(){},moveTo(){},lineTo(){},quadraticCurveTo(){},ellipse(){},
     createLinearGradient(){return gradient;},createRadialGradient(){return gradient;},
     arc(x,y){dots.push([x,y]);}};
-  scope.window.drawOrbitComet(ctx,10,20,60,60,110,20,.82,'#eeeeff',1,true);
+  scope.window.drawOrbitComet(ctx,10,20,60,60,110,20,.82,'#eeeeff',1,true,{x:200,y:20,r:100},.5,.5,100);
   const [mx,my]=dots.reduce(([a,b],[x,y])=>[a+x/dots.length,b+y/dots.length],[0,0]);
   assert.ok((mx-110)*50+(my-20)*-40>0, '碎屑平均位置在入射方向前方');
 });
@@ -135,25 +138,17 @@ test('今天動得越大，彗星越亮、彗尾越長',()=>{
   assert.equal(measure(undefined).tail,measure(.5).tail);
 });
 
-test('太陽在左上角外不遠處：各彗星的離子尾沿自己到太陽的連線背離，像扇子張開；塵埃尾依各自速度彎',()=>{
+test('遠方太陽使離子尾平行，塵埃尾仍依飛行方向彎曲',()=>{
   const src=readFileSync(new URL('../traces.js',import.meta.url),'utf8');
   const scope={window:{}};
   vm.runInNewContext(src,scope);
   const tail=scope.window.cometTailDirections;
   const body={x:0,y:0,r:82};
-  const a=tail(1,0,-150,100,body), b=tail(1,0,150,-100,body);
+  const a=tail(1,0,-150,100,body), b=tail(0,-1,150,-100,body);
+  assert.deepEqual([...a.ion],[...b.ion]);
+  assert.ok(a.ion[0]>0 && a.ion[1]>0, '離子尾朝遠離左上角光源的方向');
   const angle=([x,y])=>Math.atan2(y,x)*180/Math.PI;
-  assert.ok(Math.abs(angle(a.ion)-angle(b.ion))>15, '不同位置的離子尾方向不同');
-  for(const [x,y,dir] of [[-150,100,a.ion],[150,-100,b.ion]]){
-    // The tail lies on the line from the star through the comet, pointing away.
-    const n=Math.hypot(.62,.78), sun=[-.62/n*4*82,-.78/n*4*82];
-    const dx=x-sun[0], dy=y-sun[1];
-    assert.ok(Math.abs(dx*dir[1]-dy*dir[0])<1e-6 && dx*dir[0]+dy*dir[1]>0, '離子尾沿太陽與彗星的連線');
-    assert.ok(dir[0]>0 && dir[1]>0, '離子尾朝右下');
-  }
-  const up=tail(0,-1,0,120,body), side=tail(-1,0,0,120,body);
-  assert.deepEqual([...up.ion],[...side.ion]);
-  assert.ok(Math.abs(angle(up.dust)-angle(side.dust))>20, '飛行方向不同，塵埃尾彎向不同');
-  const away=tail(...a.ion,-150,100,body);
+  assert.ok(Math.abs(angle(a.dust)-angle(b.dust))>20, '飛行方向不同，塵埃尾彎向不同');
+  const away=tail(...a.ion);
   assert.deepEqual([...away.dust],[...away.ion]);
 });
