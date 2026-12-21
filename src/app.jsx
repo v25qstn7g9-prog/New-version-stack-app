@@ -3889,23 +3889,15 @@ function SessionSparkline({ points, baseline=null, width=300, height=34, tone=nu
   );
 }
 
-const seasonTracks = [
-  ["春・星雲初芽", "Spring · Nebula"],
-  ["夏・潮汐之光", "Summer · Tides"],
-  ["秋・落葉軌道", "Autumn · Orbit"],
-  ["冬・極夜回聲", "Winter · Echo"],
-  ["雪・銀河微光", "Snow · Starlight"],
-];
+function holdingDayAmount(row,closed,usLive) {
+  if (row.value == null || !row.prevCloseOk || row.quoteIsStale || row.isFromCache || (!row.isUS && closed)) return null;
+  const value = row.chg * row.current * (row.isUS ? Number(usLive?.state?.fx || 0) * Number(usLive?.calibrationFactor || 1) : 1);
+  return Math.sign(value)*Math.round(Math.abs(value));
+}
 
-function HoldingPlanet({ rows, closed }) {
+function HoldingPlanet({ rows, closed, usLive, marketIndex, holdingCount }) {
   const [symbol, setSymbol] = useState("");
-  const [paused, setPaused] = useState(false);
-  const [track, setTrack] = useState(0);
-  const [playing, setPlaying] = useState(false);
-  const [failed, setFailed] = useState(false);
-  const audio = useRef(null);
   const canvas = useRef(null);
-  const request = useRef(0);
   const row = rows.find(r => r.symbol === symbol) || rows[0];
   const en = UI_SHOW_ENGLISH;
   const price = Number(row.price);
@@ -3926,34 +3918,34 @@ function HoldingPlanet({ rows, closed }) {
     [en ? "Prev" : "昨收",base], [en ? "High" : "最高",high],
     [en ? "Low" : "最低",low], [en ? "Last" : "最新",price],
   ];
+  const day = holdingDayAmount(row,closed,usLive);
+  const total = rows.reduce((sum,r)=>sum+(Number.isFinite(r.value)?r.value:0),0);
+  const weight = total>0 && Number.isFinite(row.value) ? row.value/total*100 : null;
+  const factors = [
+    [en?"Shares":"股數", Number(row.current).toLocaleString("en-US",{maximumFractionDigits:6})],
+    [en?"Value NT$":"市值 NT$", Number.isFinite(row.value)?nf(row.value):"—"],
+    [en?"Day NT$":"今日損益 NT$", day==null?"—":signedNf(day)],
+    [en?"Priced weight":"已估值占比", weight==null?"—":weight.toFixed(2)+"%"],
+  ];
+  const indexDate = new Date(marketIndex?.asOfDate || marketIndex?.fetchedAt || NaN);
+  const indexTime = Number.isFinite(indexDate.getTime()) ? tpeStamp(indexDate) : "";
+  const indexChange = marketIndex ? (marketIndex.price/marketIndex.prevClose-1)*100 : null;
+  const portfolio = rows.map(r=>({
+    symbol:r.symbol,price:Number(r.price),base:r.prevCloseOk ? Number(r.prevClose) : null,
+    low:Number(r.low)>0 && Number(r.low)<=Number(r.price)?Number(r.low):null,
+    high:Number(r.high)>=Number(r.price)?Number(r.high):null,
+    cached:Boolean(r.quoteIsStale || r.isFromCache || r.lastSeen),
+    weight:total>0 && Number.isFinite(r.value) ? r.value/total : 0,
+  })).filter(r=>r.price>0 && r.base>0);
+  const portfolioKey = JSON.stringify(portfolio);
   const scene = useRef(null);
   useLayoutEffect(() => {
     scene.current = window.mountHoldingPlanet(canvas.current);
     return () => scene.current.destroy();
   }, []);
   useLayoutEffect(() => {
-    scene.current.update({symbol:row.symbol,session,base,price,high,low,cached,paused});
-  }, [row.symbol,session,base,price,high,low,cached,paused]);
-  useEffect(() => {
-    const player = audio.current;
-    return () => { request.current++; player.pause(); };
-  }, []);
-  async function play(index) {
-    const player = audio.current;
-    const id = ++request.current;
-    setFailed(false);
-    if (!player.src || failed || index !== track) {
-      setTrack(index);
-      player.src = "/seasons/season-" + (index + 1) + ".mp3";
-    }
-    try { await player.play(); }
-    catch { if (id === request.current) setFailed(true); }
-  }
-  function next() { play((track+1)%seasonTracks.length); }
-  function toggle() {
-    if (audio.current.paused) play(track);
-    else { request.current++; audio.current.pause(); }
-  }
+    scene.current.update({symbol:row.symbol,session,base,price,high,low,cached,en,day,weight,shares:Number(row.current),value:row.value,marketIndex,portfolio});
+  }, [row.symbol,session,base,price,high,low,cached,en,day,weight,row.current,row.value,marketIndex,portfolioKey]);
   return <section className="forma-orbit" aria-label={en ? "Holdings planet" : "持股星球"}>
     <div className="fo-top">
       <select aria-label={en ? "Holding" : "選擇持股"} value={row.symbol} onChange={e => setSymbol(e.target.value)}>
@@ -3961,18 +3953,23 @@ function HoldingPlanet({ rows, closed }) {
       </select>
       <span>{row.isUS ? "USD" : "TWD"} · {base && price>0 ? signedPct((price/base-1)*100) : "—"}</span>
     </div>
+    <div className="fo-key">{en?"On globe":"同球持股"} {portfolio.length}/{holdingCount} · {en?"Larger dots = higher weight":"光點大小代表占比"}{portfolio.some(r=>r.cached) ? (en?" · Grey = cached":" · 灰色為舊報價") : ""}</div>
     <canvas aria-hidden="true" ref={canvas} />
+    <div className="fo-index">
+      <span>{en?"TAIEX":"加權指數"}</span>
+      {marketIndex ? <>
+        <b>{formatQuotePrice(Number(marketIndex.price))}</b>
+        <b style={{color:indexChange>0?"#ff9ab0":indexChange<0?"#67e2bd":"inherit"}}>{signedPct(indexChange)}</b>
+        <small>{marketIndex.isStale ? (en?"Previous ":"上次報價 ") : ""}{indexTime} {indexTime && (en?"Taipei":"台北")}</small>
+      </> : <span>{en?"Awaiting data":"待報價"}</span>}
+    </div>
     <div className="fo-quotes">{values.map(([label,value]) =>
       <div key={label}>{label}<b style={{color:base && value>0 && value!==base ? (value>base ? "#ff9ab0" : "#67e2bd") : "inherit"}}>{value>0 ? value.toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:2}) : "—"}</b></div>
     )}</div>
     <div className="fo-caption">{base ? (en ? "Sphere = previous close" : "球面為昨收") : (en ? "Awaiting reference" : "待昨收資料")} · {status} {time} {time && (en ? "Taipei" : "台北")}</div>
-    <div className="fo-player">
-      <audio ref={audio} preload="none" onEnded={next} onPlay={()=>setPlaying(true)} onPause={()=>setPlaying(false)} onError={()=>setFailed(true)} />
-      <span aria-live="polite">{failed ? (en ? "Retry audio" : "音樂載入失敗") : seasonTracks[track][en ? 1 : 0]}</span>
-      <button type="button" onClick={toggle} aria-pressed={playing}>{playing ? (en ? "Pause" : "暫停") : (en ? "Play" : "播放")}</button>
-      <button type="button" onClick={next}>{en ? "Next" : "下首"}</button>
-      <button type="button" onClick={()=>setPaused(v=>!v)}>{paused ? (en ? "Animate" : "轉動") : (en ? "Freeze" : "定格")}</button>
-    </div>
+    <div className="fo-quotes fo-factors">{factors.map(([label,value],i)=>
+      <div key={label}>{label}<b style={{color:i===2 && day ? (day>0?"#ff9ab0":"#67e2bd"):"inherit"}}>{value}</b></div>
+    )}</div>
   </section>;
 }
 
@@ -4138,6 +4135,8 @@ function LivePricePanel({ onGoHoldings, holdings, usLive, onFillDailyTw, yesterd
     setFailedSymbols(failed);
     if (freshIndex) {
       setMarketIndex({ ...freshIndex, fetchedAt: quoteAt.toISOString() });
+    } else if (requestSymbols.includes("TAIEX")) {
+      setMarketIndex(prev => prev ? {...prev,isStale:true} : prev);
     }
     setLiveStatus(Object.keys(mergedMap).length ? "done" : "error");
     if (quotes) setLiveAt(quoteAt);
@@ -4360,7 +4359,7 @@ function LivePricePanel({ onGoHoldings, holdings, usLive, onFillDailyTw, yesterd
 
       {hasLive && (
         <div>
-          <HoldingPlanet rows={rows} closed={marketClosedNow} />
+          <HoldingPlanet rows={rows} holdingCount={activeHoldings.length} closed={marketClosedNow} usLive={usLive} marketIndex={indexPrevCloseOk ? marketIndex : null} />
           <div className="live-quote-list">
             <div className="portfolio-columns">
               <span>{uiText("名稱／代號")}</span><span>{uiText("市值")}</span><span>{uiText("今日損益")}</span>
@@ -4368,9 +4367,8 @@ function LivePricePanel({ onGoHoldings, holdings, usLive, onFillDailyTw, yesterd
             {[...rows].sort((x, y) => y.value - x.value).map((r) => {
               const open = Boolean(openRows[r.id]);
               const stalePending = r.quoteIsStale && isTwseTradingHours() && !marketClosedNow;
-              const dayValue = r.chg * r.current * (r.isUS ? Number(usLive?.state?.fx || 0) * Number(usLive?.calibrationFactor || 1) : 1);
-              const dayAmount = Math.sign(dayValue) * Math.round(Math.abs(dayValue));
-              const showDay = r.value != null && r.prevCloseOk && !r.quoteIsStale && !r.isFromCache && (r.isUS || !marketClosedNow);
+              const dayAmount = holdingDayAmount(r,marketClosedNow,usLive);
+              const showDay = dayAmount != null;
               const tone = showDay ? pnlTone(r.chg) : COLORS.sub;
               const rowSpark = open ? withLive(sparkFor(r.symbol), r.quoteIsStale || r.isFromCache ? null : r.price) : [];
               return (
