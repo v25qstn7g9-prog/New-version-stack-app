@@ -4,94 +4,21 @@
   font-variant-numeric:tabular-nums; container-type:inline-size;
 }
 .forma-orbit .trace-center canvas { display:block; width:100%; aspect-ratio:400/258; }
-.forma-orbit .fo-top { display:flex; align-items:center; gap:4px; padding:4px 9px; }
-.forma-orbit .fo-top { justify-content:space-between; border-bottom:1px solid #263b57; }
-.forma-orbit .fo-top select { background:#102541; color:#e5f4ff; border:1px solid #294467; max-width:60%; min-width:0; height:44px; border-radius:9px; font-size:16px; padding:0 5px; }
-.forma-orbit .fo-top span { font:600 clamp(11px,3.6cqw,15px) monospace; }
-.forma-orbit .fo-quotes { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); text-align:center; color:#b4c9e1; }
-.forma-orbit .fo-quotes b { display:block; font:600 clamp(11px,3.65cqw,16px) monospace; margin:3px 0; overflow-wrap:anywhere; }
-.forma-orbit .fo-caption { font-size:11px; text-align:center; color:#9db5d5; padding:5px 0 9px; }
-.forma-orbit .fo-factors { border-top:1px solid #263b57; padding:9px 3px; background:#102038; }
-.forma-orbit .fo-index { display:flex; gap:5px; flex-wrap:wrap; align-items:baseline; justify-content:center; padding:6px 3px; margin-bottom:7px; color:#ffdb81; background:#111e35; }
-.forma-orbit .fo-index small { color:#b4c9e1; font-size:11px; }
-.forma-orbit .fo-key { text-align:center; padding:6px 4px 0; color:#b4c9e1; font-size:12px; }
-.forma-orbit .fo-strip { margin-top:6px; font-size:clamp(11px,3.5cqw,14px); }
-.forma-orbit .trace-map+.fo-strip { margin:0 0 6px; }
-.forma-orbit .fo-strip>div { background:#101f37; border-bottom:2px solid; padding:5px 1px; }
-.forma-orbit .trace-map+.fo-strip>div { border-bottom:none; border-top:2px solid; }
-.forma-orbit .fo-strip b { font-size:clamp(10px,3.36cqw,15px); }
-.forma-orbit .fo-movers { display:flex; justify-content:space-evenly; gap:4px; padding-bottom:8px; }
-.forma-orbit .fo-movers button { flex:1; min-height:44px; color:#d9eaff; font:600 12px system-ui; background:#142842; border:1px solid #38506b; border-radius:10px; }
-.forma-orbit .fo-basis,.forma-orbit .fo-help { text-align:center; padding:5px 8px; color:#c5d9ef; }
+.forma-orbit .fo-key { text-align:center; color:#b4c9e1; padding:10px 4px; font-size:13px; }
+.forma-orbit .fo-strip { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); text-align:center; color:#b4c9e1; }
+.forma-orbit .fo-strip>div { background:#101f37; border-bottom:2px solid; padding:6px 1px; font-size:clamp(11px,3.5cqw,14px); }
+.forma-orbit .fo-strip b { display:block; font:600 clamp(10px,3.36cqw,16px) monospace; margin-top:3px; overflow-wrap:anywhere; }
+.forma-orbit .trace-map+.fo-strip>div { border-top:2px solid; border-bottom:none; }
+.forma-orbit .fo-details { padding:8px; background:#0e1d34; text-align:center; }
+.forma-orbit .fo-index,.forma-orbit .fo-movers { display:flex; flex-wrap:wrap; justify-content:center; align-items:baseline; gap:4px 10px; }
+.forma-orbit .fo-index { color:#ffdb81; font-size:14px; padding:6px 0; }
+.forma-orbit .fo-index small { color:#b4c9e1; font-size:12px; }
+.forma-orbit .fo-movers>div { flex:1; padding:8px; border:1px solid #38506b; border-radius:8px; background:#142842; font-size:13px; }
+.forma-orbit .fo-help { color:#c5d9ef; }
 .forma-orbit .fo-help summary { cursor:pointer; line-height:44px; color:#a4d6ff; }
-.forma-orbit .trace-center canvas { cursor:pointer; }
-
-/* Size the globe and both indicator strips together so the eight lines
-   still terminate directly under their labels at every window size. */
-.forma-orbit .fo-layout, .forma-orbit .fo-visual, .forma-orbit .fo-details { display:contents; }
-@container (min-width: 850px) {
-  .forma-orbit .fo-layout {
-    display:grid;
-    grid-template-columns:minmax(0,1fr) minmax(300px,38%);
-    grid-template-areas:"globe picker" "globe details";
-    grid-template-rows:auto 1fr;
-  }
-  .forma-orbit .fo-visual {
-    grid-area:globe; display:block; align-self:center; justify-self:center;
-    width:min(100%,max(380px,calc((100dvh - 345px) / .645)));
-    padding-block:8px;
-  }
-  .forma-orbit .fo-top { grid-area:picker; padding:10px; }
-  .forma-orbit .fo-top span { font-size:13px; white-space:nowrap; }
-  .forma-orbit .fo-top select { flex:1; }
-  .forma-orbit .fo-details {
-    grid-area:details; display:flex; flex-direction:column; justify-content:space-evenly;
-    gap:6px; padding:8px 10px; min-width:0;
-  }
-  .forma-orbit :is(.fo-top,.fo-details) {
-    background:#0e1d34; border-left:1px solid #263b57;
-  }
-  .forma-orbit .fo-details .fo-quotes {
-    grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; font-size:13px;
-  }
-  .forma-orbit .fo-details .fo-quotes b { font-size:16px; }
-  .forma-orbit .fo-details .fo-index { font-size:14px; margin:0; gap:4px 10px; }
-  .forma-orbit .fo-index small { width:100%; text-align:center; font-size:12px; }
-  .forma-orbit .fo-movers { gap:8px; padding:0; }
-  .forma-orbit .fo-movers button { font-size:13px; }
-  .forma-orbit .fo-movers b { display:block; }
-  .forma-orbit .fo-basis,.forma-orbit .fo-caption,.forma-orbit .fo-help { padding:0; font-size:12px; }
-  .forma-orbit .fo-key { font-size:13px; padding:4px; }
-  .forma-orbit .fo-strip b { font-size:clamp(13px,1.75cqw,16px); }
-  @media (max-height:740px) {
-    .forma-orbit .fo-details { gap:3px; padding-block:4px; }
-    .forma-orbit .fo-details .fo-quotes { gap:2px 6px; }
-    .forma-orbit .fo-details .fo-quotes b { margin:0; }
-    .forma-orbit .fo-top,.forma-orbit .fo-factors { padding-block:5px; }
-  }
-}
-@container (min-width: 850px) {
-  .forma-orbit .fo-visual { width:100%; }
-  .forma-orbit .fo-strip { margin-inline:calc(clamp(78px,14cqw,106px) + 9px); }
-}
-@media (min-width:1000px) {
-  html.za-clean [data-forma-theme="portfolio"] .premium-main:has(.forma-orbit) { max-width:1220px; }
-}
-/* Keep the bottom four indicators against the canvas on phones. */
-@container (max-width:479.99px) {
-  .forma-orbit .fo-visual { display:flex; flex-direction:column; }
-  .forma-orbit .trace-map { display:contents; }
-  .forma-orbit .trace-list { order:1; max-height:196px; overflow-y:auto; }
-}
-@container (min-width:480px) and (max-width:849.99px) {
-  .forma-orbit .fo-visual { width:100%; }
-  .forma-orbit .fo-strip { margin-inline:calc(clamp(78px,14cqw,106px) + 9px); }
-}
-html.za-clean [data-forma-theme] .forma-orbit .trace-label:disabled {
-  background:#101e32; color:#d5e5f5; border-color:#374d68; opacity:1;
-}
-@container (min-width:480px) and (max-width:849.99px) {
-  .forma-orbit .fo-visual { display:block; }
-  .forma-orbit .fo-strip { font-size:12px; }
-  .forma-orbit .fo-strip b { font-size:12px; }
+@container (min-width:541px) {
+  .forma-orbit .fo-layout { max-width:clamp(660px,103dvh,940px); margin:auto; }
+  .forma-orbit .fo-strip { margin-inline:calc(clamp(76px,13cqw,112px) + 9px); }
+  .forma-orbit .fo-strip b { font-size:clamp(12px,1.9cqw,16px); }
+  .forma-orbit .fo-details { display:flex; gap:10px; align-items:center; justify-content:space-around; flex-wrap:wrap; }
 }

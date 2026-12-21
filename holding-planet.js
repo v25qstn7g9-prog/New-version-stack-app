@@ -69,17 +69,7 @@ function project(node,point,height,c,s) {
   node[1] = y*r;
   node[2] = x*s+z*c;
 }
-function hitStock(hits,x,y,radius) {
-  let best=Infinity, symbol=null;
-  for(const p of hits) {
-    const distance=Math.hypot(p.x-x,p.y-y);
-    const score=distance+(p.depth<0?3:0);
-    if(distance<=radius && score<best) { best=score; symbol=p.symbol; }
-  }
-  return symbol;
-}
-
-window.mountHoldingPlanet = function (canvas,focusStock) {
+window.mountHoldingPlanet = function (canvas) {
   const ctx = canvas.getContext("2d");
   if (!ctx) return {update(){}, destroy(){}};
   const tau = Math.PI*2;
@@ -113,15 +103,8 @@ window.mountHoldingPlanet = function (canvas,focusStock) {
     ctx.stroke();
   }
   let visible=false, frame, last, time=0, quote, marks=[], started=0;
-  const traces=window.createTraceMap(canvas,focusStock);
-  const hits=[];
+  const traces=window.createTraceMap(canvas);
   const bursts=new Map();
-  function pick(event) {
-    const rect=canvas.getBoundingClientRect(), k=400/rect.width;
-    const id=hitStock(hits,(event.clientX-rect.left)*k-200,(event.clientY-rect.top-rect.height/2)*k,22*k);
-    if(id)focusStock(id);
-  }
-  canvas.addEventListener("click",pick);
   function draw() {
     const scale = canvas.width/400;
     ctx.setTransform(scale,0,0,scale,canvas.width/2,canvas.height/2);
@@ -136,7 +119,6 @@ window.mountHoldingPlanet = function (canvas,focusStock) {
     const progress = Math.min(1,(time-started)/.68);
     const blend = (1-progress)**3;
     const dense=terrain.length>60;
-    hits.length=0;
     const drawRing=(front,tilt,radius,rate,color)=>{
       if(!Number.isFinite(rate))return;
       ctx.save();
@@ -213,9 +195,7 @@ window.mountHoldingPlanet = function (canvas,focusStock) {
     for (const {row,sites,values} of terrain) {
       if(row.index)continue;
       const p=vertices[sites[1]];
-      hits.push({x:p.u,y:p.v,depth:p.depth,symbol:row.symbol});
-      const focused=row.symbol===quote.symbol;
-      const important=focused || row.weight>=.1;
+      const important=row.weight>=.1;
       const detail=terrain.length<=30 || important;
       const color=row.cached || !values[2] ? "#bdcada" : values[2]>0 ? "#ff9ab0" : "#67e2bd";
       ctx.save();
@@ -243,7 +223,6 @@ window.mountHoldingPlanet = function (canvas,focusStock) {
         if(change*quote.metrics[3]<0)glow(0,-r-3,6);
       }
       if(!row.cached && row.weight>.3 && quote.metrics[6]!=null)arc(r+5,"#ffad42");
-      if(focused)arc(r+8,"#e9f8ff");
       if(!row.cached && (important || !dense))glow(0,0,r*(2+Math.min(2,Math.abs(change)*30)));
       ctx.restore();
       for(const j of [0,2]){
@@ -286,62 +265,10 @@ window.mountHoldingPlanet = function (canvas,focusStock) {
         ctx.restore();
         continue;
       }
-      const sx=mark.factor?mark.sx:mark.left?-143:143, sy=mark.labelY;
-      if(mark.factor) {
-        const visible=Math.min(1,Math.max(0,(depth+.35)*3));
-        if(!visible)continue;
-        ctx.save();
-        ctx.globalAlpha=.68*visible;
-        ctx.strokeStyle=mark.color;
-        ctx.lineWidth=.95;
-        const bend=(mark.sx>0?1:-1)*18;
-        const cx=(sx+x)/2+bend,cy=sy*.68+y*.32;
-        const u=visible, q=1-u;
-        ctx.beginPath();
-        ctx.moveTo(sx,sy);
-        ctx.quadraticCurveTo(sx*q+cx*u,sy*q+cy*u,q*q*sx+2*q*u*cx+u*u*x,q*q*sy+2*q*u*cy+u*u*y);
-        ctx.stroke();
-        const t=(reduced.matches?1:(time*.56+mark.phase)%1)*u;
-        glow((1-t)**2*sx+2*t*(1-t)*cx+t*t*x,(1-t)**2*sy+2*t*(1-t)*cy+t*t*y,8);
-        ctx.restore();
-        continue;
-      }
-      const bend=mark.left ? .17:-.17;
-      const cx=(x+sx)/2-(y-sy)*bend,cy=(y+sy)/2+(x-sx)*bend;
-      const color=mark.color;
-      ctx.save();
-      ctx.lineWidth=mark.factor ? .85:1.35;
-      ctx.strokeStyle=color;
-      ctx.beginPath();
-      ctx.moveTo(sx,sy);
-      ctx.quadraticCurveTo(cx,cy,x,y);
-      ctx.globalAlpha=.45*(1-front);
-      ctx.setLineDash([2,3]);
-      ctx.stroke();
-      ctx.setLineDash([]);
-      ctx.globalAlpha=front*(mark.factor ? .64:.96);
-      ctx.stroke();
-      if(!reduced.matches) {
-        const phase=(time*.52+mark.phase)%1;
-        for(let i=9;i>=0;i--){
-          const t=phase-i*.014;
-          if(t<0)continue;
-          const q=1-t;
-          ctx.globalAlpha=(.34+.66*front)*(1-i/10)*Math.min(1,q*9,t*14);
-          glow(q*q*sx+2*t*q*cx+t*t*x,q*q*sy+2*t*q*cy+t*t*y,i?4:10);
-        }
-      }
-      ctx.globalAlpha=.5+.5*front;
-      glow(x,y,mark.factor?6:10);
-      ctx.fillStyle=color;
-      ctx.beginPath();
-      ctx.arc(x,y,mark.factor?2:3,0,tau);
-      if(depth>=0)ctx.fill();else ctx.stroke();
-      ctx.globalAlpha=1;
-      ctx.font="bold 14px system-ui";
-      ctx.textAlign="center";
-      ctx.fillText(mark.name,mark.left?-170:170,sy+5,56);
-      ctx.restore();
+      const sx=mark.sx, sy=mark.labelY;
+      if(reduced.matches || !front)continue;
+      const cx=(sx+x)/2+(sx>0?18:-18),cy=sy*.68+y*.32;
+      window.drawOrbitComet(ctx,sx,sy,cx,cy,x,y,(time*.56+mark.phase)%1,mark.color,front*.82);
     }
   }
   function tick(now) {
@@ -371,7 +298,9 @@ window.mountHoldingPlanet = function (canvas,focusStock) {
   return {
 
     update(next) {
-      const same=quote && next.session && next.session===quote.session && next.symbol===quote.symbol && quote.base===next.base && !quote.cached && !next.cached;
+      const same=quote && next.portfolio.length===quote.portfolio.length &&
+        next.portfolio.every((r,i)=>r.session && r.session===quote.portfolio[i].session &&
+          r.symbol===quote.portfolio[i].symbol && r.base===quote.portfolio[i].base && !r.cached && !quote.portfolio[i].cached);
       const index=next.marketIndex;
       const rows=next.portfolio.slice().sort((a,b)=>a.symbol.localeCompare(b.symbol));
       if(index)rows.unshift({index:true,base:Number(index.prevClose),price:Number(index.price),
@@ -389,25 +318,12 @@ window.mountHoldingPlanet = function (canvas,focusStock) {
         if(prev.low && row.low && row.low<prev.low)bursts.set(row.symbol+0,time);
       }
       terrain=profile(rows,points);
-      const band=terrain.find(b=>b.row.symbol===next.symbol);
       const benchmark=index && terrain[0];
-      const fields=[next.low,next.price,next.high];
-      const available=fields.map(v=>band && next.base>0 && Number.isFinite(v) && v>0);
-
       prior=heights;
       heights=relief(terrain,points);
       if(!same)prior=heights;
       marks=[];
-      fields.forEach((value,j)=>{
-        if(!available[j])return;
-        const h=band.values[j+1];
-        marks.push({name:["L",next.en?"NOW":"最新","H"][j],site:band.sites[j],value,
-          phase:j/3,left:j!==1,labelY:[91,0,-91][j],
-          color:next.cached||!h?"#d3e9ff":h>0?"#ff9ab0":"#67e2bd"});
-      });
       if(benchmark) {
-        marks.push({name:next.en?"TAIEX":"加權",site:benchmark.sites[1],left:false,labelY:99,
-          phase:.81,color:index.isStale?"#b7bdc9":"#ffdb81"});
         [0,2].forEach(j=>{
           if(benchmark.row[j===0?"low":"high"]>0)marks.push({tip:true,site:benchmark.sites[j],mid:benchmark.sites[1]});
         });
@@ -421,20 +337,20 @@ window.mountHoldingPlanet = function (canvas,focusStock) {
       const sites=[349,mover,939,benchmark?.sites[1],809,relative,largest,675];
       next.metrics.forEach((v,i)=>{
         if(!Number.isFinite(v) || sites[i]==null)return;
-        marks.push({factor:true,core:i===0,site:sites[i],sx:-150+i%4*100,labelY:i<4?-128:128,
+        marks.push({core:i===0,site:sites[i],sx:-150+i%4*100,labelY:i<4?-128:128,
           phase:i*.38197,color:i===3?"#ffdb81":i===7?"#74bdff":"#92bded"});
       });
       const bySymbol=new Map(next.portfolio.map(r=>[r.symbol,r]));
       const labels=next.listed.map(({symbol,name})=>{
         const row=bySymbol.get(symbol);
         const pct=row?(row.price/row.base-1)*100:null;
-        return {id:symbol,label:symbol,title:[symbol,name].filter(Boolean).join(" "),selectable:!!row,
+        return {id:symbol,label:symbol,title:[symbol,name].filter(Boolean).join(" "),
           cached:!!row?.cached,color:!row||row.cached||!pct?"#b3c4da":pct>0?"#ff9ab0":"#67e2bd",
           note:!row?(next.en?"Pending":"待報價"):row.cached?(next.en?"Cached":"上次報價"):(pct>0?"+":"")+pct.toFixed(2)+"%"};
       });
       labels.unshift({id:"@index",label:next.en?"TAIEX":"加權指數",color:"#ffda82",cached:!!index?.isStale,
         note:!index?"—":index.isStale?(next.en?"Cached":"上次報價"):Number(index.price).toLocaleString("en-US",{maximumFractionDigits:2})});
-      traces.set(labels,next.symbol);
+      traces.set(labels);
       quote=next;
       started=time;
       sync();
@@ -442,7 +358,6 @@ window.mountHoldingPlanet = function (canvas,focusStock) {
     destroy(){
       cancelAnimationFrame(frame);
       observer.disconnect();
-      canvas.removeEventListener("click",pick);
       traces.destroy();
       resize.disconnect();
       reduced.removeEventListener("change",sync);

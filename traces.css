@@ -1,20 +1,18 @@
-.trace-map { position:relative; isolation:isolate; }
-.trace-center { min-width:0; }
-.trace-list { display:grid; grid-template-columns:repeat(auto-fit,minmax(78px,1fr)); gap:4px; padding:6px; }
-.trace-map .trace-label {
-  min-width:0; min-height:44px; padding:4px; text-align:center; overflow-wrap:anywhere;
-  border:1px solid #304259; border-inline-start:3px solid var(--trace-color);
-  background:#101e32; color:#ebf4ff; border-radius:6px; font:600 12px/1.3 system-ui;
-  position:relative; z-index:2; cursor:pointer;
+.trace-map { display:flex; position:relative; isolation:isolate; align-items:center; padding:4px; gap:5px; }
+.trace-center { flex:1; min-width:0; }
+.trace-list { display:flex; flex-direction:column; gap:5px; flex:0 0 clamp(76px,13cqw,112px); }
+.trace-label {
+  min-width:0; padding:5px 2px; text-align:center; overflow-wrap:anywhere;
+  border:1px solid #314662; border-inline-start:2px solid var(--trace-color);
+  background:#101e32; color:#ebf4ff; border-radius:7px; font:600 13px/1.3 system-ui;
+  position:relative; z-index:2;
 }
-.trace-label small { display:block; font-size:11px; color:var(--trace-color); }
-.trace-map .trace-label:disabled { cursor:default; opacity:1; }
-.trace-map .trace-label[aria-pressed=true],.trace-map .trace-label:focus-visible { border-color:var(--trace-color); background:#233950; }
-.trace-map .trace-overlay { display:none; position:absolute; inset:0; width:100%; height:100%; aspect-ratio:auto; pointer-events:none; z-index:1; }
-@container (min-width:480px) {
-  .trace-map { display:grid; grid-template-columns:clamp(78px,14cqw,106px) minmax(0,1fr) clamp(78px,14cqw,106px); align-items:center; padding:5px; gap:4px; }
-  .trace-map .trace-center { grid-column:2; grid-row:1 / span var(--trace-rows,1); }
-  .trace-map .trace-list { display:contents; }
-  .trace-map .trace-label { grid-column:var(--trace-col); grid-row:var(--trace-row); }
-  .trace-map .trace-overlay { display:block; }
+.trace-label small { display:block; font-size:12px; color:var(--trace-color); }
+.trace-map .trace-overlay { display:block; position:absolute; inset:0; width:100%; height:100%; pointer-events:none; z-index:1; }
+@container (max-width:540px) {
+  .trace-map { flex-direction:column; }
+  .trace-map .trace-center { flex:none; width:100%; }
+  .trace-list { width:100%; flex:none; flex-flow:row wrap; justify-content:center; }
+  .trace-label { flex:1 1 76px; max-width:48%; padding:3px 1px; font-size:12px; }
+  .trace-label small { font-size:11px; }
 }
