@@ -84,3 +84,17 @@ test('兩條外環繞同一顆星球：外環較慢，週期平方與半徑立�
   assert.ok(shade(.44,.6,-.67)<.25, '右下暗面');
   for(let z=-.1;z<.2;z+=.01) assert.ok(Math.abs(limb(z+.01)-limb(z))<.15, '球緣連續變化');
 });
+
+test('某檔少一輪報價時，其他持股的球面位置不變',()=>{
+  const all=['0050','0056','2330','VOO'];
+  const rows=list=>[{index:true,price:39500,base:38400},...list.map(symbol=>({symbol,price:101,base:100,low:95,high:105}))];
+  const full=profile(rows(all),points,all);
+  for(const missing of all){
+    const part=profile(rows(all.filter(s=>s!==missing)),points,all);
+    for(const band of part){
+      const same=full.find(b=>b.row.index ? band.row.index : b.row.symbol===band.row.symbol);
+      assert.deepEqual(band.sites,same.sites);
+    }
+  }
+  assert.deepEqual(full.map(b=>b.sites),profile(rows(all),points).map(b=>b.sites));
+});

@@ -14,7 +14,7 @@ function offset(price, base, isIndex) {
 }
 
 // Stable symbol sites keep the whole portfolio in place when focus changes.
-function profile(rows, points) {
+function profile(rows, points, order) {
   const bands = [];
   const used = new Set([349,238,939,809,441,675,845,248]);
   function nearest(x,y,z) {
@@ -34,17 +34,24 @@ function profile(rows, points) {
   }
   // Golden-angle spiral on a sphere. Keep the order independent of focus,
   // quote value and portfolio weight so changing selection cannot move a peak.
+  function place(i,count) {
+    const lon = i<0 ? -.72 : .66+i*2.399963;
+    const lat = i<0 ? .32 : Math.asin(.92*((2*i+1)/count-1));
+    return [1,0,-1].map(sign=>{
+      const t = lat+sign*.25, a = lon-sign*.18;
+      return nearest(Math.sin(a)*Math.cos(t),Math.sin(t),Math.cos(a)*Math.cos(t));
+    });
+  }
+  // With the full holding list, every symbol keeps its site even while one
+  // quote is missing for a round, so the others never jump across the globe.
+  const fixed = order ? new Map([["@index",place(-1)],...order.map((symbol,i)=>[symbol,place(i,order.length)])]) : null;
   const count = rows.filter(r=>!r.index).length;
   let slot = 0;
   for (const row of rows) {
     const values = [0,...[row.low,row.price,row.high].map(v=>v>0 && row.base>0 ? offset(v,row.base,row.index) : 0),0];
-    const i = row.index ? -1 : slot++;
-    const lon = row.index ? -.72 : .66+i*2.399963;
-    const lat = row.index ? .32 : Math.asin(.92*((2*i+1)/count-1));
-    const sites = [1,0,-1].map(sign=>{
-      const t = lat+sign*.25, a = lon-sign*.18;
-      return nearest(Math.sin(a)*Math.cos(t),Math.sin(t),Math.cos(a)*Math.cos(t));
-    });
+    const key = row.index ? "@index" : row.symbol;
+    const sites = fixed?.get(key) || place(row.index ? -1 : slot, count);
+    if(!row.index)slot++;
     bands.push({sites,values,row});
   }
   return bands;
@@ -148,6 +155,16 @@ window.mountHoldingPlanet = function (canvas) {
     ctx.stroke();
   }
   let visible=false, frame, last, time=0, quote, marks=[], started=0;
+  // Glows, rings and dot halos ease toward their target so a quote that turns
+  // cached or comes back for one round never switches them on or off at once.
+  const eased=new Map();
+  let easedAt=0;
+  function ease(key,target,seconds=.45){
+    const prev=eased.get(key);
+    const value=prev==null || reduced.matches ? target : prev+(target-prev)*(1-Math.exp(-Math.max(0,time-easedAt)/seconds));
+    eased.set(key,value);
+    return value;
+  }
   const edgeLevels=24;
   const edgeBuckets=Array.from({length:edgeLevels},()=>[]);
   // Metric comets keep their target until the current flight ends, so a
@@ -169,9 +186,15 @@ window.mountHoldingPlanet = function (canvas) {
     const progress = Math.min(1,(time-started)/.68);
     const blend = (1-progress)**3;
     const dense=terrain.length>60;
-    const drawRing=(front,tilt,radius,rate,color)=>{
-      if(!Number.isFinite(rate))return;
+    const drawRing=(front,tilt,radius,value,color)=>{
+      const known=Number.isFinite(value);
+      const key="ring"+radius;
+      if(known)eased.set(key+"rate",value);
+      const rate=eased.get(key+"rate");
+      const alpha=front ? ease(key,known?1:0) : eased.get(key) ?? 0;
+      if(!Number.isFinite(rate) || alpha<.01)return;
       ctx.save();
+      ctx.globalAlpha*=alpha;
       ctx.rotate(tilt);
       ctx.scale(1,.19);
       ctx.lineWidth=3;
@@ -193,9 +216,10 @@ window.mountHoldingPlanet = function (canvas) {
       drawRing(front,.33,131,quote.metrics[7],"#74bdff");
     }
     orbit(false);
-    if(quote.movement>0) {
+    const haloAlpha=ease("halo",Math.min(.55,Math.max(0,quote.movement)*.09));
+    if(haloAlpha>.005) {
       ctx.save();
-      ctx.globalAlpha=Math.min(.55,quote.movement*.09);
+      ctx.globalAlpha=haloAlpha;
       glow(0,0,120);
       ctx.restore();
     }
@@ -208,9 +232,13 @@ window.mountHoldingPlanet = function (canvas) {
     ctx.beginPath();
     ctx.arc(0,0,82,0,tau);
     ctx.fill();
-    if(quote.metrics[0]!=null) {
-      const core=quote.hidden?13:6+Math.min(20,Math.log10(1+quote.metrics[0])*2.5);
-      glow(0,0,core);
+    if(quote.metrics[0]!=null)eased.set("coreSize",quote.hidden?13:6+Math.min(20,Math.log10(1+quote.metrics[0])*2.5));
+    const coreAlpha=ease("core",quote.metrics[0]!=null?1:0);
+    if(coreAlpha>.01 && eased.has("coreSize")) {
+      ctx.save();
+      ctx.globalAlpha=coreAlpha;
+      glow(0,0,ease("coreRadius",eased.get("coreSize")));
+      ctx.restore();
     }
     const c=Math.cos(time*.32), s=Math.sin(time*.32);
     vertices.forEach((p,i)=>{
@@ -309,7 +337,11 @@ window.mountHoldingPlanet = function (canvas) {
         if(change*quote.metrics[3]<0)glow(0,-r-3,6);
       }
       if(!row.cached && row.weight>.3 && quote.metrics[6]!=null)arc(r+5,"#ffad42");
-      if(!row.cached && (important || !dense))glow(0,0,r*(2+Math.min(2,Math.abs(change)*30)));
+      const live=ease("dot"+row.symbol,row.cached?0:1);
+      if(live>.01 && (important || !dense)){
+        ctx.globalAlpha*=live;
+        glow(0,0,r*(2+Math.min(2,Math.abs(change)*30)));
+      }
       ctx.restore();
       for(const j of [0,2]){
         const burst=bursts.get(row.symbol+j);
@@ -333,6 +365,7 @@ window.mountHoldingPlanet = function (canvas) {
       targets.set(row.index?"@index":row.symbol,[p.u/400,p.v/400,p.depth]);
     }
     traces.draw(targets,time,reduced.matches);
+    easedAt=time;
     for(const mark of marks) {
       const {u:x,v:y,depth} = mark.core ? {u:0,v:0,depth:1} : vertices[mark.site];
       const f=Math.max(0,Math.min(1,.5+depth*3));
@@ -417,15 +450,21 @@ window.mountHoldingPlanet = function (canvas) {
         if(prev.high && row.high>prev.high)bursts.set(row.symbol+2,time);
         if(prev.low && row.low && row.low<prev.low)bursts.set(row.symbol+0,time);
       }
-      terrain=profile(rows,points);
+      const order=next.listed.map(r=>r.symbol).sort((a,b)=>a.localeCompare(b));
+      terrain=profile(rows,points,order);
       for(const band of terrain){
         const row=band.row, prev=lastRows.get(row.symbol);
         band.from=same && prev?.base===row.base && !prev.cached && !row.cached ? prev.price : row.price;
       }
       const benchmark=index && terrain[0];
-      prior=heights;
+      // Morph from what is on screen now, even mid-morph or after a cached
+      // round, instead of snapping the whole relief.
+      if(heights){
+        const blend=(1-Math.min(1,(time-started)/.68))**3;
+        prior=heights.map((h,i)=>h+(prior[i]-h)*blend);
+      }
       heights=relief(terrain,points);
-      if(!same)prior=heights;
+      if(!prior)prior=heights;
       marks=[];
       if(benchmark) {
         [0,2].forEach(j=>{
