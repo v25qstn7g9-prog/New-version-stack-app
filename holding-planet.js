@@ -113,6 +113,7 @@ window.mountHoldingPlanet = function (canvas,focusStock) {
     ctx.stroke();
   }
   let visible=false, frame, last, time=0, quote, marks=[], started=0;
+  const traces=window.createTraceMap(canvas,focusStock);
   const hits=[];
   const bursts=new Map();
   function pick(event) {
@@ -261,6 +262,12 @@ window.mountHoldingPlanet = function (canvas,focusStock) {
       ctx.fill();
       ctx.restore();
     }
+    const targets=new Map();
+    for(const {sites,row} of terrain){
+      const p=vertices[sites[1]];
+      targets.set(row.index?"@index":row.symbol,[p.u/400,p.v/400,p.depth]);
+    }
+    traces.draw(targets,time,reduced.matches);
     for(const mark of marks) {
       const {u:x,v:y,depth} = mark.core ? {u:0,v:0,depth:1} : vertices[mark.site];
       const f=Math.max(0,Math.min(1,.5+depth*3));
@@ -362,7 +369,7 @@ window.mountHoldingPlanet = function (canvas,focusStock) {
   reduced.addEventListener("change",sync);
   document.addEventListener("visibilitychange",sync);
   return {
-    canRotate(){return visible && !document.hidden && !reduced.matches;},
+
     update(next) {
       const same=quote && next.session && next.session===quote.session && next.symbol===quote.symbol && quote.base===next.base && !quote.cached && !next.cached;
       const index=next.marketIndex;
@@ -417,6 +424,17 @@ window.mountHoldingPlanet = function (canvas,focusStock) {
         marks.push({factor:true,core:i===0,site:sites[i],sx:-150+i%4*100,labelY:i<4?-128:128,
           phase:i*.38197,color:i===3?"#ffdb81":i===7?"#74bdff":"#92bded"});
       });
+      const bySymbol=new Map(next.portfolio.map(r=>[r.symbol,r]));
+      const labels=next.listed.map(({symbol,name})=>{
+        const row=bySymbol.get(symbol);
+        const pct=row?(row.price/row.base-1)*100:null;
+        return {id:symbol,label:symbol,title:[symbol,name].filter(Boolean).join(" "),selectable:!!row,
+          cached:!!row?.cached,color:!row||row.cached||!pct?"#b3c4da":pct>0?"#ff9ab0":"#67e2bd",
+          note:!row?(next.en?"Pending":"待報價"):row.cached?(next.en?"Cached":"上次報價"):(pct>0?"+":"")+pct.toFixed(2)+"%"};
+      });
+      labels.unshift({id:"@index",label:next.en?"TAIEX":"加權指數",color:"#ffda82",cached:!!index?.isStale,
+        note:!index?"—":index.isStale?(next.en?"Cached":"上次報價"):Number(index.price).toLocaleString("en-US",{maximumFractionDigits:2})});
+      traces.set(labels,next.symbol);
       quote=next;
       started=time;
       sync();
@@ -425,6 +443,7 @@ window.mountHoldingPlanet = function (canvas,focusStock) {
       cancelAnimationFrame(frame);
       observer.disconnect();
       canvas.removeEventListener("click",pick);
+      traces.destroy();
       resize.disconnect();
       reduced.removeEventListener("change",sync);
       document.removeEventListener("visibilitychange",sync);
