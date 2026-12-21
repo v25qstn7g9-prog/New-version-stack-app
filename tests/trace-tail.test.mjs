@@ -95,3 +95,23 @@ test('彗尾很長：約星球半徑長，離子尾背向光源，塵埃尾較�
   const [ix,iy]=ends[lengths.indexOf(ion)];
   assert.ok(ix>110 && iy>20, '離子尾朝右下，背向左上的光源');
 });
+
+test('彗星大小：依對數規模放大光頭與彗尾，沒有規模的用中間大小',()=>{
+  const src=readFileSync(new URL('../traces.js',import.meta.url),'utf8');
+  const scope={window:{}};
+  vm.runInNewContext(src,scope);
+  function measure(size){
+    const radii=[], ends=[];
+    const gradient={addColorStop(){}};
+    const ctx={save(){},restore(){},beginPath(){},stroke(){},fill(){},fillRect(){},moveTo(){},lineTo(){},quadraticCurveTo(){},ellipse(){},arc(){},
+      createLinearGradient(x0,y0,x1,y1){ends.push(Math.hypot(x1-110,y1-20));return gradient;},
+      createRadialGradient(x,y,r0,x1,y1,r){radii.push(r);return gradient;}};
+    scope.window.drawOrbitComet(ctx,10,20,60,60,110,20,.64,'#eeeeff',1,true,{x:200,y:20,r:100},size);
+    return {head:radii[0],tail:Math.max(...ends)};
+  }
+  const small=measure(0), mid=measure(.5), big=measure(1), none=measure(undefined);
+  assert.ok(small.head<mid.head && mid.head<big.head);
+  assert.ok(small.tail<big.tail);
+  assert.equal(none.head,mid.head);
+  assert.ok(big.head/small.head>2 && big.head/small.head<2.5, '大小差距有上限，不會蓋住星球');
+});

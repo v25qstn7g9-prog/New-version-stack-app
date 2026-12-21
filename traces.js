@@ -168,7 +168,10 @@ function gravityHead(sx,sy,cx,cy,x,y,body,f) {
 
 // Fall in along a faint path that links the card to its point, speeding up
 // near the planet. On impact the debris continues downrange.
-function anchoredComet(ctx, sx, sy, cx, cy, u, v, phase, color, opacity, body) {
+// size: 0 to 1, already on a log scale of what the comet stands for; a comet
+// without one is drawn at the middle size.
+function anchoredComet(ctx, sx, sy, cx, cy, u, v, phase, color, opacity, body, size = 0.5) {
+  const scale = 0.6 + 0.8 * Math.max(0, Math.min(1, size));
   if (phase <= 0 || phase >= 1) return;
   const progress = Math.min(1, phase / CONTACT_PHASE);
   const head = gravityHead(sx, sy, cx, cy, u, v, body, progress);
@@ -188,13 +191,13 @@ function anchoredComet(ctx, sx, sy, cx, cy, u, v, phase, color, opacity, body) {
   ctx.stroke();
   const [vx, vy] = velocity(sx, sy, cx, cy, u, v, head);
   // A long tail, about the planet's size, that brightens as the comet heats up.
-  const tailLength = body ? body.r * 1.1 * (0.6 + 0.4 * progress) : 12 + 22 * progress;
+  const tailLength = (body ? body.r * 1.1 * (0.6 + 0.4 * progress) : 12 + 22 * progress) * (0.75 + 0.25 * scale);
   if (brightness > 0.01) tails(ctx, x, y, vx, vy, tailLength, brightness);
 
   const cooling = (1 - impact) ** 1.5;
   const flash = Math.min(1, impact * 10) * cooling;
   const atmosphericGlow = progress ** 5;
-  const radius = 5 + 7 * atmosphericGlow + 21 * impact;
+  const radius = (5 + 7 * atmosphericGlow + 21 * impact) * scale;
   const glowIntensity = fadeIn * (0.55 + 0.45 * atmosphericGlow) * cooling;
   ctx.globalAlpha = opacity * Math.min(1, glowIntensity + flash * 0.35);
   headGlow(ctx, x, y, radius, color);
@@ -222,9 +225,9 @@ function anchoredComet(ctx, sx, sy, cx, cy, u, v, phase, color, opacity, body) {
 }
 
 // Independent metric sparks: a short faint path, a head and anti-sun tails.
-function comet(ctx,sx,sy,cx,cy,u,v,phase,color,opacity,anchored=false,body=null) {
+function comet(ctx,sx,sy,cx,cy,u,v,phase,color,opacity,anchored=false,body=null,size) {
   if (anchored) {
-    anchoredComet(ctx,sx,sy,cx,cy,u,v,phase,color,opacity,body);
+    anchoredComet(ctx,sx,sy,cx,cy,u,v,phase,color,opacity,body,size);
     return;
   }
   const flight=phase*1.23;
@@ -310,7 +313,7 @@ window.createTraceMap = function(canvas, {planetRadius = 82/400} = {}) {
       const cy=vertical?sy+(v-sy)*.48:sy+(v-sy)*.12+bend;
       if(still)continue;
       const phase=(time / COMET_CYCLE_SECONDS + item.phaseOffset) % 1;
-      comet(ctx,sx,sy,cx,cy,u,v,phase,color,fade*(labels.length>20 ? .68 : 1),true,body);
+      comet(ctx,sx,sy,cx,cy,u,v,phase,color,fade*(labels.length>20 ? .68 : 1),true,body,item.size);
     }
     ctx.globalAlpha=1;
   }
