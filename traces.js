@@ -9,6 +9,37 @@ function onArc(sx,sy,cx,cy,x,y,t) {
   const q=1-t;
   return [q*q*sx+2*t*q*cx+t*t*x,q*q*sy+2*t*q*cy+t*t*y];
 }
+// Only the moving portion is painted. A short final interval lets the
+// tail finish its path before the next pulse leaves the label.
+function comet(ctx,sx,sy,cx,cy,u,v,phase,color,opacity) {
+  const head=phase*1.23;
+  ctx.save();
+  ctx.lineCap='round';
+  ctx.strokeStyle=color;
+  for(let k=16;k>=0;k--){
+    const t=head-k*.014;
+    if(t<=0 || t>1)continue;
+    const [x,y]=onArc(sx,sy,cx,cy,u,v,t);
+    const [a,b]=onArc(sx,sy,cx,cy,u,v,Math.max(0,t-.014));
+    const power=1-k/17;
+    ctx.globalAlpha=opacity*power*power*Math.min(1,t*20,(1-t)*18);
+    ctx.lineWidth=.55+power*1.9;
+    ctx.beginPath();
+    ctx.moveTo(a,b);
+    ctx.lineTo(x,y);
+    ctx.stroke();
+    if(k===0){
+      ctx.shadowBlur=7;
+      ctx.shadowColor=color;
+      ctx.fillStyle='#fff';
+      ctx.beginPath();
+      ctx.arc(x,y,2.15,0,Math.PI*2);
+      ctx.fill();
+    }
+  }
+  ctx.restore();
+}
+window.drawOrbitComet=comet;
 window.createTraceMap = function(canvas) {
   const host=canvas.closest('.trace-map');
   const layer=host.querySelector('.trace-overlay');
@@ -23,9 +54,9 @@ window.createTraceMap = function(canvas) {
     layer.height=Math.round(rect.height*scale);
     ctx.setTransform(scale,0,0,scale,0,0);
     layout={x:map.left-rect.left+map.width/2,y:map.top-rect.top+map.height/2,size:map.width,w:rect.width,h:rect.height};
+    const vertical=getComputedStyle(host).flexDirection==="column";
     for(const item of labels){
       const box=item.card.getBoundingClientRect();
-      const vertical=getComputedStyle(host).flexDirection==="column";
       item.sx=(vertical ? box.left+box.width/2 : item.first ? box.right : box.left)-rect.left;
       item.sy=(vertical ? item.first ? box.bottom : box.top : box.top+box.height/2)-rect.top;
       item.vertical=vertical;
@@ -46,29 +77,9 @@ window.createTraceMap = function(canvas) {
       const bend=item.first?-12:12;
       const cx=vertical?sx+(u-sx)*.12+bend:sx+(u-sx)*.48;
       const cy=vertical?sy+(v-sy)*.48:sy+(v-sy)*.12+bend;
-      ctx.strokeStyle=ctx.fillStyle=color;
-      ctx.globalAlpha=fade*(labels.length>20 ? .36 : .72);
-      ctx.lineWidth=1.15;
-      ctx.beginPath();
-      ctx.moveTo(sx,sy);
-      ctx.quadraticCurveTo(cx,cy,u,v);
-      ctx.stroke();
-      ctx.globalAlpha=fade;
-      ctx.beginPath();
-      ctx.arc(u,v,2.4,0,Math.PI*2);
-      ctx.fill();
       if(still)continue;
       const phase=(time*.51+i*.618034)%1;
-      for(let k=9;k>=0;k--){
-        const t=phase-k*.013;
-        if(t<0)continue;
-        const [px,py]=onArc(sx,sy,cx,cy,u,v,t);
-        ctx.globalAlpha=fade*(1-k/10)*Math.min(1,(1-t)*12,t*18);
-        ctx.fillStyle=k?color:'#fff';
-        ctx.beginPath();
-        ctx.arc(px,py,2.1-k*.14,0,Math.PI*2);
-        ctx.fill();
-      }
+      comet(ctx,sx,sy,cx,cy,u,v,phase,color,fade*(labels.length>20 ? .68 : 1));
     }
     ctx.globalAlpha=1;
   }

@@ -266,22 +266,9 @@ window.mountHoldingPlanet = function (canvas) {
         continue;
       }
       const sx=mark.sx, sy=mark.labelY;
-      const visible=Math.min(1,Math.max(0,(depth+.35)*3));
-      if(!visible)continue;
-      ctx.save();
-      ctx.globalAlpha=.68*visible;
-      ctx.strokeStyle=mark.color;
-      ctx.lineWidth=.95;
-      const bend=(mark.sx>0?1:-1)*18;
-      const cx=(sx+x)/2+bend,cy=sy*.68+y*.32;
-      const u=visible, q=1-u;
-      ctx.beginPath();
-      ctx.moveTo(sx,sy);
-      ctx.quadraticCurveTo(sx*q+cx*u,sy*q+cy*u,q*q*sx+2*q*u*cx+u*u*x,q*q*sy+2*q*u*cy+u*u*y);
-      ctx.stroke();
-      const t=(reduced.matches?1:(time*.56+mark.phase)%1)*u;
-      glow((1-t)**2*sx+2*t*(1-t)*cx+t*t*x,(1-t)**2*sy+2*t*(1-t)*cy+t*t*y,8);
-      ctx.restore();
+      if(reduced.matches || !front)continue;
+      const cx=(sx+x)/2+(sx>0?18:-18),cy=sy*.68+y*.32;
+      window.drawOrbitComet(ctx,sx,sy,cx,cy,x,y,(time*.56+mark.phase)%1,mark.color,front*.82);
     }
   }
   function tick(now) {

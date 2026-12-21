@@ -33,7 +33,7 @@ test('連號持股分布於球體兩側，指數和各檔有獨立的低、現�
 
 test('流光由卡片中心邊緣抵達球面，背面透明且過渡連續',()=>{
   const source=readFileSync(new URL('../traces.js',import.meta.url),'utf8');
-  const {visibility,onArc}=vm.runInNewContext(source.split('window.createTraceMap')[0]+'return {visibility,onArc};})();');
+  const {visibility,onArc}=vm.runInNewContext(source.split('window.drawOrbitComet')[0]+'return {visibility,onArc};})();');
   assert.equal(visibility(-1),0);
   assert.equal(visibility(1),1);
   for(let i=-100;i<100;i++) {
@@ -50,4 +50,17 @@ test('80 檔加指數不共用價格頂點，切換焦點不移動高低點',()=
   assert.equal(new Set(bands.flatMap(b=>b.sites)).size,243);
   const again=profile(bands.map(b=>({...b.row,selected:b.row.symbol==='19'})),points);
   assert.deepEqual(again.map(b=>b.sites),bands.map(b=>b.sites));
+});
+
+test('引線只畫移動短尾，沒有跨整條路徑的常駐實線',()=>{
+  const src=readFileSync(new URL('../traces.js',import.meta.url),'utf8');
+  const comet=vm.runInNewContext(src.split('window.drawOrbitComet')[0]+'return comet;})();');
+  const xs=[];
+  const ctx={save(){},restore(){},beginPath(){},stroke(){},arc(){},fill(){},
+    moveTo(x){xs.push(x);},lineTo(x){xs.push(x);}};
+  comet(ctx,0,0,50,0,100,0,.5,'white',1);
+  assert.ok(xs.length>0 && Math.min(...xs)>35 && Math.max(...xs)<65);
+  xs.length=0;
+  comet(ctx,0,0,50,0,100,0,.999,'white',1);
+  assert.equal(xs.length,0);
 });
