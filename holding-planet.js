@@ -212,7 +212,12 @@ window.mountHoldingPlanet = function (canvas) {
     vertices.forEach((p,i)=>{
       if(p.depth<0)return;
       ctx.fillRect(p.u-.7,p.v-.7,1.4,1.4);
-      if(i%61===0)glow(p.u,p.v,5+2*Math.sin(time*2+i));
+      if(i%61===0){
+        const limb = Math.min(1,p.depth/.22);
+        ctx.globalAlpha = limb*limb*(3-2*limb);
+        glow(p.u,p.v,5+2*Math.sin(time*2+i));
+        ctx.globalAlpha = 1;
+      }
     });
     arc(82,"#d8ecff82");
     orbit(true);
@@ -307,7 +312,7 @@ window.mountHoldingPlanet = function (canvas) {
       const sx=mark.sx, sy=mark.labelY;
       if(reduced.matches || !front)continue;
       const cx=(sx+x)/2+(sx>0?18:-18),cy=sy*.68+y*.32;
-      window.drawOrbitComet(ctx,sx,sy,cx,cy,x,y,(time*.56+mark.phase)%1,mark.color,front*.82);
+      window.drawOrbitComet(ctx,sx,sy,cx,cy,x,y,(time*.40+mark.phase)%1,mark.color,front*.70);
     }
   }
   function tick(now) {

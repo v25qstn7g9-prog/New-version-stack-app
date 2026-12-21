@@ -99,7 +99,8 @@ function comet(ctx,sx,sy,cx,cy,u,v,phase,color,opacity,anchored=false) {
     const [x,y]=onArc(sx,sy,cx,cy,u,v,t);
     const [a,b]=onArc(sx,sy,cx,cy,u,v,Math.max(0,t-step));
     const power=1-k/17;
-    ctx.globalAlpha=opacity*power*power*Math.min(1,t*20,(1-t)*18);
+    const envelope=Math.min(1,t/.17,(1-t)/.20);
+    ctx.globalAlpha=opacity*power*power*envelope*envelope*(3-2*envelope);
     ctx.lineWidth=.55+power*1.9;
     ctx.beginPath();
     ctx.moveTo(a,b);
