@@ -274,8 +274,9 @@ window.createTraceMap = function(canvas, {planetRadius = 82/400} = {}) {
     const rect=host.getBoundingClientRect(), map=canvas.getBoundingClientRect();
     if(!rect.width || !map.width){layout=null;return;}
     const scale=Math.min(2,devicePixelRatio,4096/rect.height);
-    layer.width=Math.round(rect.width*scale);
-    layer.height=Math.round(rect.height*scale);
+    const width=Math.round(rect.width*scale), height=Math.round(rect.height*scale);
+    // Resizing a canvas wipes it; only do so when the size really changed.
+    if(layer.width!==width || layer.height!==height){layer.width=width;layer.height=height;}
     ctx.setTransform(scale,0,0,scale,0,0);
     layout={x:map.left-rect.left+map.width/2,y:map.top-rect.top+map.height/2,size:map.width,w:rect.width,h:rect.height};
     const vertical=getComputedStyle(host).flexDirection==="column";

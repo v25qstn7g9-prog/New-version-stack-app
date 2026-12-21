@@ -16,6 +16,11 @@
 .forma-orbit .fo-movers>div { flex:1; padding:8px; border:1px solid #38506b; border-radius:8px; background:#142842; font-size:13px; }
 .forma-orbit .fo-help { color:#c5d9ef; }
 .forma-orbit .fo-help summary { cursor:pointer; line-height:44px; color:#a4d6ff; }
+/* On a phone the key wraps to two lines when the cached note appears;
+   reserve both so the planet below never jumps when a quote turns cached. */
+@container (max-width:540px) {
+  .forma-orbit .fo-key { box-sizing:border-box; min-height:calc(2.9em + 20px); display:flex; align-items:center; justify-content:center; }
+}
 @container (min-width:541px) {
   .forma-orbit .fo-layout { max-width:clamp(660px,103dvh,940px); margin:auto; }
   .forma-orbit .fo-strip { margin-inline:calc(clamp(76px,13cqw,112px) + 9px); }
