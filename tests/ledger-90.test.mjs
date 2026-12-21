@@ -364,7 +364,7 @@ test('首頁只有一個「＋記交易」主要動作；總市值下面有資�
   assert.match(src, /<ComposerFold label="新增交易"/, '交易紀錄頁原本的新增表單保留');
   assert.match(src, /storageKey="dashboardAdvancedPerformanceOpen"/);
   assert.match(src, /function detectAdvancedUse/);
-  assert.match(src, /<script src="\/ledger-core\.js\?v=1"><\/script>/);
+  assert.match(src, /<script src="\/ledger-core\.js\?v=2"><\/script>/);
   assert.match(src, /href="\/forma-ledger\.css\?v=3"/);
 });
 
@@ -388,4 +388,15 @@ test('手機版面：可點區域 ≥44px、輸入框 16px、沒有會撐破 375
   assert.doesNotMatch(css.replace(/rgba\(15,23,42,[.\d]+\)/g, ''), /#[0-9a-f]{3,8}\b|rgba?\(/i, '不新增色碼');
   assert.equal(css.split('}').filter((r) => r.includes('{') && !r.trim().startsWith('@media')).every((r) => /\[data-forma-theme="portfolio"\]/.test(r)), true, '範圍限定在 Forma 主題內');
   assert.match(css, /prefers-reduced-motion:reduce/);
+});
+
+test('historical zero for a currently held market does not cover missing quotes or FX', () => {
+  const positions = [{ symbol: '0050', shares: 100 }, { symbol: 'VOO', shares: 1 }];
+  const quotes = { '0050': { price: 100, asOfDate: now.toISOString() } };
+  const usQuotes = { VOO: { price: 500, asOfDate: now.toISOString() } };
+  const record = { date: '2026-11-19', twValue: 9000, usValue: 0 };
+  const missed = L.valuation({ positions, quotes, usQuotes, record, now });
+  assert.deepEqual([missed.status, missed.us.reason, missed.totalNtd], ['unknown', 'missing_fx', null]);
+  const current = L.valuation({ positions, quotes, usQuotes, record, now, fx: { rate: 32, asOf: now.toISOString() } });
+  assert.equal(current.totalNtd, 26000);
 });

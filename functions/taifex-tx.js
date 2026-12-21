@@ -11,7 +11,9 @@
  * 不估算、不補價；兩邊都拿不到就回 ok:false。
  */
 
-const VERSION = "2.0-live-session-guard";
+import { taifexDayStatus } from "./taifex-calendar.js";
+
+const VERSION = "2.1-official-session-calendar";
 const TPE = 8 * 3600e3;
 const DAY = 86400e3;
 const MIN = 60e3;
@@ -34,33 +36,45 @@ function jsonResponse(data, status = 200) {
 
 // 台北日期的 00:00（UTC 毫秒）
 const tpeMidnight = (ms) => { const t = ms + TPE; return t - (t % DAY) - TPE; };
-const tpeWeekday = (midnight) => new Date(midnight + TPE).getUTCDay();
-const isWeekday = (midnight) => ![0, 6].includes(tpeWeekday(midnight));
+const dayStatus = (midnight) => taifexDayStatus(new Date(midnight + TPE));
 const ymd = (midnight) => new Date(midnight + TPE).toISOString().slice(0, 10).replace(/-/g, "/");
-function nextWeekday(midnight) {
-  let x = midnight + DAY;
-  while (!isWeekday(x)) x += DAY;
-  return x;
+function lookupBusinessDay(midnight, step) {
+  for (let x = midnight + step * DAY, i = 0; i < 30; i++, x += step * DAY) {
+    const status = dayStatus(x);
+    if (status === "unknown") return null;
+    if (status === "business") return x;
+  }
+  return null;
 }
 
-// 日盤 08:45–13:45；夜盤 15:00–隔日 05:00，交易日算下一個平日。休市日不在這裡判斷：
-// 那天沒有成交，報價時間對不上目前盤別，自然會被當成過期。
+// 夜盤從營業日下午開始，隔天即使放假仍交易到 05:00，並歸到下一個營業日。
 export function sessionAt(nowMs) {
-  const today = tpeMidnight(nowMs);
+  const today = tpeMidnight(nowMs), todayStatus = dayStatus(today);
+  const closed = (kind) => ({ kind, open: kind === "calendar_unknown" ? null : false, tradeDay: null });
+  if (todayStatus === "unknown") return closed("calendar_unknown");
+  const minute = (nowMs - today) / MIN;
+  if (todayStatus === "holiday" && minute >= 5 * 60) return closed("holiday");
   const windows = [];
   for (let k = -4; k <= 0; k++) {
     const d = today + k * DAY;
-    if (!isWeekday(d)) continue;
+    if (dayStatus(d) !== "business") continue;
     windows.push({ kind: "day", start: d + (8 * 60 + 45) * MIN, end: d + (13 * 60 + 45) * MIN, tradeDay: d });
-    windows.push({ kind: "night", start: d + 15 * 60 * MIN, end: d + 29 * 60 * MIN, tradeDay: nextWeekday(d) });
+    const nightStart = d + 15 * 60 * MIN;
+    if (nightStart <= nowMs) {
+      const tradeDay = lookupBusinessDay(d, 1);
+      windows.push({ kind: "night", start: nightStart, end: d + 29 * 60 * MIN, tradeDay });
+    }
   }
   const w = windows.filter((x) => x.start <= nowMs).sort((a, b) => b.start - a.start)[0];
+  if (todayStatus === "holiday" && (!w || w.end <= nowMs)) return closed("holiday");
+  if (!w) return closed("closed");
+  if (w.tradeDay === null) return closed("calendar_unknown");
   return { ...w, open: nowMs < w.end };
 }
 
 // 報價時間要落在目前這一盤：開盤中最多 10 分鐘前，收盤後不早於這一盤開始。
 export function liveIsCurrent(quoteMs, win, nowMs) {
-  if (!Number.isFinite(quoteMs) || quoteMs > nowMs + MIN) return false;
+  if (win.tradeDay == null || !Number.isFinite(quoteMs) || quoteMs > nowMs + MIN) return false;
   if (quoteMs < win.start - 15 * MIN) return false;
   return win.open ? nowMs - quoteMs <= LIVE_MAX_AGE_MS : quoteMs <= win.end + 10 * MIN;
 }
@@ -171,14 +185,12 @@ async function fetchReport(fetchImpl, queryDate) {
 
 // 最近一個「已經收盤」的日盤；盤中的當天不算。
 function lastFinishedDayMidnight(nowMs) {
-  let d = tpeMidnight(nowMs);
-  if (!isWeekday(d) || nowMs < d + (13 * 60 + 45) * MIN) {
-    do { d -= DAY; } while (!isWeekday(d));
-  }
-  return d;
+  const d = tpeMidnight(nowMs);
+  if (dayStatus(d) === "business" && nowMs >= d + (13 * 60 + 45) * MIN) return d;
+  return lookupBusinessDay(d, -1);
 }
 
-const sessionName = (win) => win.kind === "night" ? "after_hours" : (win.open ? "regular" : "regular_closed");
+const sessionName = (win) => win.kind === "night" ? "after_hours" : win.kind === "day" ? (win.open ? "regular" : "regular_closed") : win.kind;
 
 export async function onRequestGet(opts = {}) {
   const fetchImpl = typeof opts?.fetchImpl === "function" ? opts.fetchImpl : fetch;
@@ -189,11 +201,14 @@ export async function onRequestGet(opts = {}) {
     proxyFor: "*TXFF",
     session: sessionName(win),
     marketOpen: win.open,
-    sessionTradeDate: ymd(win.tradeDay),
+    sessionTradeDate: win.tradeDay == null ? null : ymd(win.tradeDay),
     fetchedAt: new Date(nowMs).toISOString(),
   };
-  let liveError = null;
-  try {
+  if (win.kind === "calendar_unknown") {
+    return jsonResponse({ ok: false, ...base, error: "期交所行事曆未涵蓋本盤別，無法確認交易日" }, 503);
+  }
+  let liveError = win.kind === "holiday" ? "期交所休市" : null;
+  if (win.tradeDay != null) try {
     const live = await fetchLive(fetchImpl, win);
     if (live && liveIsCurrent(live.asOfMs, win, nowMs)) {
       return jsonResponse({
@@ -212,8 +227,8 @@ export async function onRequestGet(opts = {}) {
   }
 
   const first = lastFinishedDayMidnight(nowMs);
-  const candidates = [first];
-  for (let x = first; candidates.length < 5;) { do { x -= DAY; } while (!isWeekday(x)); candidates.push(x); }
+  const candidates = [];
+  for (let x = first; x != null && candidates.length < 5; x = lookupBusinessDay(x, -1)) candidates.push(x);
   for (const d of candidates) {
     let rows;
     try { rows = await fetchReport(fetchImpl, ymd(d)); } catch { continue; }

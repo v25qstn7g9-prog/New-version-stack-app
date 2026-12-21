@@ -6914,7 +6914,7 @@ function PortfolioPerformanceCard({
         <div className="flex items-baseline justify-between gap-2 py-1.5">
           <span className="min-w-0 flex-1 text-[12px]" style={{ color: COLORS.sub }}><UiLabel zh={hasUsAssets ? "合併總報酬" : "粗估總報酬"} /></span>
           <span className="text-sm font-semibold mono shrink-0 whitespace-nowrap text-right" style={{ color: totalTone }}>
-            <PnlMark v={totalReturn} />NT$ {signedNf(totalReturn)}（{pf(totalReturnPct)}）
+            {totalReturn == null ? "—" : <><PnlMark v={totalReturn} />NT$ {signedNf(totalReturn)}（{pf(totalReturnPct)}）</>}
           </span>
         </div>
 
@@ -6922,13 +6922,13 @@ function PortfolioPerformanceCard({
           <div className="flex items-baseline justify-between gap-2 py-1.5" style={{ borderTop: `1px solid ${COLORS.panelBorder}` }}>
             <span className="min-w-0 flex-1 text-[12px]" style={{ color: COLORS.sub }}><UiLabel zh="台股總報酬" /></span>
             <span className="text-sm font-semibold mono shrink-0 whitespace-nowrap text-right" style={{ color: pnlTone(twTotalReturn) }}>
-              <PnlMark v={twTotalReturn} />NT$ {signedNf(twTotalReturn)}（{pf(twTotalReturnPct)}）
+              {twTotalReturn == null ? "—" : <><PnlMark v={twTotalReturn} />NT$ {signedNf(twTotalReturn)}（{pf(twTotalReturnPct)}）</>}
             </span>
           </div>
           <div className="flex items-baseline justify-between gap-2 py-1.5" style={{ borderTop: `1px solid ${COLORS.panelBorder}` }}>
             <span className="min-w-0 flex-1 text-[12px]" style={{ color: COLORS.sub }}><UiLabel zh="美股總報酬" /></span>
             <span className="text-sm font-semibold mono shrink-0 whitespace-nowrap text-right" style={{ color: pnlTone(usTotalReturn) }}>
-              <PnlMark v={usTotalReturn} />NT$ {signedNf(usTotalReturn)}（{pf(usTotalReturnPct)}）
+              {usTotalReturn == null ? "—" : <><PnlMark v={usTotalReturn} />NT$ {signedNf(usTotalReturn)}（{pf(usTotalReturnPct)}）</>}
             </span>
           </div>
         </>)}
@@ -6936,7 +6936,7 @@ function PortfolioPerformanceCard({
         <div className="flex items-baseline justify-between gap-2 py-1.5" style={{ borderTop: `1px solid ${COLORS.panelBorder}` }}>
           <span className="min-w-0 flex-1 text-[12px]" style={{ color: COLORS.sub }}><UiLabel zh="持倉損益(估)" /></span>
           <span className="text-sm font-semibold mono shrink-0 whitespace-nowrap text-right" style={{ color: pnlTone(capitalGain) }}>
-            <PnlMark v={capitalGain} />NT$ {signedNf(capitalGain)}
+            {capitalGain == null ? "—" : <><PnlMark v={capitalGain} />NT$ {signedNf(capitalGain)}</>}
           </span>
         </div>
 
@@ -6955,7 +6955,7 @@ function PortfolioPerformanceCard({
         <div className="flex items-baseline justify-between gap-2 py-1.5" style={{ borderTop: `1px solid ${COLORS.panelBorder}` }}>
           <span className="min-w-0 flex-1 text-[12px]" style={{ color: COLORS.sub }}><UiLabel zh="今年資產變化(YTD)" /></span>
           <span className="text-sm font-semibold mono shrink-0 whitespace-nowrap text-right" style={{ color: pnlTone(ytdGain) }}>
-            <PnlMark v={ytdGain} />{signedNf(ytdGain)}（{pf(ytdPct)}）
+            {ytdGain == null ? "—" : <><PnlMark v={ytdGain} />{signedNf(ytdGain)}（{pf(ytdPct)}）</>}
           </span>
         </div>
 
@@ -9050,8 +9050,9 @@ function Dashboard({ totalToday, onGoHoldings, currentTwValue, currentUsValue, d
   // 週末／休市日沒有今天的行情，標「較 M/D」說清楚是跟哪一天比。
   const today = todayStr();
   const changeDateLabel = changeLabelDate(dailyRecords, today, isNonTradingDay());
+  const valuationUnknown = ledger?.status === "unknown";
   const displayChange = Math.round(dailyChange);
-  const trendColor = ledgerChange && !ledgerChange.comparable ? COLORS.sub : pnlTone(displayChange);
+  const trendColor = (valuationUnknown || (ledgerChange && !ledgerChange.comparable)) ? COLORS.sub : pnlTone(displayChange);
   const [returnsOpen, setReturnsOpen] = useState(false);
   const paidThisYear = useMemo(() => dividendReport(dividends, [], today).thisYear, [dividends, today]);
   const [chartRangeId, setChartRangeId] = useState("1m");
@@ -9088,12 +9089,12 @@ function Dashboard({ totalToday, onGoHoldings, currentTwValue, currentUsValue, d
             </button>
           )}
         </div>
-        <div className="forma-asset-total"><small>NT$</small> {nf(totalToday)}</div>
+        <div className="forma-asset-total">{valuationUnknown ? <UiLabel zh="未知" /> : <><small>NT$</small> {nf(totalToday)}</>}</div>
         {/* 當日漲跌只在「可比較」時顯示（同一批持股、完整報價）；其餘顯示原因，不硬算。 */}
-        {ledgerChange && !ledgerChange.comparable ? (
+        {valuationUnknown || (ledgerChange && !ledgerChange.comparable) ? (
           <div className="forma-hero-change inline-flex items-center gap-1 mt-1.5 text-xs rounded-full px-2 py-0.5" data-ledger-change="not-comparable"
             style={{ color: COLORS.sub, background: "transparent" }}>
-            <UiLabel zh="當日漲跌" inline /> —（{uiText(ZinfLedger.CHANGE_REASON[ledgerChange.reason] || "無法比較")}）
+            <UiLabel zh="當日漲跌" inline /> —（{uiText(ZinfLedger.CHANGE_REASON[ledgerChange?.reason || "unknown"] || "無法比較")}）
           </div>
         ) : (
         <div className="forma-hero-change inline-flex items-center" data-ledger-change="comparable"
@@ -9104,7 +9105,7 @@ function Dashboard({ totalToday, onGoHoldings, currentTwValue, currentUsValue, d
         </div>
         )}
         <div className="portfolio-metrics">
-          <div><UiLabel zh="未實現損益" /><strong style={{ color: pnlTone(capitalGain) }}><PnlMark v={capitalGain} /> {signedNf(capitalGain)}</strong></div>
+          <div><UiLabel zh="未實現損益" /><strong style={{ color: valuationUnknown ? COLORS.sub : pnlTone(capitalGain) }}>{valuationUnknown ? "—" : <><PnlMark v={capitalGain} /> {signedNf(capitalGain)}</>}</strong></div>
           <div><UiLabel zh="今年已入帳配息" /><strong>{nf(paidThisYear)}</strong></div>
         </div>
         {chartData.length > 1 && (
@@ -9172,7 +9173,7 @@ function Dashboard({ totalToday, onGoHoldings, currentTwValue, currentUsValue, d
           )}
         </div>
         <div id="portfolio-return-details" className="portfolio-details" hidden={!returnsOpen}>
-          {Number.isFinite(Number(totalReturn)) && (
+          {!valuationUnknown && Number.isFinite(Number(totalReturn)) && (
             <div className="mt-1.5 text-[11px] mono" style={{ color: COLORS.sub }}>
               <UiLabel zh="累積報酬" inline /> <span style={{ color: pnlTone(totalReturn) }}><PnlMark v={totalReturn} />NT$ {signedNf(totalReturn)}（{pf(totalReturnPct)}）</span>
             </div>
@@ -9180,13 +9181,13 @@ function Dashboard({ totalToday, onGoHoldings, currentTwValue, currentUsValue, d
           {/* 台／美拆分只給開啟美股功能的人看；關閉（預設）時整列不顯示。 */}
           {showUsFields && (
             <div className="forma-asset-breakdown mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] mono" style={{ color: COLORS.sub }}>
-              <span><UiLabel zh="台股資產" inline /> <span style={{ color: COLORS.text }}>NT$ {nf(currentTwValue)}</span></span>
-              <span><UiLabel zh="美股資產" inline /> <span style={{ color: COLORS.text }}>NT$ {nf(currentUsValue)}</span>{usLive?.brokerCalibrationActive && <span className="ml-1" style={{ color: COLORS.gold }}>· <UiLabel zh="已自動校準" inline /></span>}</span>
+              <span><UiLabel zh="台股資產" inline /> <span style={{ color: COLORS.text }}>{ledger?.tw?.mode === "unknown" ? uiText("未知") : `NT$ ${nf(currentTwValue)}`}</span></span>
+              <span><UiLabel zh="美股資產" inline /> <span style={{ color: COLORS.text }}>{ledger?.us?.mode === "unknown" ? uiText("未知") : `NT$ ${nf(currentUsValue)}`}</span>{usLive?.brokerCalibrationActive && <span className="ml-1" style={{ color: COLORS.gold }}>· <UiLabel zh="已自動校準" inline /></span>}</span>
             </div>
           )}
 
           {/* 目標進度併入總資產 Hero。 */}
-          {showGoal && goal?.targetAmount > 0 && (() => {
+          {!valuationUnknown && showGoal && goal?.targetAmount > 0 && (() => {
             const remain = Math.max(0, goal.targetAmount - totalToday);
             const pct = Math.min(100, (totalToday / goal.targetAmount) * 100);
             return (
@@ -9207,7 +9208,7 @@ function Dashboard({ totalToday, onGoHoldings, currentTwValue, currentUsValue, d
           })()}
 
           {/* 高點與回撤講的是「目前總資產離歷史高點多遠」，所以跟總資產放在同一張卡。 */}
-          {highPoint.value > 0 && highPoint.value !== -Infinity && (
+          {!valuationUnknown && highPoint.value > 0 && highPoint.value !== -Infinity && (
             <div className="mt-2.5 pt-2.5 flex items-baseline justify-between gap-3" style={{ borderTop: `1px solid ${COLORS.panelBorder}` }}>
               <div className="min-w-0">
                 <span className="text-[11px]" style={{ color: COLORS.sub }}><UiLabel zh="資產高點" /></span>
@@ -9285,17 +9286,17 @@ function Dashboard({ totalToday, onGoHoldings, currentTwValue, currentUsValue, d
           <PortfolioPerformanceCard
             records={dailyRecords}
             dividends={dividends}
-            capitalGain={capitalGain}
+            capitalGain={valuationUnknown ? null : capitalGain}
             totalDividends={totalDividends}
-            totalReturn={totalReturn}
-            totalReturnPct={totalReturnPct}
-            twTotalReturn={twTotalReturn}
-            twTotalReturnPct={twTotalReturnPct}
-            usTotalReturn={usTotalReturn}
-            usTotalReturnPct={usTotalReturnPct}
+            totalReturn={valuationUnknown ? null : totalReturn}
+            totalReturnPct={valuationUnknown ? null : totalReturnPct}
+            twTotalReturn={valuationUnknown ? null : twTotalReturn}
+            twTotalReturnPct={valuationUnknown ? null : twTotalReturnPct}
+            usTotalReturn={valuationUnknown ? null : usTotalReturn}
+            usTotalReturnPct={valuationUnknown ? null : usTotalReturnPct}
             hasUsAssets={showUsFields && hasUsAssets}
-            ytdGain={ytdGain}
-            ytdPct={ytdPct}
+            ytdGain={valuationUnknown ? null : ytdGain}
+            ytdPct={valuationUnknown ? null : ytdPct}
             totalInvested={totalInvested}
           />
         </div>
