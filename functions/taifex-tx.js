@@ -80,7 +80,16 @@ export function liveIsCurrent(quoteMs, win, nowMs) {
 }
 
 // 近月：結算日（第三個星期三）還沒過的最近一個月
+const TX_EXPIRY_EXCEPTIONS = {
+  // 2026 Lunar New Year adjusted TX settlement (台期交字第1140202563號).
+  "2026-2": 23,
+  // 2027 Mid-Autumn Festival, TAIFEX trading calendar:
+  // https://www.taifex.com.tw/file/taifex/eng/eng4/2027Calendar_en.pdf
+  "2027-9": 16,
+};
 function settleDay(y, m) {
+  const exception = TX_EXPIRY_EXCEPTIONS[`${y}-${m}`];
+  if (exception != null) return exception;
   const first = new Date(Date.UTC(y, m - 1, 1)).getUTCDay();
   return 1 + ((3 - first + 7) % 7) + 14;
 }

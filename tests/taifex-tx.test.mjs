@@ -112,3 +112,16 @@ test('outside published calendar years the endpoint does not infer market open',
   assert.deepEqual([body.ok, body.marketOpen, body.sessionTradeDate, body.session], [false, null, null, 'calendar_unknown']);
   assert.deepEqual(asked, []);
 });
+
+test('holiday-adjusted near-month expiry stays on the contract that settles on the postponed day', async () => {
+  for (const [time, settleDate, following, expiry] of [
+    ['2026-02-11T16:00:00+08:00', '2026/02/23', '2026-02-24', '202602'],
+    ['2027-09-14T16:00:00+08:00', '2027/09/16', '2027-09-17', '202709'],
+  ]) {
+    const { fn } = fakeFetch({ live: yahoo(time) });
+    const body = await (await tx({ now: at(time), fetchImpl: fn })).json();
+    assert.equal(body.queryDate, settleDate);
+    assert.equal(body.quote.expiry, expiry);
+    assert.notEqual(nearExpiry(at(following+'T00:00:00+08:00')), expiry);
+  }
+});

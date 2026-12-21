@@ -446,3 +446,28 @@ test("hero does not show a partial total, unrealized loss, or target progress wi
   // verifies the values the user sees without opening another card.
   if (performance) assert.equal(performance.capitalGain, null);
 });
+
+test("dated fallback totals remain visible only as an estimate without current performance", () => {
+  for (const status of ["partial", "fallback"]) {
+    const r = renderDashboard(dashProps({
+      totalToday: 23345, capitalGain: 8000, totalReturn: 17000, ytdGain: 9000,
+      showGoal: true, goal: { targetAmount: 40000 },
+      ledger: { status, asOf: { recordDate: "2026-12-18" } },
+      ledgerChange: { comparable: false, reason: "partial" },
+    }), { returnsOpen: true });
+    assert.match(r.heroText, /參考估值（每日紀錄 2026-12-18）.*NT\$ 23,345/, status);
+    assert.match(r.heroText, /未實現損益 —/, status);
+    assert.doesNotMatch(r.heroText, /全部持股合計|8,000|17,000|距目標/, status);
+  }
+});
+
+test("mixed quote dates label the estimate and suppress current P&L", () => {
+  const r = renderDashboard(dashProps({
+    totalToday: 23345, capitalGain: 8000,
+    ledger: { status: "stale", flags: { mixedDates: true } },
+    ledgerChange: { comparable: false, reason: "mixed_dates" },
+  }));
+  assert.match(r.heroText, /參考估值（報價日期不一致）.*NT\$ 23,345/);
+  assert.match(r.heroText, /未實現損益 —/);
+  assert.doesNotMatch(r.heroText, /8,000/);
+});

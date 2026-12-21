@@ -146,3 +146,33 @@ test('US quotes convert displayed prices to TWD but portfolio value is converted
  assert.equal(c.rows[0].value,12800);assert.equal(c.display(c.rows[0],c.rows[0].price),6400);
  assert.equal(c.display(c.rows[0],c.rows[0].prevClose),6080);assert.equal(c.display(c.rows[0],c.rows[0].chg),320);
 });
+
+test('live detail: missing USD/TWD is not zero and missing Taiwan quotes cannot form an index comparison',()=>{
+ const panel=html.indexOf('function LivePricePanel(');
+ const start=html.indexOf('  const rows = activeHoldings.map(',panel),end=html.indexOf('  const todayKeyForSpark =',start);
+ const at='2026-12-21T13:30:00+08:00';
+ const q=(price,prevClose)=>({price,prevClose,asOfDate:at});
+ const base={
+   activeHoldings:[{symbol:'0050',current:100},{symbol:'00878',current:10},{symbol:'VOO',current:1}],
+   live:{'0050':q(100,99)},failedSymbols:[],
+   usLive:{totalNtd:null,state:{fx:null,failed:['USD/TWD'],quotes:{VOO:q(500,490)}}},
+   marketIndex:q(120,118),yesterdayTwValue:12000,yesterdayUsValue:16000,
+   isNonTradingDay:()=>false,taipeiDateKey:()=>'2026-12-21',todayStr:()=>'2026-12-21',
+ };
+ const results=(over={})=>{
+   const c=vm.createContext({...base,...over});
+   const calc=html.slice(html.indexOf('function quoteDayChange('),html.indexOf('function changeLabelDate('));
+   vm.runInContext(html.slice(a,b)+calc+html.slice(start,end)+'this.out=[twLiveValue,usLiveValue,totalValue,vsMarketPct,rowDay?.change??null]',c);
+   return Array.from(c.out);
+ };
+ assert.deepEqual(results(),[null,null,10000,null,null]);
+ const allTw={'0050':q(100,99),'00878':q(200,190)};
+ assert.deepEqual(results({live:allTw}).slice(0,3),[12000,null,12000]);
+ const allUs={totalNtd:16000,state:{fx:32,failed:[],quotes:{VOO:q(500,490)}}};
+ const complete=results({live:allTw,usLive:allUs});
+ assert.deepEqual(complete.slice(0,3),[12000,16000,28000]);
+ assert.ok(Number.isFinite(complete[3]));
+ assert.equal(complete[4],520);
+ const panelText=html.slice(panel,html.indexOf('function mergeUsQuoteSnapshot(',panel));
+ assert.match(panelText,/\{rowDay && \(\(\) => \{/,'no comparison to a full historical value from a partial total');
+});
