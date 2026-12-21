@@ -112,6 +112,8 @@ function limb(z) {
 function ringRate(radius) {
   return .55 * (131/radius) ** 1.5;
 }
+// The planet in canvas units: centre and radius, for comets falling onto it.
+const PLANET = {x:0, y:0, r:82};
 window.mountHoldingPlanet = function (canvas) {
   const ctx = canvas.getContext("2d");
   if (!ctx) return {update(){}, destroy(){}};
@@ -146,7 +148,11 @@ window.mountHoldingPlanet = function (canvas) {
     ctx.stroke();
   }
   let visible=false, frame, last, time=0, quote, marks=[], started=0;
-  const edgeLevels=6;
+  const edgeLevels=24;
+  const edgeBuckets=Array.from({length:edgeLevels},()=>[]);
+  // Metric comets keep their target until the current flight ends, so a
+  // change of leading holding never bends a comet mid-flight.
+  const flights=new Map();
   const traces=window.createTraceMap(canvas);
   const bursts=new Map();
   function draw() {
@@ -222,21 +228,26 @@ window.mountHoldingPlanet = function (canvas) {
       p.lit=shade(p.node[0]/r,p.node[1]/r,p.depth);
       p.light=.07+(.38*p.lit-.07)*p.facing;
     });
+    // Bucket edges by brightness so each level is one stroke. Fine levels
+    // keep a rotating edge from visibly stepping between brightnesses.
+    for(const bucket of edgeBuckets)bucket.length=0;
+    for(let k=0;k<vertices.length;k+=dense?2:1) {
+      const p=vertices[k];
+      for(const q of p.edges)
+        edgeBuckets[Math.min(edgeLevels-1,Math.floor((p.light+q.light)/.76*edgeLevels))].push(p,q);
+    }
     ctx.lineWidth=.6;
     ctx.strokeStyle="#bfdcff";
-    for(let level=0;level<edgeLevels;level++){
+    edgeBuckets.forEach((bucket,level)=>{
+      if(!bucket.length)return;
       ctx.globalAlpha=(level+.5)/edgeLevels*.38;
       ctx.beginPath();
-      for(let k=0;k<vertices.length;k+=dense?2:1) {
-        const p=vertices[k];
-        for(const q of p.edges) {
-          if(Math.min(edgeLevels-1,Math.floor((p.light+q.light)/.76*edgeLevels))!==level)continue;
-          ctx.moveTo(p.u,p.v);
-          ctx.lineTo(q.u,q.v);
-        }
+      for(let k=0;k<bucket.length;k+=2) {
+        ctx.moveTo(bucket[k].u,bucket[k].v);
+        ctx.lineTo(bucket[k+1].u,bucket[k+1].v);
       }
       ctx.stroke();
-    }
+    });
     ctx.fillStyle="#daf4ff";
     vertices.forEach((p,i)=>{
       if(p.facing<.01)return;
@@ -340,13 +351,24 @@ window.mountHoldingPlanet = function (canvas) {
         ctx.restore();
         continue;
       }
+    }
+    for(const [key,flight] of flights) {
+      const phase=(time*.40+flight.phase)%1;
+      if(flight.last!=null && phase<flight.last) {
+        flight.mark=flight.next;
+        if(!flight.mark){flights.delete(key);continue;}
+      }
+      flight.last=phase;
+      const mark=flight.mark;
+      if(!mark || reduced.matches)continue;
+      const {u:x,v:y,depth} = mark.core ? {u:0,v:0,depth:1} : vertices[mark.site];
       const sx=mark.sx, sy=mark.labelY;
       // A comet can only land on the hemisphere facing the viewer.
       const v=Math.max(0,Math.min(1,(depth+.02)/.4));
       const facing=v*v*(3-2*v);
-      if(reduced.matches || !facing)continue;
+      if(!facing)continue;
       const cx=(sx+x)/2+(sx>0?18:-18),cy=sy*.68+y*.32;
-      window.drawOrbitComet(ctx,sx,sy,cx,cy,x,y,(time*.40+mark.phase)%1,mark.color,facing*.70);
+      window.drawOrbitComet(ctx,sx,sy,cx,cy,x,y,phase,mark.color,facing*.70,false,mark.core ? null : PLANET);
     }
   }
   function tick(now) {
@@ -418,9 +440,12 @@ window.mountHoldingPlanet = function (canvas) {
       const relative=strongest(r=>Math.abs(r.relative||0)*r.weight);
       const sites=[349,mover,939,benchmark?.sites[1],809,relative,largest,675];
       next.metrics.forEach((v,i)=>{
-        if(!Number.isFinite(v) || sites[i]==null)return;
-        marks.push({core:i===0,site:sites[i],sx:-150+i%4*100,labelY:i<4?-128:128,
-          phase:i*.38197,color:i===3?"#ffdb81":i===7?"#74bdff":"#92bded"});
+        const mark=!Number.isFinite(v) || sites[i]==null ? null : {core:i===0,site:sites[i],sx:-150+i%4*100,labelY:i<4?-128:128,
+          color:i===3?"#ffdb81":i===7?"#74bdff":"#92bded"};
+        const flight=flights.get(i);
+        // A new metric waits for its slot to come round instead of popping in mid-flight.
+        if(flight)flight.next=mark;
+        else if(mark)flights.set(i,{phase:i*.38197,mark:null,next:mark,last:null});
       });
       const bySymbol=new Map(next.portfolio.map(r=>[r.symbol,r]));
       const labels=next.listed.map(({symbol,name})=>{

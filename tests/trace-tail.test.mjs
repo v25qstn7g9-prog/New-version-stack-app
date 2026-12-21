@@ -60,3 +60,20 @@ test('最新價沿球面追蹤日內低高點，無區間時保留原位',()=>{
   assert.deepEqual(at(100,100,100),points[1]);
   assert.deepEqual(at(100,null,110),points[1]);
 });
+
+test('彗星速度照能量守恆（vis-viva）：越靠近星球越快，比例符合公式',()=>{
+  const src=readFileSync(new URL('../traces.js',import.meta.url),'utf8');
+  const scope={window:{}};
+  vm.runInNewContext(src,scope);
+  const head=scope.window.cometGravityHead;
+  const body={x:0,y:0,r:100};
+  // Straight radial fall from r=300 to the surface at r=100.
+  const at=f=>head(300,0,200,0,100,0,body,f);
+  assert.equal(at(0),0);
+  assert.equal(at(1),1);
+  for(let f=.05;f<1;f+=.05) assert.ok(at(f)>at(f-.05));
+  const speed=f=>(at(f+.005)-at(f-.005))/.01;
+  const ratio=speed(.995)/speed(.005);
+  // v² = μ(2/r − 1/a), a = 300: v(100)/v(300) = √5.
+  assert.ok(Math.abs(ratio/Math.sqrt(5)-1)<.1, `ratio ${ratio}`);
+});
