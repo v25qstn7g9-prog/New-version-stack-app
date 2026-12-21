@@ -10,15 +10,50 @@ function phaseOffset(id) {
   return (hash * 0.61803398875) % 1;
 }
 
+// Only the hemisphere facing the viewer can receive a comet.
 function visibility(z) {
-  const t=Math.max(0,Math.min(1,(z+.24)/.57));
+  const t=Math.max(0,Math.min(1,(z+.02)/.4));
   return t*t*(3-2*t);
 }
 function onArc(sx,sy,cx,cy,x,y,t) {
   const q=1-t;
   return [q*q*sx+2*t*q*cx+t*t*x,q*q*sy+2*t*q*cy+t*t*y];
 }
-// Keep the tail readable on approach and let the impact glow cool gradually.
+// Direction of motion along the arc at t.
+function velocity(sx,sy,cx,cy,x,y,t) {
+  return [(1-t)*(cx-sx)+t*(x-cx),(1-t)*(cy-sy)+t*(y-cy)];
+}
+// The star sits off-screen to the upper left, like the sphere's highlight.
+// The ion tail points straight away from it whatever the comet's heading;
+// the dust tail lags between that direction and the path behind the head.
+const ANTI_SUN=(()=>{const x=.62,y=.78,n=Math.hypot(x,y);return [x/n,y/n];})();
+function tailDirections(vx,vy) {
+  const speed=Math.hypot(vx,vy)||1;
+  const dx=ANTI_SUN[0]*.65-vx/speed*.35, dy=ANTI_SUN[1]*.65-vy/speed*.35;
+  const n=Math.hypot(dx,dy)||1;
+  return {ion:[...ANTI_SUN],dust:[dx/n,dy/n]};
+}
+function tails(ctx,x,y,vx,vy,length,color,alpha) {
+  const {ion,dust}=tailDirections(vx,vy);
+  for(const [dir,len,width,strength] of [[dust,length*.75,2.4,.45],[ion,length,1,.9]]){
+    const ex=x+dir[0]*len, ey=y+dir[1]*len;
+    const nx=-dir[1]*width, ny=dir[0]*width;
+    const fade=ctx.createLinearGradient(x,y,ex,ey);
+    fade.addColorStop(0,'#f0faff');
+    fade.addColorStop(.35,color+'80');
+    fade.addColorStop(1,color+'00');
+    ctx.globalAlpha=alpha*strength;
+    ctx.fillStyle=fade;
+    ctx.beginPath();
+    ctx.moveTo(x+nx*.35,y+ny*.35);
+    ctx.lineTo(ex+nx,ey+ny);
+    ctx.lineTo(ex-nx,ey-ny);
+    ctx.lineTo(x-nx*.35,y-ny*.35);
+    ctx.fill();
+  }
+}
+// Fall in along a faint path that links the card to its point, speeding up
+// near the planet. On impact the debris continues downrange.
 function anchoredComet(ctx, sx, sy, cx, cy, u, v, phase, color, opacity) {
   if (phase <= 0 || phase >= 1) return;
   const progress = Math.min(1, phase / CONTACT_PHASE);
@@ -29,23 +64,16 @@ function anchoredComet(ctx, sx, sy, cx, cy, u, v, phase, color, opacity) {
   const [x, y] = onArc(sx, sy, cx, cy, u, v, head);
   const controlX = sx + (cx - sx) * head;
   const controlY = sy + (cy - sy) * head;
-  const length = Math.hypot(y - sy, x - sx) || 1;
-  const width = 1.18 * Math.min(1, progress * 5);
-  const nx = (sy - y) / length * width;
-  const ny = (x - sx) / length * width;
   ctx.save();
-  ctx.globalAlpha = brightness;
-  const light = ctx.createLinearGradient(sx, sy, x, y);
-  light.addColorStop(0, color + '24');
-  light.addColorStop(0.58, color + '80');
-  light.addColorStop(1, '#f0faff');
-  ctx.fillStyle = light;
+  ctx.globalAlpha = brightness * 0.35;
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 0.7;
   ctx.beginPath();
   ctx.moveTo(sx, sy);
-  ctx.quadraticCurveTo(controlX + nx * 0.5, controlY + ny * 0.5, x + nx, y + ny);
-  ctx.lineTo(x - nx, y - ny);
-  ctx.quadraticCurveTo(controlX - nx * 0.5, controlY - ny * 0.5, sx, sy);
-  ctx.fill();
+  ctx.quadraticCurveTo(controlX, controlY, x, y);
+  ctx.stroke();
+  const [vx, vy] = velocity(sx, sy, cx, cy, u, v, head);
+  if (brightness > 0.01) tails(ctx, x, y, vx, vy, 12 + 22 * progress, color, brightness);
 
   const cooling = (1 - impact) ** 1.5;
   const flash = Math.min(1, impact * 10) * cooling;
@@ -57,7 +85,6 @@ function anchoredComet(ctx, sx, sy, cx, cy, u, v, phase, color, opacity) {
   glow.addColorStop(0, '#fff');
   glow.addColorStop(0.22, color + 'ae');
   glow.addColorStop(1, color + '00');
-  ctx.globalAlpha = Math.min(1, opacity * Math.min(1, Math.min(1, phase * 18) * (0.55 + 0.45 * atmosphericGlow) * cooling + flash * 0.35));
   ctx.fillStyle = glow;
   ctx.fillRect(x - radius, y - radius, radius * 2, radius * 2);
 
@@ -70,7 +97,8 @@ function anchoredComet(ctx, sx, sy, cx, cy, u, v, phase, color, opacity) {
     ctx.ellipse(x, y, spread, spread * 0.38, Math.atan2(v - cy, u - cx) + Math.PI / 2, 0, 2 * Math.PI);
     ctx.stroke();
     ctx.fillStyle = '#ecf7ff';
-    const heading = Math.atan2(cy - v, cx - u);
+    // Oblique impacts throw most ejecta forward, along the incoming path.
+    const heading = Math.atan2(v - cy, u - cx);
     for (let i = -2; i <= 2; i++) {
       const angle = heading + i * 0.42;
       const distance = (11 + 3 * Math.abs(i)) * Math.sqrt(impact);
@@ -82,42 +110,37 @@ function anchoredComet(ctx, sx, sy, cx, cy, u, v, phase, color, opacity) {
   ctx.restore();
 }
 
-// Independent metric sparks keep their short, freely moving tails.
+// Independent metric sparks: a short faint path, a head and anti-sun tails.
 function comet(ctx,sx,sy,cx,cy,u,v,phase,color,opacity,anchored=false) {
   if (anchored) {
     anchoredComet(ctx,sx,sy,cx,cy,u,v,phase,color,opacity);
     return;
   }
   const head=phase*1.23;
-  const step=.014;
+  if(head<=0 || head>1)return;
+  const envelope=Math.min(1,head/.17,(1-head)/.20);
+  const alpha=opacity*envelope*envelope*(3-2*envelope);
+  const [x,y]=onArc(sx,sy,cx,cy,u,v,head);
+  const [a,b]=onArc(sx,sy,cx,cy,u,v,Math.max(0,head-.2));
   ctx.save();
-  ctx.lineCap='round';
+  ctx.globalAlpha=alpha*.3;
   ctx.strokeStyle=color;
-  for(let k=16;k>=0;k--){
-    const t=head-k*step;
-    if(t<=0 || t>1)continue;
-    const [x,y]=onArc(sx,sy,cx,cy,u,v,t);
-    const [a,b]=onArc(sx,sy,cx,cy,u,v,Math.max(0,t-step));
-    const power=1-k/17;
-    const envelope=Math.min(1,t/.17,(1-t)/.20);
-    ctx.globalAlpha=opacity*power*power*envelope*envelope*(3-2*envelope);
-    ctx.lineWidth=.55+power*1.9;
-    ctx.beginPath();
-    ctx.moveTo(a,b);
-    ctx.lineTo(x,y);
-    ctx.stroke();
-    if(k===0){
-      ctx.shadowBlur=7;
-      ctx.shadowColor=color;
-      ctx.fillStyle='#fff';
-      ctx.beginPath();
-      ctx.arc(x,y,2.15,0,Math.PI*2);
-      ctx.fill();
-    }
-  }
+  ctx.lineWidth=.6;
+  ctx.beginPath();
+  ctx.moveTo(a,b);
+  ctx.lineTo(x,y);
+  ctx.stroke();
+  const [vx,vy]=velocity(sx,sy,cx,cy,u,v,head);
+  tails(ctx,x,y,vx,vy,16,color,alpha);
+  ctx.globalAlpha=alpha;
+  ctx.fillStyle='#fff';
+  ctx.beginPath();
+  ctx.arc(x,y,2.15,0,Math.PI*2);
+  ctx.fill();
   ctx.restore();
 }
 window.drawOrbitComet=comet;
+window.cometTailDirections=tailDirections;
 window.createTraceMap = function(canvas) {
   const host=canvas.closest('.trace-map');
   const layer=host.querySelector('.trace-overlay');

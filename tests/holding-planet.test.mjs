@@ -52,14 +52,16 @@ test('80 檔加指數不共用價格頂點，切換焦點不移動高低點',()=
   assert.deepEqual(again.map(b=>b.sites),bands.map(b=>b.sites));
 });
 
-test('引線只畫移動短尾，沒有跨整條路徑的常駐實線',()=>{
+test('引線只畫光頭附近的短軌跡與彗尾，沒有跨整條路徑的常駐實線',()=>{
   const src=readFileSync(new URL('../traces.js',import.meta.url),'utf8');
   const comet=vm.runInNewContext(src.split('window.drawOrbitComet')[0]+'return comet;})();');
   const xs=[];
+  const gradient={addColorStop(){}};
   const ctx={save(){},restore(){},beginPath(){},stroke(){},arc(){},fill(){},
+    createLinearGradient(){return gradient;},
     moveTo(x){xs.push(x);},lineTo(x){xs.push(x);}};
   comet(ctx,0,0,50,0,100,0,.5,'white',1);
-  assert.ok(xs.length>0 && Math.min(...xs)>35 && Math.max(...xs)<65);
+  assert.ok(xs.length>0 && Math.min(...xs)>35 && Math.max(...xs)<80);
   xs.length=0;
   comet(ctx,0,0,50,0,100,0,.999,'white',1);
   assert.equal(xs.length,0);
@@ -72,4 +74,13 @@ test('持股地形以前收為零，放大微幅變動，並在正負 10% 封頂
   assert.deepEqual(values(100, 80, 120), values(100));
   assert.ok(values(101)[2] > 3.2);
   assert.equal(values(99)[2], -values(101)[2]);
+});
+
+test('兩條外環繞同一顆星球：外環較慢，週期平方與半徑立方成正比',()=>{
+  const {ringRate,shade,limb}=vm.runInNewContext(script.split('window.mountHoldingPlanet')[0]+'return {ringRate,shade,limb};})();');
+  assert.ok(ringRate(147)<ringRate(131));
+  assert.ok(Math.abs(ringRate(147)**2*147**3/(ringRate(131)**2*131**3)-1)<1e-9);
+  assert.ok(shade(-.44,-.6,.67)>.95, '左上亮面');
+  assert.ok(shade(.44,.6,-.67)<.25, '右下暗面');
+  for(let z=-.1;z<.2;z+=.01) assert.ok(Math.abs(limb(z+.01)-limb(z))<.15, '球緣連續變化');
 });
