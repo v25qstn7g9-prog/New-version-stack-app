@@ -134,3 +134,26 @@ test('今天動得越大，彗星越亮、彗尾越長',()=>{
   assert.ok(busy.tail>calm.tail*1.8);
   assert.equal(measure(undefined).tail,measure(.5).tail);
 });
+
+test('太陽在左上角外不遠處：各彗星的離子尾沿自己到太陽的連線背離，像扇子張開；塵埃尾依各自速度彎',()=>{
+  const src=readFileSync(new URL('../traces.js',import.meta.url),'utf8');
+  const scope={window:{}};
+  vm.runInNewContext(src,scope);
+  const tail=scope.window.cometTailDirections;
+  const body={x:0,y:0,r:82};
+  const a=tail(1,0,-150,100,body), b=tail(1,0,150,-100,body);
+  const angle=([x,y])=>Math.atan2(y,x)*180/Math.PI;
+  assert.ok(Math.abs(angle(a.ion)-angle(b.ion))>15, '不同位置的離子尾方向不同');
+  for(const [x,y,dir] of [[-150,100,a.ion],[150,-100,b.ion]]){
+    // The tail lies on the line from the star through the comet, pointing away.
+    const n=Math.hypot(.62,.78), sun=[-.62/n*4*82,-.78/n*4*82];
+    const dx=x-sun[0], dy=y-sun[1];
+    assert.ok(Math.abs(dx*dir[1]-dy*dir[0])<1e-6 && dx*dir[0]+dy*dir[1]>0, '離子尾沿太陽與彗星的連線');
+    assert.ok(dir[0]>0 && dir[1]>0, '離子尾朝右下');
+  }
+  const up=tail(0,-1,0,120,body), side=tail(-1,0,0,120,body);
+  assert.deepEqual([...up.ion],[...side.ion]);
+  assert.ok(Math.abs(angle(up.dust)-angle(side.dust))>20, '飛行方向不同，塵埃尾彎向不同');
+  const away=tail(...a.ion,-150,100,body);
+  assert.deepEqual([...away.dust],[...away.ion]);
+});

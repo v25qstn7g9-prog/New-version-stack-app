@@ -23,15 +23,28 @@ function onArc(sx,sy,cx,cy,x,y,t) {
 function velocity(sx,sy,cx,cy,x,y,t) {
   return [(1-t)*(cx-sx)+t*(x-cx),(1-t)*(cy-sy)+t*(y-cy)];
 }
-// The star sits off-screen to the upper left, like the sphere's highlight.
-// The ion tail points straight away from it whatever the comet's heading;
-// the dust tail lags between that direction and the path behind the head.
+// The star sits off-screen to the upper left, like the sphere's highlight,
+// SUN_DISTANCE planet radii from the planet's centre. Being that near, its
+// rays spread: each ion tail points straight away from the star along that
+// comet's own line to it, so tails across the view fan out slightly.
+// The dust tail lags along the orbit, between that line and the path behind
+// the head, so comets on different paths carry differently bent dust tails.
 const ANTI_SUN=(()=>{const x=.62,y=.78,n=Math.hypot(x,y);return [x/n,y/n];})();
-function tailDirections(vx,vy) {
+const SUN_DISTANCE=4;
+function sunAt(body) {
+  return [body.x-ANTI_SUN[0]*SUN_DISTANCE*body.r,body.y-ANTI_SUN[1]*SUN_DISTANCE*body.r];
+}
+function tailDirections(vx,vy,x,y,body) {
+  let ion=[...ANTI_SUN];
+  if(body && Number.isFinite(x) && Number.isFinite(y)){
+    const [sx,sy]=sunAt(body), dx=x-sx, dy=y-sy, n=Math.hypot(dx,dy);
+    if(n)ion=[dx/n,dy/n];
+  }
   const speed=Math.hypot(vx,vy)||1;
-  const dx=ANTI_SUN[0]*.65-vx/speed*.35, dy=ANTI_SUN[1]*.65-vy/speed*.35;
-  const n=Math.hypot(dx,dy)||1;
-  return {ion:[...ANTI_SUN],dust:[dx/n,dy/n]};
+  const dx=ion[0]*.5-vx/speed*.5, dy=ion[1]*.5-vy/speed*.5;
+  const n=Math.hypot(dx,dy);
+  // Heading straight away from the star, the two directions cancel.
+  return {ion,dust:n>.05 ? [dx/n,dy/n] : [...ion]};
 }
 // Tails and head glows come from small sprites drawn once: a phone redraws
 // dozens of comets every frame, and building gradients each time is costly.
@@ -85,11 +98,11 @@ function headGlow(ctx,x,y,radius,color) {
 // away from the star, and a wider, shorter, whitish dust tail that curves
 // back toward the path the comet came along.
 function dustPoint(x,y,dust,back,length,t) {
-  const bend=.35*t*t;
+  const bend=.6*t*t;
   return [x+length*(dust[0]*t+(back[0]-dust[0])*bend),y+length*(dust[1]*t+(back[1]-dust[1])*bend)];
 }
-function tails(ctx,x,y,vx,vy,length,alpha) {
-  const {ion,dust}=tailDirections(vx,vy);
+function tails(ctx,x,y,vx,vy,length,alpha,body=null) {
+  const {ion,dust}=tailDirections(vx,vy,x,y,body);
   const speed=Math.hypot(vx,vy)||1, back=[-vx/speed,-vy/speed];
   const dustLength=length*.55;
   const ionImage=sprite('ion'), dustImage=sprite('dust');
@@ -195,7 +208,7 @@ function anchoredComet(ctx, sx, sy, cx, cy, u, v, phase, color, opacity, body, s
   const [vx, vy] = velocity(sx, sy, cx, cy, u, v, head);
   // A long tail, about the planet's size, that brightens as the comet heats up.
   const tailLength = (body ? body.r * 1.1 * (0.6 + 0.4 * progress) : 12 + 22 * progress) * (0.75 + 0.25 * scale) * (0.6 + 0.7 * active);
-  if (brightness > 0.01) tails(ctx, x, y, vx, vy, tailLength, brightness);
+  if (brightness > 0.01) tails(ctx, x, y, vx, vy, tailLength, brightness, body);
 
   const cooling = (1 - impact) ** 1.5;
   const flash = Math.min(1, impact * 10) * cooling;
@@ -249,7 +262,7 @@ function comet(ctx,sx,sy,cx,cy,u,v,phase,color,opacity,anchored=false,body=null,
   ctx.lineTo(x,y);
   ctx.stroke();
   const [vx,vy]=velocity(sx,sy,cx,cy,u,v,head);
-  tails(ctx,x,y,vx,vy,body ? body.r*.6 : 16,alpha);
+  tails(ctx,x,y,vx,vy,body ? body.r*.6 : 16,alpha,body);
   ctx.globalAlpha=alpha;
   ctx.fillStyle='#fff';
   ctx.beginPath();
