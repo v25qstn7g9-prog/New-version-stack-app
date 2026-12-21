@@ -9,20 +9,26 @@ function onArc(sx,sy,cx,cy,x,y,t) {
   const q=1-t;
   return [q*q*sx+2*t*q*cx+t*t*x,q*q*sy+2*t*q*cy+t*t*y];
 }
-// Only the moving portion is painted. A short final interval lets the
-// tail finish its path before the next pulse leaves the label.
-function comet(ctx,sx,sy,cx,cy,u,v,phase,color,opacity) {
-  const head=phase*1.23;
+// Card trails grow from the label, then fade in place on arrival.
+// Independent metric sparks retain their short, freely moving tails.
+function comet(ctx,sx,sy,cx,cy,u,v,phase,color,opacity,anchored=false) {
+  const flight=phase*1.23;
+  const head=anchored ? Math.min(1,flight) : flight;
+  const fade=anchored ? Math.max(0,Math.min(1,flight*12,(1.23-flight)/.23)) : 1;
+  if(!fade)return;
+  const step=anchored ? head/17 : .014;
   ctx.save();
   ctx.lineCap='round';
   ctx.strokeStyle=color;
   for(let k=16;k>=0;k--){
-    const t=head-k*.014;
+    const t=head-k*step;
     if(t<=0 || t>1)continue;
     const [x,y]=onArc(sx,sy,cx,cy,u,v,t);
-    const [a,b]=onArc(sx,sy,cx,cy,u,v,Math.max(0,t-.014));
+    const [a,b]=onArc(sx,sy,cx,cy,u,v,k===16 && anchored ? 0 : Math.max(0,t-step));
     const power=1-k/17;
-    ctx.globalAlpha=opacity*power*power*Math.min(1,t*20,(1-t)*18);
+    ctx.globalAlpha=opacity*(anchored
+      ? fade*fade*(3-2*fade)*(.21+.79*power*power)
+      : power*power*Math.min(1,t*20,(1-t)*18));
     ctx.lineWidth=.55+power*1.9;
     ctx.beginPath();
     ctx.moveTo(a,b);
@@ -79,7 +85,7 @@ window.createTraceMap = function(canvas) {
       const cy=vertical?sy+(v-sy)*.48:sy+(v-sy)*.12+bend;
       if(still)continue;
       const phase=(time*.51+i*.618034)%1;
-      comet(ctx,sx,sy,cx,cy,u,v,phase,color,fade*(labels.length>20 ? .68 : 1));
+      comet(ctx,sx,sy,cx,cy,u,v,phase,color,fade*(labels.length>20 ? .68 : 1),true);
     }
     ctx.globalAlpha=1;
   }

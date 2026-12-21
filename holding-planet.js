@@ -63,6 +63,17 @@ function relief(bands,points) {
   return heights;
 }
 
+// Interpolate on the rotating sphere, keeping the quote's own radial height.
+function quotePoint(points,sites,row,price) {
+  const {low,high}=row;
+  if(!(low>0 && high>low && price>=low && price<=high))return points[sites[1]];
+  const t=(price-low)/(high-low);
+  const a=points[sites[0]], b=points[sites[2]];
+  const x=a[0]+(b[0]-a[0])*t, y=a[1]+(b[1]-a[1])*t, z=a[2]+(b[2]-a[2])*t;
+  const norm=Math.hypot(x,y,z);
+  return [x/norm,y/norm,z/norm];
+}
+
 function project(node,point,height,c,s) {
   const [x,y,z] = point, r = 72+height;
   node[0] = (x*c-z*s)*r;
@@ -192,9 +203,24 @@ window.mountHoldingPlanet = function (canvas) {
     });
     arc(82,"#d8ecff82");
     orbit(true);
-    for (const {row,sites,values} of terrain) {
-      if(row.index)continue;
+    // Reuse this frame's marker for both the quote and the incoming comet.
+    for (const {row,sites,values,from} of terrain) {
       const p=vertices[sites[1]];
+      const price=row.price+(from-row.price)*blend;
+      project(p.node,quotePoint(points,sites,row,price),offset(price,row.base),c,s);
+      p.u=p.node[0]*82/72;
+      p.v=p.node[1]*82/72;
+      p.depth=p.node[2];
+      if(row.index){
+        ctx.save();
+        ctx.globalAlpha=.25+.75*Math.max(0,Math.min(1,.5+p.depth*2));
+        ctx.fillStyle=row.cached?"#98a5bc":"#ffdb81";
+        ctx.beginPath();
+        ctx.arc(p.u,p.v,2.8,0,tau);
+        ctx.fill();
+        ctx.restore();
+        continue;
+      }
       const important=row.weight>=.1;
       const detail=terrain.length<=30 || important;
       const color=row.cached || !values[2] ? "#bdcada" : values[2]>0 ? "#ff9ab0" : "#67e2bd";
@@ -303,7 +329,7 @@ window.mountHoldingPlanet = function (canvas) {
           r.symbol===quote.portfolio[i].symbol && r.base===quote.portfolio[i].base && !r.cached && !quote.portfolio[i].cached);
       const index=next.marketIndex;
       const rows=next.portfolio.slice().sort((a,b)=>a.symbol.localeCompare(b.symbol));
-      if(index)rows.unshift({index:true,base:Number(index.prevClose),price:Number(index.price),
+      if(index)rows.unshift({index:true,cached:!!index.isStale,base:Number(index.prevClose),price:Number(index.price),
         low:index.low>0 && Number(index.low)<=Number(index.price)?Number(index.low):null,
         high:Number(index.high)>=Number(index.price)?Number(index.high):null});
       for(const [key,at] of bursts)if(time-at>1.25)bursts.delete(key);
@@ -318,6 +344,10 @@ window.mountHoldingPlanet = function (canvas) {
         if(prev.low && row.low && row.low<prev.low)bursts.set(row.symbol+0,time);
       }
       terrain=profile(rows,points);
+      for(const band of terrain){
+        const row=band.row, prev=lastRows.get(row.symbol);
+        band.from=same && prev?.base===row.base && !prev.cached && !row.cached ? prev.price : row.price;
+      }
       const benchmark=index && terrain[0];
       prior=heights;
       heights=relief(terrain,points);
