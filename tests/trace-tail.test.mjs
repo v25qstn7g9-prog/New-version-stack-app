@@ -77,3 +77,21 @@ test('彗星速度照能量守恆（vis-viva）：越靠近星球越快，比例
   // v² = μ(2/r − 1/a), a = 300: v(100)/v(300) = √5.
   assert.ok(Math.abs(ratio/Math.sqrt(5)-1)<.1, `ratio ${ratio}`);
 });
+
+test('彗尾很長：約星球半徑長，離子尾背向光源，塵埃尾較短',()=>{
+  const src=readFileSync(new URL('../traces.js',import.meta.url),'utf8');
+  const scope={window:{}};
+  vm.runInNewContext(src,scope);
+  const ends=[];
+  const gradient={addColorStop(){}};
+  const ctx={save(){},restore(){},beginPath(){},stroke(){},fill(){},fillRect(){},moveTo(){},quadraticCurveTo(){},ellipse(){},arc(){},
+    createLinearGradient(x0,y0,x1,y1){ends.push([x1,y1]);return gradient;},createRadialGradient(){return gradient;},lineTo(){}};
+  // Head reaches the surface point (110,20) at contact; planet radius 100.
+  scope.window.drawOrbitComet(ctx,10,20,60,60,110,20,.64,'#eeeeff',1,true,{x:200,y:20,r:100});
+  const lengths=ends.map(([x,y])=>Math.hypot(x-110,y-20));
+  const ion=Math.max(...lengths), dust=Math.min(...lengths);
+  assert.ok(ion>100 && ion<=111, `ion ${ion}`);
+  assert.ok(dust<ion*.7, `dust ${dust}`);
+  const [ix,iy]=ends[lengths.indexOf(ion)];
+  assert.ok(ix>110 && iy>20, '離子尾朝右下，背向左上的光源');
+});

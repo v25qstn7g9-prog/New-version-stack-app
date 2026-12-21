@@ -33,24 +33,107 @@ function tailDirections(vx,vy) {
   const n=Math.hypot(dx,dy)||1;
   return {ion:[...ANTI_SUN],dust:[dx/n,dy/n]};
 }
-function tails(ctx,x,y,vx,vy,length,color,alpha) {
-  const {ion,dust}=tailDirections(vx,vy);
-  for(const [dir,len,width,strength] of [[dust,length*.75,2.4,.45],[ion,length,1,.9]]){
-    const ex=x+dir[0]*len, ey=y+dir[1]*len;
-    const nx=-dir[1]*width, ny=dir[0]*width;
-    const fade=ctx.createLinearGradient(x,y,ex,ey);
-    fade.addColorStop(0,'#f0faff');
-    fade.addColorStop(.35,color+'80');
-    fade.addColorStop(1,color+'00');
-    ctx.globalAlpha=alpha*strength;
-    ctx.fillStyle=fade;
-    ctx.beginPath();
-    ctx.moveTo(x+nx*.35,y+ny*.35);
-    ctx.lineTo(ex+nx,ey+ny);
-    ctx.lineTo(ex-nx,ey-ny);
-    ctx.lineTo(x-nx*.35,y-ny*.35);
-    ctx.fill();
+// Tails and head glows come from small sprites drawn once: a phone redraws
+// dozens of comets every frame, and building gradients each time is costly.
+// Outside a browser (tests) the same shapes are drawn with gradients.
+const sprites=new Map();
+function sprite(kind,color='') {
+  const key=kind+color;
+  if(sprites.has(key))return sprites.get(key);
+  const round=kind==='glow', w=round?64:128, h=round?64:32;
+  const canvas=typeof OffscreenCanvas!=='undefined' ? new OffscreenCanvas(w,h)
+    : typeof document!=='undefined' ? Object.assign(document.createElement('canvas'),{width:w,height:h}) : null;
+  const g=canvas?.getContext?.('2d');
+  if(!g){sprites.set(key,null);return null;}
+  if(round){
+    const glow=g.createRadialGradient(32,32,0,32,32,32);
+    glow.addColorStop(0,'#fff');
+    glow.addColorStop(.22,color+'ae');
+    glow.addColorStop(1,color+'00');
+    g.fillStyle=glow;
+    g.fillRect(0,0,64,64);
+  } else {
+    // The tail runs along +x from the head at x = 0 and widens as it fades.
+    const ion=kind==='ion';
+    const fade=g.createLinearGradient(0,0,128,0);
+    fade.addColorStop(0,ion ? '#f2faffff' : '#fffaf0ff');
+    fade.addColorStop(.25,ion ? '#8fcbffcc' : '#fff0d6aa');
+    fade.addColorStop(1,ion ? '#5aa8ff00' : '#ffe6c000');
+    g.fillStyle=fade;
+    const head=ion ? 2 : 4, tail=ion ? 7 : 16;
+    g.beginPath();
+    g.moveTo(0,16-head);
+    g.lineTo(128,16-tail);
+    g.lineTo(128,16+tail);
+    g.lineTo(0,16+head);
+    g.fill();
   }
+  sprites.set(key,canvas);
+  return canvas;
+}
+function headGlow(ctx,x,y,radius,color) {
+  const image=sprite('glow',color);
+  if(image){ctx.drawImage(image,x-radius,y-radius,radius*2,radius*2);return;}
+  const glow=ctx.createRadialGradient(x,y,0,x,y,radius);
+  glow.addColorStop(0,'#fff');
+  glow.addColorStop(.22,color+'ae');
+  glow.addColorStop(1,color+'00');
+  ctx.fillStyle=glow;
+  ctx.fillRect(x-radius,y-radius,radius*2,radius*2);
+}
+// Real comets carry two tails: a straight, bluish ion tail blown directly
+// away from the star, and a wider, shorter, whitish dust tail that curves
+// back toward the path the comet came along.
+function dustPoint(x,y,dust,back,length,t) {
+  const bend=.35*t*t;
+  return [x+length*(dust[0]*t+(back[0]-dust[0])*bend),y+length*(dust[1]*t+(back[1]-dust[1])*bend)];
+}
+function tails(ctx,x,y,vx,vy,length,alpha) {
+  const {ion,dust}=tailDirections(vx,vy);
+  const speed=Math.hypot(vx,vy)||1, back=[-vx/speed,-vy/speed];
+  const dustLength=length*.55;
+  const ionImage=sprite('ion'), dustImage=sprite('dust');
+  if(!ionImage || !dustImage){
+    for(const [dir,len,width,strength,color] of [[dust,dustLength,length*.12,.5,'#ffe6c0'],[ion,length,length*.05,.9,'#8fcbff']]){
+      const ex=x+dir[0]*len, ey=y+dir[1]*len;
+      const nx=-dir[1]*width, ny=dir[0]*width;
+      const fade=ctx.createLinearGradient(x,y,ex,ey);
+      fade.addColorStop(0,'#f0faff');
+      fade.addColorStop(.3,color+'99');
+      fade.addColorStop(1,color+'00');
+      ctx.globalAlpha=alpha*strength;
+      ctx.fillStyle=fade;
+      ctx.beginPath();
+      ctx.moveTo(x+nx*.25,y+ny*.25);
+      ctx.lineTo(ex+nx,ey+ny);
+      ctx.lineTo(ex-nx,ey-ny);
+      ctx.lineTo(x-nx*.25,y-ny*.25);
+      ctx.fill();
+    }
+    return;
+  }
+  // Dust: four sprite slices along the curve.
+  ctx.globalAlpha=alpha*.5;
+  const width=Math.max(4,dustLength*.4);
+  for(let k=0;k<4;k++){
+    const [ax,ay]=dustPoint(x,y,dust,back,dustLength,k/4);
+    const [bx,by]=dustPoint(x,y,dust,back,dustLength,(k+1)/4);
+    const span=Math.hypot(bx-ax,by-ay);
+    if(!span)continue;
+    ctx.save();
+    ctx.translate(ax,ay);
+    ctx.rotate(Math.atan2(by-ay,bx-ax));
+    ctx.drawImage(dustImage,k*32,0,32,32,0,-width/2,span+.5,width);
+    ctx.restore();
+  }
+  // Ion: one straight sprite.
+  ctx.globalAlpha=alpha*.9;
+  ctx.save();
+  ctx.translate(x,y);
+  ctx.rotate(Math.atan2(ion[1],ion[0]));
+  const ionWidth=Math.max(3,length*.12);
+  ctx.drawImage(ionImage,0,-ionWidth/2,length,ionWidth);
+  ctx.restore();
 }
 // Free fall toward the planet. Energy conservation (vis-viva) gives the
 // speed along the path, v² = μ(2/r − 1/a), with r measured from the planet's
@@ -104,7 +187,9 @@ function anchoredComet(ctx, sx, sy, cx, cy, u, v, phase, color, opacity, body) {
   ctx.quadraticCurveTo(controlX, controlY, x, y);
   ctx.stroke();
   const [vx, vy] = velocity(sx, sy, cx, cy, u, v, head);
-  if (brightness > 0.01) tails(ctx, x, y, vx, vy, 12 + 22 * progress, color, brightness);
+  // A long tail, about the planet's size, that brightens as the comet heats up.
+  const tailLength = body ? body.r * 1.1 * (0.6 + 0.4 * progress) : 12 + 22 * progress;
+  if (brightness > 0.01) tails(ctx, x, y, vx, vy, tailLength, brightness);
 
   const cooling = (1 - impact) ** 1.5;
   const flash = Math.min(1, impact * 10) * cooling;
@@ -112,12 +197,7 @@ function anchoredComet(ctx, sx, sy, cx, cy, u, v, phase, color, opacity, body) {
   const radius = 5 + 7 * atmosphericGlow + 21 * impact;
   const glowIntensity = fadeIn * (0.55 + 0.45 * atmosphericGlow) * cooling;
   ctx.globalAlpha = opacity * Math.min(1, glowIntensity + flash * 0.35);
-  const glow = ctx.createRadialGradient(x, y, 0, x, y, radius);
-  glow.addColorStop(0, '#fff');
-  glow.addColorStop(0.22, color + 'ae');
-  glow.addColorStop(1, color + '00');
-  ctx.fillStyle = glow;
-  ctx.fillRect(x - radius, y - radius, radius * 2, radius * 2);
+  headGlow(ctx, x, y, radius, color);
 
   if (impact > 0) {
     ctx.globalAlpha = opacity * flash;
@@ -163,7 +243,7 @@ function comet(ctx,sx,sy,cx,cy,u,v,phase,color,opacity,anchored=false,body=null)
   ctx.lineTo(x,y);
   ctx.stroke();
   const [vx,vy]=velocity(sx,sy,cx,cy,u,v,head);
-  tails(ctx,x,y,vx,vy,16,color,alpha);
+  tails(ctx,x,y,vx,vy,body ? body.r*.6 : 16,alpha);
   ctx.globalAlpha=alpha;
   ctx.fillStyle='#fff';
   ctx.beginPath();
