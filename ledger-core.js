@@ -96,7 +96,8 @@
       }
       const key=market==='TW'?'twValue':'usValue';
       const reason=missing.length?'missing_quote':'missing_fx';
-      if(record&&validYmd(record.date)&&fin(record[key]))return {market,mode:'record',valueNtd:Math.round(Number(record[key])),missing,reason,recordDate:record.date};
+      // A historic zero predates the current position or represents missing data.
+      if(record&&validYmd(record.date)&&pos(record[key]))return {market,mode:'record',valueNtd:Math.round(Number(record[key])),missing,reason,recordDate:record.date};
       return {market,mode:'unknown',valueNtd:null,missing,reason};
     };
     const tw=part('TW'),us=part('US');

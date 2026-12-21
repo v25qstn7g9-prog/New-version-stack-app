@@ -176,7 +176,7 @@ test("progress rows allow labels to wrap while values retain right alignment", (
 });
 
 test("changed assets have updated cache keys and preserve stylesheet order", () => {
-  for (const [asset, version] of [["app.js", "32"], ["traces.js", "13"], ["traces.css", "2"], ["holding-planet.js", "15"], ["holding-planet.css", "7"], ["tw.css", "8"], ["forma-ledger.css", "3"], ["forma-plain.css", "12"], ["forma-hero.css", "3"], ["clean.css", "ui-v21-6"]]) {
+  for (const [asset, version] of [["app.js", "33"], ["traces.js", "13"], ["traces.css", "2"], ["holding-planet.js", "15"], ["holding-planet.css", "7"], ["tw.css", "8"], ["forma-ledger.css", "3"], ["forma-plain.css", "12"], ["forma-hero.css", "3"], ["clean.css", "ui-v21-6"]]) {
     assert.ok(html.includes(`/${asset}?v=${version}"`), asset);
   }
   const sheets = ["clean.css", "tw.css", "forma-hero.css", "forma-ledger.css", "forma-plain.css"].map((name) => html.indexOf(`href="/${name}?v=`));
@@ -208,7 +208,7 @@ const DASHBOARD_STUBS = [
   "ResponsiveContainer", "AreaChart", "Area", "CartesianGrid", "XAxis", "YAxis", "Tooltip", "ReferenceLine", "pickEvenTimeTicks", "formatTickDate",
 ];
 
-const renderDashboard = (props, { english = false, hidden = false } = {}) => {
+const renderDashboard = (props, { english = false, hidden = false, returnsOpen = false } = {}) => {
   const Babel = createRequire(import.meta.url)("@babel/standalone");
   const parts = [
     block(jsx, "const COLORS = {"), block(jsx, "const UI_EN = {"), block(jsx, "const CHART_RANGES = [", "\n];\n"),
@@ -220,8 +220,9 @@ const renderDashboard = (props, { english = false, hidden = false } = {}) => {
   const code = Babel.transform(parts.join("\n"), { presets: ["react"] }).code;
   const Fragment = Symbol("Fragment");
   const React = { Fragment, createElement: (type, p, ...children) => ({ type, props: { ...(p || {}), children } }) };
+  let stateIndex = 0;
   const hooks = {
-    useState: (init) => [typeof init === "function" ? init() : init, () => {}],
+    useState: (init) => [stateIndex++ === 0 && returnsOpen ? true : typeof init === "function" ? init() : init, () => {}],
     useMemo: (fn) => fn(), useCallback: (fn) => fn, useRef: (v) => ({ current: v }), useEffect: () => {}, useLayoutEffect: () => {},
   };
   const stubCalls = [];
@@ -427,4 +428,57 @@ test("範例：總覽顯示到小數第二位，接近平盤不顯示正負零",
     const shown = renderDashboard(dashProps({ dailyChange: Math.sign(pct) * 0.4, dailyChangePct: pct })).heroText;
     assert.match(shown, /今日損益 0 0[.]00%/);
   }
+});
+
+test("hero does not show a partial total, unrealized loss, or target progress with missing holdings data", () => {
+  const r = renderDashboard(dashProps({
+    totalToday: 10000, currentTwValue: 10000, currentUsValue: 0, capitalGain: -20000,
+    showUsFields: true, showGoal: true, goal: { targetAmount: 40000 },
+    ledger: { status: "unknown", tw: { mode: "live" }, us: { mode: "unknown" } },
+    ledgerChange: { comparable: false },
+  }), { returnsOpen: true });
+  assert.match(r.heroText, /持股總市值.*未知/);
+  assert.match(r.heroText, /未實現損益 —/);
+  assert.match(r.heroText, /美股資產 未知/);
+  assert.doesNotMatch(r.heroText, /美股資產 NT\$ 0|20,000|50,000|25\.0%|距目標/);
+  const performance = r.stubCalls.find(([n]) => n === "PortfolioPerformanceCard")?.[1];
+  // The stubbed parent is collapsed in this renderer; the hero assertion above
+  // verifies the values the user sees without opening another card.
+  if (performance) assert.equal(performance.capitalGain, null);
+});
+
+test("dated fallback totals remain visible only as an estimate without current performance", () => {
+  for (const status of ["partial", "fallback"]) {
+    const r = renderDashboard(dashProps({
+      totalToday: 23345, capitalGain: 8000, totalReturn: 17000, ytdGain: 9000,
+      showGoal: true, goal: { targetAmount: 40000 },
+      ledger: { status, asOf: { recordDate: "2026-12-18" } },
+      ledgerChange: { comparable: false, reason: "partial" },
+    }), { returnsOpen: true });
+    assert.match(r.heroText, /參考估值（每日紀錄 2026-12-18）.*NT\$ 23,345/, status);
+    assert.match(r.heroText, /未實現損益 —/, status);
+    assert.doesNotMatch(r.heroText, /全部持股合計|8,000|17,000|距目標/, status);
+  }
+});
+
+test("mixed quote dates label the estimate and suppress current P&L", () => {
+  const r = renderDashboard(dashProps({
+    totalToday: 23345, capitalGain: 8000,
+    ledger: { status: "stale", flags: { mixedDates: true } },
+    ledgerChange: { comparable: false, reason: "mixed_dates" },
+  }));
+  assert.match(r.heroText, /參考估值（報價日期不一致）.*NT\$ 23,345/);
+  assert.match(r.heroText, /未實現損益 —/);
+  assert.doesNotMatch(r.heroText, /8,000/);
+});
+
+test("stale FX or quotes show a labeled estimate without current performance", () => {
+  const r = renderDashboard(dashProps({
+    totalToday: 23345, capitalGain: 8000,
+    ledger: { status: "stale", flags: { stale: true, mixedDates: false } },
+    ledgerChange: { comparable: true },
+  }));
+  assert.match(r.heroText, /參考估值（報價或匯率非最新）.*NT\$ 23,345/);
+  assert.match(r.heroText, /未實現損益 —/);
+  assert.doesNotMatch(r.heroText, /8,000|1,234/);
 });

@@ -70,3 +70,58 @@ test('liveIsCurrent rejects a quote more than 10 minutes old while open', () => 
   assert.equal(liveIsCurrent(now - 9 * 60e3, win, now), true);
   assert.equal(liveIsCurrent(now - 11 * 60e3, win, now), false);
 });
+
+test('TAIFEX holiday eve night follows the next exchange business day, not the next weekday', async () => {
+  for (const [now, date] of [
+    ['2026-12-24T15:00:00+08:00', '2026/12/28'],
+    ['2026-12-25T02:00:00+08:00', '2026/12/28'],
+    ['2026-12-31T15:00:00+08:00', '2027/01/04'],
+    ['2027-01-01T04:59:00+08:00', '2027/01/04'],
+    ['2026-12-18T16:00:00+08:00', '2026/12/21'],
+    ['2027-02-01T16:00:00+08:00', '2027/02/11'],
+    ['2026-07-09T16:00:00+08:00', '2026/07/13'],
+  ]) {
+    const { fn } = fakeFetch({ live: yahoo(now) });
+    const body = await (await tx({ now: at(now), fetchImpl: fn })).json();
+    assert.deepEqual([body.session, body.marketOpen, body.sessionTradeDate], ['after_hours', true, date], now);
+  }
+});
+
+test('holidays do not open day or night sessions, and fallback skips their reports', async () => {
+  for (const [holiday, prior] of [['2026-12-25', '2026/12/24'], ['2027-01-01', '2026/12/31']]) {
+    for (const time of ['05:00:00', '10:00:00', '15:00:00', '16:00:00']) {
+      const now = holiday + 'T' + time + '+08:00';
+      const { fn, asked } = fakeFetch({ live: yahoo(now), reports: { [prior]: report(38000) } });
+      const body = await (await tx({ now: at(now), fetchImpl: fn })).json();
+      assert.deepEqual([body.session, body.marketOpen, body.live, body.stale, body.queryDate], ['holiday', false, false, true, prior], now);
+      assert.deepEqual(asked, [prior], now);
+    }
+  }
+  const reopen = '2026-12-28T08:45:00+08:00';
+  const { fn } = fakeFetch({ live: yahoo(reopen) });
+  const live = await (await tx({ now: at(reopen), fetchImpl: fn })).json();
+  assert.deepEqual([live.session, live.marketOpen, live.sessionTradeDate], ['regular', true, '2026/12/28']);
+});
+
+test('outside published calendar years the endpoint does not infer market open', async () => {
+  const now = '2028-01-03T10:00:00+08:00';
+  const { fn, asked } = fakeFetch({ live: yahoo(now) });
+  const res = await tx({ now: at(now), fetchImpl: fn });
+  const body = await res.json();
+  assert.equal(res.status, 503);
+  assert.deepEqual([body.ok, body.marketOpen, body.sessionTradeDate, body.session], [false, null, null, 'calendar_unknown']);
+  assert.deepEqual(asked, []);
+});
+
+test('holiday-adjusted near-month expiry stays on the contract that settles on the postponed day', async () => {
+  for (const [time, settleDate, following, expiry] of [
+    ['2026-02-11T16:00:00+08:00', '2026/02/23', '2026-02-24', '202602'],
+    ['2027-09-14T16:00:00+08:00', '2027/09/16', '2027-09-17', '202709'],
+  ]) {
+    const { fn } = fakeFetch({ live: yahoo(time) });
+    const body = await (await tx({ now: at(time), fetchImpl: fn })).json();
+    assert.equal(body.queryDate, settleDate);
+    assert.equal(body.quote.expiry, expiry);
+    assert.notEqual(nearExpiry(at(following+'T00:00:00+08:00')), expiry);
+  }
+});

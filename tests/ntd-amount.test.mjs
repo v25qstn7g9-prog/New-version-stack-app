@@ -41,7 +41,7 @@ test('non-numbers do not throw', () => {
 test('wiring: live rows use it with nowrap, and the summary lines are integers', () => {
   assert.ok(html.includes('const a = ntdAmount(r.value, UI_SHOW_ENGLISH);'));
   assert.ok(html.includes('whitespace-nowrap" data-live-amount'));
-  assert.ok(html.includes('NT$ {maskAmt(formatNtdPrice(twLiveValue, 0))}'));
-  assert.ok(html.includes('NT$ {maskAmt(formatNtdPrice(totalValue, 0))}'));
+  assert.ok(html.includes('twLiveValue == null ? uiText("未知") : `NT$ ${maskAmt(formatNtdPrice(twLiveValue, 0))}`'));
+  assert.ok(html.includes('totalValue == null ? uiText("未知") : `NT$ ${maskAmt(formatNtdPrice(totalValue, 0))}`'));
   assert.ok(!html.includes('NT$ {formatNtdPrice(r.value, 1)}'), 'per-row market value must not show decimals');
 });

@@ -146,3 +146,55 @@ test('US quotes convert displayed prices to TWD but portfolio value is converted
  assert.equal(c.rows[0].value,12800);assert.equal(c.display(c.rows[0],c.rows[0].price),6400);
  assert.equal(c.display(c.rows[0],c.rows[0].prevClose),6080);assert.equal(c.display(c.rows[0],c.rows[0].chg),320);
 });
+
+test('live detail: missing USD/TWD is not zero and missing Taiwan quotes cannot form an index comparison',async()=>{
+ await import('../ledger-core.js');
+ const panel=html.indexOf('function LivePricePanel(');
+ const start=html.indexOf('  const rows = activeHoldings.map(',panel),end=html.indexOf('  const todayKeyForSpark =',start);
+ const at='2026-12-21T13:30:00+08:00';
+ const q=(price,prevClose)=>({price,prevClose,asOfDate:at});
+ const base={
+   activeHoldings:[{symbol:'0050',current:100},{symbol:'00878',current:10},{symbol:'VOO',current:1}],
+   live:{'0050':q(100,99)},failedSymbols:[],
+   usLive:{totalNtd:null,state:{fx:null,failed:['USD/TWD'],quotes:{VOO:q(500,490)}}},
+   marketIndex:q(120,118),ledger:null,ZinfLedger:globalThis.ZinfLedger,yesterdayTwValue:12000,yesterdayUsValue:16000,
+   isNonTradingDay:()=>false,taipeiDateKey:()=>'2026-12-21',todayStr:()=>'2026-12-21',
+ };
+ const results=(over={})=>{
+   const c=vm.createContext({...base,...over});
+   const calc=html.slice(html.indexOf('function quoteDayChange('),html.indexOf('function changeLabelDate('));
+   vm.runInContext(html.slice(a,b)+calc+html.slice(start,end)+'this.out=[twLiveValue,usLiveValue,totalValue,vsMarketPct,rowDay?.change??null]',c);
+   return Array.from(c.out);
+ };
+ assert.deepEqual(results(),[null,null,10000,null,null]);
+ const allTw={'0050':q(100,99),'00878':q(200,190)};
+ assert.deepEqual(results({live:allTw}).slice(0,3),[12000,null,12000]);
+ const allUs={totalNtd:16000,state:{fx:32,failed:[],quotes:{VOO:q(500,490)}}};
+ const complete=results({live:allTw,usLive:allUs});
+ assert.deepEqual(complete.slice(0,3),[12000,16000,28000]);
+ assert.ok(Number.isFinite(complete[3]));
+ assert.equal(complete[4],520);
+ const panelText=html.slice(panel,html.indexOf('function mergeUsQuoteSnapshot(',panel));
+ assert.match(panelText,/\{rowDay && \(\(\) => \{/,'no comparison to a full historical value from a partial total');
+});
+
+test('live US valuation requires one valid New York market date, independently of the Taiwan date', async () => {
+ await import('../ledger-core.js');
+ const panel=html.indexOf('function LivePricePanel('), start=html.indexOf('  const rows = activeHoldings.map(',panel), end=html.indexOf('  const todayKeyForSpark =',start);
+ const old='2026-12-17T16:00:00-05:00', usDate='2026-12-18T16:00:00-05:00', twDate='2026-12-21T13:30:00+08:00';
+ const q=(asOfDate)=>({price:100,prevClose:99,asOfDate});
+ const base={activeHoldings:[{symbol:'0050',current:100},{symbol:'VOO',current:1},{symbol:'QQQ',current:1}],
+   live:{'0050':q(twDate)},failedSymbols:[], marketIndex:q(twDate),
+   isNonTradingDay:()=>false,taipeiDateKey:()=>'2026-12-21',todayStr:()=>'2026-12-21',ZinfLedger:globalThis.ZinfLedger};
+ const get=(second, ledger=null)=>{
+   const c=vm.createContext({...base,ledger,usLive:{totalNtd:6400,state:{fx:32,failed:[],quotes:{VOO:q(usDate),QQQ:q(second)}}}});
+   const calc=html.slice(html.indexOf('function quoteDayChange('),html.indexOf('function changeLabelDate('));
+   vm.runInContext(html.slice(a,b)+calc+html.slice(start,end)+'this.out=[quoteComplete,rowDay?.change??null]',c);
+   return Array.from(c.out);
+ };
+ assert.deepEqual(get(old),[false,null]);
+ assert.deepEqual(get('invalid'),[false,null]);
+ // Two UTC dates may still be the same New York date; neither is the Taiwan date.
+ assert.deepEqual(get('2026-12-19T00:01:00Z'),[true,164]);
+ assert.deepEqual(get(usDate,{fx:{stale:true}}),[false,null]);
+});

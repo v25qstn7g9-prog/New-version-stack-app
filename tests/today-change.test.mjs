@@ -27,10 +27,10 @@ test("no answer (falls back to the daily record) when a holding has no price, no
   assert.equal(quoteDayChange([{ price: 10, prevClose: 9, shares: 1, rate: 0 }]), null);
 });
 
-test("the overview total and the price card both use it on trading days; holidays and pre-open keep the record comparison", () => {
+test("the overview keeps its record comparison; the live panel compares only complete comparable quotes", () => {
   assert.match(src, /const dailyChange = quoteDay \? Math\.round\(quoteDay\.change\) : totalPrev != null \? totalToday - totalPrev : 0;/);
   assert.match(src, /if \(isNonTradingDay\(\)\) return null;/);
   assert.match(src, /taipeiDateKey\(new Date\(t\)\) !== today\) return null;/, "only today's quotes");
-  assert.match(src, /const diff = rowDay \? rowDay\.change : totalValue - recBase;/);
-  assert.match(src, /const portfolioDayPct = twRowDay \? twRowDay\.pct : yesterdayTwValue/);
+  assert.match(src, /\{rowDay && \(\(\) => \{\s*const diff = rowDay\.change, diffPct = rowDay\.pct;/);
+  assert.match(src, /const vsMarketPct = twRowDay && indexPrevCloseOk/);
 });
