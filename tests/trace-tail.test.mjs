@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 
-test('軌跡線從卡片出發，光頭沿弧加速，到達後整條淡出',()=>{
+test('流光沿弧前進，無固定實線，接觸地表後淡出',()=>{
   const src=readFileSync(new URL('../traces.js',import.meta.url),'utf8');
   const scope={window:{}};
   vm.runInNewContext(src,scope);
@@ -14,13 +14,13 @@ test('軌跡線從卡片出發，光頭沿弧加速，到達後整條淡出',()=
       createLinearGradient(){return gradient;},
       createRadialGradient(x,y){heads.push([x,y,this.globalAlpha]);return gradient;},
       moveTo(x,y){starts.push([x,y]);},
-      lineTo(){},quadraticCurveTo(){},
+      lineTo(){},quadraticCurveTo(){assert.fail("不可畫固定引線");},
       ellipse(x,y,r){rings.push([x,y,r]);}};
     scope.window.drawOrbitComet(ctx,10,20,60,60,110,20,phase,'#eeeeff',1,true,{x:90,y:20,r:100},.5,.5,surfaceRadius);
     return {starts,heads,rings};
   }
   const early=frame(.16), middle=frame(.32), late=frame(.48), contact=frame(.64), impact=frame(.82);
-  for(const frame of [early,middle,late,contact,impact]) assert.deepEqual(frame.starts[0],[10,20]);
+
   assert.ok(middle.heads[0][0]>early.heads[0][0] && late.heads[0][0]>middle.heads[0][0]);
   assert.equal(late.rings.length,0);
   assert.equal(frame(.82,0).rings.length,0, '離球軌道上的標記沒有撞擊環');
@@ -43,7 +43,7 @@ test('彗尾背向光源，與飛行方向無關；撞擊碎屑往前方噴',()=
   assert.ok(left.dust[0]>0, '塵埃尾偏向來的方向');
   const dots=[];
   const gradient={addColorStop(){}};
-  const ctx={save(){},restore(){},beginPath(){},stroke(){},fill(){},fillRect(){},moveTo(){},lineTo(){},quadraticCurveTo(){},ellipse(){},
+  const ctx={save(){},restore(){},beginPath(){},stroke(){},fill(){},fillRect(){},moveTo(){},lineTo(){},quadraticCurveTo(){assert.fail("不可畫固定引線");},ellipse(){},
     createLinearGradient(){return gradient;},createRadialGradient(){return gradient;},
     arc(x,y){dots.push([x,y]);}};
   scope.window.drawOrbitComet(ctx,10,20,60,60,110,20,.82,'#eeeeff',1,true,{x:200,y:20,r:100},.5,.5,100);
@@ -87,7 +87,7 @@ test('彗尾很長：約星球半徑長，離子尾背向光源，塵埃尾較�
   vm.runInNewContext(src,scope);
   const ends=[];
   const gradient={addColorStop(){}};
-  const ctx={save(){},restore(){},beginPath(){},stroke(){},fill(){},fillRect(){},moveTo(){},quadraticCurveTo(){},ellipse(){},arc(){},
+  const ctx={save(){},restore(){},beginPath(){},stroke(){},fill(){},fillRect(){},moveTo(){},quadraticCurveTo(){assert.fail("不可畫固定引線");},ellipse(){},arc(){},
     createLinearGradient(x0,y0,x1,y1){ends.push([x1,y1]);return gradient;},createRadialGradient(){return gradient;},lineTo(){}};
   // Head reaches the surface point (110,20) at contact; planet radius 100.
   scope.window.drawOrbitComet(ctx,10,20,60,60,110,20,.64,'#eeeeff',1,true,{x:200,y:20,r:100});
@@ -106,7 +106,7 @@ test('彗星大小：依對數規模放大光頭與彗尾，沒有規模的用�
   function measure(size){
     const radii=[], ends=[];
     const gradient={addColorStop(){}};
-    const ctx={save(){},restore(){},beginPath(){},stroke(){},fill(){},fillRect(){},moveTo(){},lineTo(){},quadraticCurveTo(){},ellipse(){},arc(){},
+    const ctx={save(){},restore(){},beginPath(){},stroke(){},fill(){},fillRect(){},moveTo(){},lineTo(){},quadraticCurveTo(){assert.fail("不可畫固定引線");},ellipse(){},arc(){},
       createLinearGradient(x0,y0,x1,y1){ends.push(Math.hypot(x1-110,y1-20));return gradient;},
       createRadialGradient(x,y,r0,x1,y1,r){radii.push(r);return gradient;}};
     scope.window.drawOrbitComet(ctx,10,20,60,60,110,20,.64,'#eeeeff',1,true,{x:200,y:20,r:100},size);
@@ -126,7 +126,7 @@ test('今天動得越大，彗星越亮、彗尾越長',()=>{
   function measure(activity){
     const alphas=[], ends=[];
     const gradient={addColorStop(){}};
-    const ctx={save(){},restore(){},beginPath(){},stroke(){},fill(){},fillRect(){},moveTo(){},lineTo(){},quadraticCurveTo(){},ellipse(){},arc(){},
+    const ctx={save(){},restore(){},beginPath(){},stroke(){},fill(){},fillRect(){},moveTo(){},lineTo(){},quadraticCurveTo(){assert.fail("不可畫固定引線");},ellipse(){},arc(){},
       createLinearGradient(x0,y0,x1,y1){ends.push(Math.hypot(x1-110,y1-20));return gradient;},
       createRadialGradient(){alphas.push(this.globalAlpha);return gradient;}};
     scope.window.drawOrbitComet(ctx,10,20,60,60,110,20,.64,'#eeeeff',1,true,{x:200,y:20,r:100},.5,activity);
@@ -151,4 +151,40 @@ test('遠方太陽使離子尾平行，塵埃尾仍依飛行方向彎曲',()=>{
   assert.ok(Math.abs(angle(a.dust)-angle(b.dust))>20, '飛行方向不同，塵埃尾彎向不同');
   const away=tail(...a.ion);
   assert.deepEqual([...away.dust],[...away.ion]);
+});
+
+const {entry,advance}=vm.runInNewContext(readFileSync(new URL('../traces.js',import.meta.url),'utf8')
+  .split('window.drawOrbitComet')[0]+'return {entry,advance};})();');
+const fall=(f,size=.5,start=3,R=100)=>entry(start*R,0,(start+.5)*R/2,0,.5*R,0,{x:0,y:0,r:R},R,size,f);
+
+test('兩端共用重力時間尺度，縮放不改變飛行時間，長程需要更多時間',()=>{
+  assert.ok(fall(1,.5,4).duration>fall(1,.5,2).duration);
+  assert.ok(fall(.7).speed>fall(.2).speed);
+  for(const R of [48,240,420]){
+    const x=fall(.6,.5,3,R);
+    assert.ok(Math.abs(x.duration-fall(.6).duration)<1e-9);
+    assert.ok(Math.abs(x.head-fall(.6).head)<1e-9);
+  }
+});
+
+test('大氣燒蝕減少質量，小彗核消散，大彗核依剩餘動能撞擊',()=>{
+  assert.equal(fall(.999).energy,0);
+  assert.equal(fall(1,0).remaining,0);
+  assert.equal(fall(1,0).contact,false);
+  assert.equal(fall(1,0).energy,0);
+  const large=fall(1,1);
+  assert.ok(large.mass<fall(0,1).mass);
+  assert.equal(large.energy,.5*large.mass*large.speed**2);
+  assert.ok(large.energy>fall(1).energy);
+  assert.ok(large.incidence>0 && large.incidence<=1);
+});
+
+test('不同更新率下抵達時間一致，變更距離不會跳回起點',()=>{
+  for(const fps of [30,60,120]){
+    const clock={dt:1/fps,phase:0};
+    for(let i=0;i<fps;i++)advance(clock,2);
+    assert.ok(Math.abs(clock.phase-.32)<1e-9);
+    advance(clock,4);
+    assert.ok(clock.phase>.32 && clock.phase<.33);
+  }
 });

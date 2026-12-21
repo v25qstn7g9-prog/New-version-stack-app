@@ -388,7 +388,9 @@ window.mountHoldingPlanet = function (canvas) {
       }
     }
     for(const [key,flight] of flights) {
-      const phase=(time*.40+flight.phase)%1;
+      const dt=Math.max(0,time-(flight.at ?? time));
+      flight.at=time;
+      const phase=flight.phase=(flight.phase+dt/(flight.period ?? 2.5))%1;
       if(flight.last!=null && phase<flight.last) {
         flight.mark=flight.next;
         if(!flight.mark){flights.delete(key);continue;}
@@ -403,6 +405,7 @@ window.mountHoldingPlanet = function (canvas) {
       const facing=v*v*(3-2*v);
       if(!facing)continue;
       const cx=(sx+x)/2+(sx>0?18:-18),cy=sy*.68+y*.32;
+      flight.period=1.23*window.orbitSparkDuration(sx,sy,cx,cy,x,y,PLANET);
       window.drawOrbitComet(ctx,sx,sy,cx,cy,x,y,phase,mark.color,facing*.70,false,mark.core ? null : PLANET);
     }
   }

@@ -1,7 +1,9 @@
 // One coordinate system for the card edges and the rotating mesh.
 // Layout is measured only after a size or quote-label change.
 (() => {
-const COMET_CYCLE_SECONDS = 3.125;
+// Both apps use the same launch speed and GM in planet-radius units.
+const TIME_SCALE=.92;
+const AFTERGLOW=1.125;
 const CONTACT_PHASE = 0.64;
 
 function phaseOffset(id) {
@@ -167,74 +169,171 @@ function gravityHead(sx,sy,cx,cy,x,y,body,f) {
   return (i - 1 + (target - times[i - 1]) / span) / GRAVITY_STEPS;
 }
 
-// Lift the screen-space arc in camera depth. Its clearance falls to zero
-// at the quote's local terrain radius, so crossing the visible disk alone
-// cannot trigger the burst. Orbit markers do not provide a surface radius.
-function touchesSurface(body, x, y, surfaceRadius, pathProgress) {
-  if (!body || !(surfaceRadius > 0)) return false;
-  const planar = Math.hypot(x-body.x,y-body.y);
-  const altitude = body.r * (1-pathProgress);
-  const flightRadius = surfaceRadius + altitude;
-  const depth = Math.sqrt(Math.max(0, (flightRadius-planar)*(flightRadius+planar)));
-  return Math.hypot(planar,depth) <= surfaceRadius + 1e-7;
+// Advance by elapsed time, never by absolute clock / a changing duration.
+// Rotation, resizing and new prices must not restart a flight.
+function advance(clock,duration){
+  let dt=clock.dt;
+  if(clock.phase<CONTACT_PHASE){
+    const left=(1-clock.phase/CONTACT_PHASE)*duration;
+    if(dt<left){
+      clock.phase+=dt*CONTACT_PHASE/duration;
+      return clock.phase/CONTACT_PHASE;
+    }
+    dt-=left;
+    clock.phase=CONTACT_PHASE;
+  }
+  clock.phase+=dt*(1-CONTACT_PHASE)/AFTERGLOW;
+  if(clock.phase>=1){
+    clock.phase=(clock.phase-1)*AFTERGLOW/(1-CONTACT_PHASE)*CONTACT_PHASE/duration;
+  }
+  return Math.min(1,clock.phase/CONTACT_PHASE);
 }
 
-// Fall in along a faint path that links the card to its point, speeding up
-// near the planet. On impact the debris continues downrange.
-// size: 0 to 1, already on a log scale of the money held, sets the head.
-// activity: 0 to 1 from today's move, sets brightness and tail length, the
-// way a more active comet sheds more gas and dust. Missing values use 0.5.
-function anchoredComet(ctx, sx, sy, cx, cy, u, v, phase, color, opacity, body, size = 0.5, activity = 0.5, surfaceRadius) {
+// Guided approach to a moving quote. Units: planet radii, GM=1, density=1.
+// The screen arc is constrained by the cards. Integrate work along its 3D
+// lift, not an unconstrained orbit. The atmosphere is exaggerated for display.
+const STEPS=40;
+const times=new Float64Array(STEPS+1);
+const speeds=new Float64Array(STEPS+1);
+const densities=new Float64Array(STEPS+1);
+const cores=new Float64Array(STEPS+1);
+function entry(sx,sy,cx,cy,u,v,body,surface,size,f,clock) {
+  const R=body.r, ground=surface/R;
+  const dx=(u-body.x)/R, dy=(v-body.y)/R;
+  const within=surface>0 && Math.hypot(dx,dy)<=ground+1e-7;
+  const depth=within ? Math.sqrt(Math.max(0,ground*ground-dx*dx-dy*dy)) : 0;
+  const initial=.08+.92*size;
+  let core=initial, px,py,pz,prev,incidence=0;
+  for(let i=0;i<=STEPS;i++){
+    const t=i/STEPS, q=1-t;
+    const x=(q*q*sx+2*q*t*cx+t*t*u-body.x)/R;
+    const y=(q*q*sy+2*q*t*cy+t*t*v-body.y)/R;
+    // Keep the approach above local relief until the first surface contact.
+    const shell=ground+q*.5;
+    const z=Math.max(depth+q*1.5,Math.sqrt(Math.max(0,shell*shell-x*x-y*y)));
+    const r=Math.hypot(x,y,z);
+    densities[i]=Math.exp(-Math.max(0,r-ground)/.075);
+    if(i===0) speeds[i]=1.2;
+    else {
+      const ds=Math.hypot(x-px,y-py,z-pz);
+      const density=Math.exp(-Math.max(0,(prev+r)*.5-ground)/.075);
+      // Gravitational work, quadratic drag (A/m proportional to 1/core)
+      // and heat flux proportional to density * speed^3 integrated over dt.
+      const free=Math.max(.05,speeds[i-1]**2+2*(1/r-1/prev));
+      const column=density*ds;
+      speeds[i]=Math.sqrt(free)*Math.exp(-.18*column/Math.max(.08,core));
+      core=Math.max(0,core-.85*column*free);
+      times[i]=times[i-1]+2*ds/(speeds[i-1]+speeds[i]);
+      if(i===STEPS) incidence=Math.max(0,((px-x)*x+(py-y)*y+(pz-z)*z)/(ds*r));
+    }
+    cores[i]=core;
+    px=x; py=y; pz=z; prev=r;
+  }
+  const duration=times[STEPS]*TIME_SCALE;
+  if(clock) f=advance(clock,duration);
+  const target=f*times[STEPS];
+  let i=1;
+  while(i<STEPS && times[i]<target)i++;
+  const mix=(target-times[i-1])/(times[i]-times[i-1]);
+  const head=(i-1+mix)/STEPS;
+  const remaining=cores[i-1]+mix*(cores[i]-cores[i-1]);
+  const mass=4*Math.PI/3*remaining**3;
+  const speed=speeds[i-1]+mix*(speeds[i]-speeds[i-1]);
+  const contact=within && f>=1 && remaining>0 && prev<=ground+1e-7;
+  const density=densities[i-1]+mix*(densities[i]-densities[i-1]);
+  return {head,duration,density,remaining,mass,speed,incidence,contact,depth,
+    energy:contact ? .5*mass*speed**2 : 0};
+}
+
+// Closed-form particle ages keep the same paths after dropped frames.
+// A faint wake links the card to the nucleus without stroking the curve.
+function wake(ctx,sx,sy,cx,cy,u,v,head,phase,alpha,color,length,count){
+  ctx.fillStyle=color;
+  for(let j=0;j<count;j++){
+    const age=(j/count+phase*2)%1;
+    const [x,y]=onArc(sx,sy,cx,cy,u,v,head*(1-age));
+    const drift=age*age*length*(.025+.035*(j%3));
+    ctx.globalAlpha=alpha*.58*(1-age)*Math.min(1,age*16);
+    ctx.fillRect(x+ANTI_SUN[0]*drift,y+ANTI_SUN[1]*drift,1.3,1.3);
+  }
+  for(let j=0;j<count;j++){
+    const age=(j/count+phase*(j%2?3:2))%1;
+    const dust=j%2, distance=length*(dust ? .38*age*age:age);
+    const [x,y]=onArc(sx,sy,cx,cy,u,v,head*(1-(dust ? .24:0)*age));
+    const scatter=Math.sin(j*17)*length*age*(dust ? .07:.014);
+    ctx.fillStyle=dust?'#ffe4b8':'#c0eaff';
+    ctx.globalAlpha=alpha*.75*(1-age)*Math.min(1,age*12);
+    ctx.fillRect(x+ANTI_SUN[0]*distance-scatter,y+ANTI_SUN[1]*distance+scatter,1.2,1.2);
+  }
+}
+
+function anchoredComet(ctx, sx, sy, cx, cy, u, v, phase, color, opacity, body, size = 0.5, activity = 0.5, surfaceRadius,clock) {
   const scale = 0.6 + 0.8 * Math.max(0, Math.min(1, size));
   const active = Math.max(0, Math.min(1, activity));
   opacity *= 0.55 + 0.45 * active;
-  if (phase <= 0 || phase >= 1) return;
-  const progress = Math.min(1, phase / CONTACT_PHASE);
-  const head = gravityHead(sx, sy, cx, cy, u, v, body, progress);
+
+  let progress = Math.min(1, phase / CONTACT_PHASE);
+  const flight=body && surfaceRadius>0
+    ? entry(sx,sy,cx,cy,u,v,body,surfaceRadius,(scale-.6)/.8,progress,clock) : null;
+  if(clock){
+    // Orbit-only markers have no landing surface.
+    if(!flight)advance(clock,window.orbitSparkDuration(sx,sy,cx,cy,u,v,body));
+    phase=clock.phase;
+    progress=Math.min(1,phase/CONTACT_PHASE);
+  }
+  if(phase<=0 || phase>=1)return;
+  const head=flight?.head ?? gravityHead(sx,sy,cx,cy,u,v,body,progress);
+  // A fully ablated grain disappears before landing.
+  const survival=flight ? Math.min(1,flight.remaining/.05) : 1;
+  opacity*=survival;
+  if(!opacity)return;
   const impact = Math.max(0, (phase - CONTACT_PHASE) / (1 - CONTACT_PHASE));
   const fadeIn = Math.min(1, phase * 18);
   const brightness = opacity * fadeIn * (1 - impact) ** 2;
   const [x, y] = onArc(sx, sy, cx, cy, u, v, head);
-  const controlX = sx + (cx - sx) * head;
-  const controlY = sy + (cy - sy) * head;
   ctx.save();
-  ctx.globalAlpha = brightness * 0.35;
-  ctx.strokeStyle = color;
-  ctx.lineWidth = 0.7;
-  ctx.beginPath();
-  ctx.moveTo(sx, sy);
-  ctx.quadraticCurveTo(controlX, controlY, x, y);
-  ctx.stroke();
   const [vx, vy] = velocity(sx, sy, cx, cy, u, v, head);
   // A long tail, about the planet's size, that brightens as the comet heats up.
   const tailLength = (body ? body.r * 1.1 * (0.6 + 0.4 * progress) : 12 + 22 * progress) * (0.75 + 0.25 * scale) * (0.6 + 0.7 * active);
   if (brightness > 0.01) tails(ctx, x, y, vx, vy, tailLength, brightness);
 
+  if(brightness>.01)wake(ctx,sx,sy,cx,cy,u,v,head,phase,brightness,color,tailLength,body?.crowded?8:18);
   const cooling = (1 - impact) ** 1.5;
-  const contact = touchesSurface(body, x, y, surfaceRadius, head);
-  const flash = contact ? Math.min(1, impact * 10) * cooling : 0;
-  const atmosphericGlow = progress ** 5;
-  const radius = (5 + 7 * atmosphericGlow + 21 * impact) * scale;
-  const glowIntensity = fadeIn * (0.55 + 0.45 * atmosphericGlow) * cooling;
-  ctx.globalAlpha = opacity * Math.min(1, glowIntensity + flash * 0.35);
-  headGlow(ctx, x, y, radius, color);
-
-  if (contact && impact > 0) {
-    ctx.globalAlpha = opacity * flash;
-    ctx.strokeStyle = color;
-    ctx.lineWidth = 1;
-    const spread = 3 + impact * 20;
+  const contact=flight?.contact;
+  const strength=contact ? Math.min(1,(flight.energy*flight.incidence)**.2) : 0;
+  const flash=Math.min(1,impact*10)*cooling*strength;
+  const heat=flight ? Math.min(1,flight.speed**3*flight.density) : 0;
+  const radius=(5+7*heat+21*impact*strength)*scale;
+  ctx.globalAlpha=opacity*Math.min(1,fadeIn*(.55+.45*heat)*cooling+flash*.45);
+  headGlow(ctx,x,y,radius,color);
+  if(!impact){
+    ctx.fillStyle='#fff';
+    const r=.65+(flight?.remaining ?? scale*.5);
     ctx.beginPath();
-    ctx.ellipse(x, y, spread, spread * 0.38, Math.atan2(v - cy, u - cx) + Math.PI / 2, 0, 2 * Math.PI);
+    ctx.arc(x,y,r,0,Math.PI*2);
+    ctx.fill();
+  }
+  if(contact && impact>0){
+    ctx.globalAlpha=opacity*flash;
+    ctx.strokeStyle=color;
+    ctx.lineWidth=1;
+    // Energy-dependent blast radius ~ (E t²)^1/5 projected onto the tangent plane.
+    const spread=Math.min(surfaceRadius*.38,body.r*.32*strength*impact**.4);
+    ctx.beginPath();
+    ctx.ellipse(x,y,spread,spread*Math.min(1,flight.depth*body.r/surfaceRadius),
+      Math.atan2(y-body.y,x-body.x)+Math.PI/2,0,2*Math.PI);
     ctx.stroke();
-    ctx.fillStyle = '#ecf7ff';
-    // Oblique impacts throw most ejecta forward, along the incoming path.
-    const heading = Math.atan2(v - cy, u - cx);
-    for (let i = -2; i <= 2; i++) {
-      const angle = heading + i * 0.42;
-      const distance = (11 + 3 * Math.abs(i)) * Math.sqrt(impact);
+    ctx.fillStyle='#ecf7ff';
+    const heading=Math.atan2(vy,vx);
+    for(let i=-3;i<=3;i++){
+      const angle=heading+i*(.28+.2*flight.incidence);
+      const distance=body.r*strength*(.24+.04*Math.abs(i))*impact;
+      // Ballistic height v*t - g*t²/2 along the local outward normal.
+      const lift=(.52+.035*i)*strength*impact-.55*impact*impact;
+      if(lift<0)continue;
       ctx.beginPath();
-      ctx.arc(x + Math.cos(angle) * distance, y + Math.sin(angle) * distance, 0.95 - impact * 0.5, 0, 2 * Math.PI);
+      ctx.arc(x+Math.cos(angle)*distance+(x-body.x)*lift,
+              y+Math.sin(angle)*distance+(y-body.y)*lift,1-impact*.7,0,2*Math.PI);
       ctx.fill();
     }
   }
@@ -242,9 +341,9 @@ function anchoredComet(ctx, sx, sy, cx, cy, u, v, phase, color, opacity, body, s
 }
 
 // Independent metric sparks: a short faint path, a head and anti-sun tails.
-function comet(ctx,sx,sy,cx,cy,u,v,phase,color,opacity,anchored=false,body=null,size,activity,surfaceRadius) {
+function comet(ctx,sx,sy,cx,cy,u,v,phase,color,opacity,anchored=false,body=null,size,activity,surfaceRadius,clock) {
   if (anchored) {
-    anchoredComet(ctx,sx,sy,cx,cy,u,v,phase,color,opacity,body,size,activity,surfaceRadius);
+    anchoredComet(ctx,sx,sy,cx,cy,u,v,phase,color,opacity,body,size,activity,surfaceRadius,clock);
     return;
   }
   const flight=phase*1.23;
@@ -253,15 +352,8 @@ function comet(ctx,sx,sy,cx,cy,u,v,phase,color,opacity,anchored=false,body=null,
   const envelope=Math.min(1,flight/.17,(1-flight)/.20);
   const alpha=opacity*envelope*envelope*(3-2*envelope);
   const [x,y]=onArc(sx,sy,cx,cy,u,v,head);
-  const [a,b]=onArc(sx,sy,cx,cy,u,v,Math.max(0,head-.2));
+
   ctx.save();
-  ctx.globalAlpha=alpha*.3;
-  ctx.strokeStyle=color;
-  ctx.lineWidth=.6;
-  ctx.beginPath();
-  ctx.moveTo(a,b);
-  ctx.lineTo(x,y);
-  ctx.stroke();
   const [vx,vy]=velocity(sx,sy,cx,cy,u,v,head);
   tails(ctx,x,y,vx,vy,body ? body.r*.6 : 16,alpha);
   ctx.globalAlpha=alpha;
@@ -272,6 +364,8 @@ function comet(ctx,sx,sy,cx,cy,u,v,phase,color,opacity,anchored=false,body=null,
   ctx.restore();
 }
 window.drawOrbitComet=comet;
+// Secondary marker sparks also use the local radius as their length unit.
+window.orbitSparkDuration=(sx,sy,cx,cy,u,v,body)=>entry(sx,sy,cx,cy,u,v,body,body.r,.5,1).duration;
 window.cometTailDirections=tailDirections;
 window.cometGravityHead=gravityHead;
 // planetRadius: the planet's radius as a fraction of the map canvas width.
@@ -306,17 +400,18 @@ window.createTraceMap = function(canvas, {planetRadius = 82/400} = {}) {
     if(!layout)return;
     const {x,y,size,w,h}=layout;
     ctx.clearRect(0,0,w,h);
-    const body={x,y,r:size*planetRadius};
+    const body={x,y,r:size*planetRadius,crowded:labels.length>20};
     for(const item of labels){
       const live=nodes.get(item.id);
       const want=live && !item.cached ? 1 : 0;
       let state=shown.get(item.id);
       if(!state){
         if(!want)continue;
-        state={alpha:0,at:time};
+        state={alpha:0,at:time,phase:item.phaseOffset};
         shown.set(item.id,state);
       }
       const step=Math.max(0,Math.min(.25,time-state.at))/.45;
+      state.dt=step*.45;
       state.at=time;
       state.alpha=Math.max(0,Math.min(1,state.alpha+(want ? step : -step)));
       if(live)state.p=live;
@@ -330,8 +425,8 @@ window.createTraceMap = function(canvas, {planetRadius = 82/400} = {}) {
       const cx=vertical?sx+(u-sx)*.12+bend:sx+(u-sx)*.48;
       const cy=vertical?sy+(v-sy)*.48:sy+(v-sy)*.12+bend;
       if(still)continue;
-      const phase=(time / COMET_CYCLE_SECONDS + item.phaseOffset) % 1;
-      comet(ctx,sx,sy,cx,cy,u,v,phase,color,fade*(labels.length>20 ? .68 : 1),true,body,item.size,item.activity,p[2]>=0 && p[3]>0 ? p[3]*size : undefined);
+      const phase=state.phase;
+      comet(ctx,sx,sy,cx,cy,u,v,phase,color,fade*(labels.length>20 ? .68 : 1),true,body,item.size,item.activity,p[2]>=0 && p[3]>0 ? p[3]*size : undefined,state);
     }
     ctx.globalAlpha=1;
   }
@@ -346,6 +441,7 @@ window.createTraceMap = function(canvas, {planetRadius = 82/400} = {}) {
       labels=items.map((item,i)=>{
         const card=document.createElement('div');
         card.className='trace-label';
+        card.dataset.traceId=item.id;
         card.style.setProperty('--trace-color',item.color);
         card.textContent=item.label;
         card.title=item.title||item.label;
