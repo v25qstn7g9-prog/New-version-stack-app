@@ -176,7 +176,7 @@ test("progress rows allow labels to wrap while values retain right alignment", (
 });
 
 test("changed assets have updated cache keys and preserve stylesheet order", () => {
-  for (const [asset, version] of [["app.js", "32"], ["traces.js", "11"], ["traces.css", "2"], ["holding-planet.js", "13"], ["holding-planet.css", "7"], ["tw.css", "8"], ["forma-ledger.css", "3"], ["forma-plain.css", "12"], ["forma-hero.css", "3"], ["clean.css", "ui-v21-6"]]) {
+  for (const [asset, version] of [["app.js", "32"], ["traces.js", "12"], ["traces.css", "2"], ["holding-planet.js", "14"], ["holding-planet.css", "7"], ["tw.css", "8"], ["forma-ledger.css", "3"], ["forma-plain.css", "12"], ["forma-hero.css", "3"], ["clean.css", "ui-v21-6"]]) {
     assert.ok(html.includes(`/${asset}?v=${version}"`), asset);
   }
   const sheets = ["clean.css", "tw.css", "forma-hero.css", "forma-ledger.css", "forma-plain.css"].map((name) => html.indexOf(`href="/${name}?v=`));
