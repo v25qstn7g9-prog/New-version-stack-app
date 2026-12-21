@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 
 const script = readFileSync(new URL('../holding-planet.js',import.meta.url),'utf8');
-const {profile,relief,project,hitStock}=vm.runInNewContext(script.split('window.mountHoldingPlanet')[0]+'return {profile,relief,project,hitStock};})();');
+const {profile,relief,project}=vm.runInNewContext(script.split('window.mountHoldingPlanet')[0]+'return {profile,relief,project};})();');
 const points=Array.from({length:1200},(_,i)=>{
   const y=(i+.5)/600-1, r=Math.sqrt(1-y*y), a=i*2.399963;
   return [r*Math.cos(a),y,r*Math.sin(a)];
@@ -31,10 +31,17 @@ test('連號持股分布於球體兩側，指數和各檔有獨立的低、現�
   assert.ok(Math.abs(heights[bands[0].sites[1]]-320*100/38100)<1e-5);
 });
 
-test('重疊時優先選前方光點，遠離持股時不切換',()=>{
-  const hits=[{symbol:'back',x:1,y:2,depth:-.5},{symbol:'front',x:1,y:2,depth:.5}];
-  assert.equal(hitStock(hits,1,2,22),'front');
-  assert.equal(hitStock(hits,1,26,22),null);
+test('流光由卡片中心邊緣抵達球面，背面透明且過渡連續',()=>{
+  const source=readFileSync(new URL('../traces.js',import.meta.url),'utf8');
+  const {visibility,onArc}=vm.runInNewContext(source.split('window.createTraceMap')[0]+'return {visibility,onArc};})();');
+  assert.equal(visibility(-1),0);
+  assert.equal(visibility(1),1);
+  for(let i=-100;i<100;i++) {
+    const delta=visibility((i+1)/100)-visibility(i/100);
+    assert.ok(delta>=0 && delta<.04);
+  }
+  assert.deepEqual([...onArc(10,20,50,10,90,80,0)],[10,20]);
+  assert.deepEqual([...onArc(10,20,50,10,90,80,1)],[90,80]);
 });
 
 test('80 檔加指數不共用價格頂點，切換焦點不移動高低點',()=>{

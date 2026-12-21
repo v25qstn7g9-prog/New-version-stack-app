@@ -3896,46 +3896,18 @@ function holdingDayAmount(row,closed,usLive) {
 }
 
 function HoldingPlanet({ active, rows, closed, usLive, marketIndex, holdingCount, rowDay, twRowDay }) {
-  const [symbol, setSymbol] = useState("");
   const canvas = useRef(null);
-  const focusStock = setSymbol;
-  const row = rows.find(r => r.symbol === symbol) || rows[0];
   const en = UI_SHOW_ENGLISH;
-  const price = Number(row.price);
-  const base = row.prevCloseOk ? Number(row.prevClose) : null;
-  const high = Number(row.high) >= price && price > 0 ? Number(row.high) : null;
-  const low = Number(row.low) > 0 && Number(row.low) <= price ? Number(row.low) : null;
-  const cached = row.quoteIsStale || row.isFromCache || row.lastSeen;
-  const status = cached ? (en ? "Previous quote" : "上次報價") : !row.isUS && closed ? (en ? "Closed" : "休市") : "";
-  const stamp = new Date(row.asOfDate || row.fetchedAt || NaN);
-  const time = Number.isFinite(stamp.getTime()) ? tpeStamp(stamp) : "";
-  const session = Number.isFinite(stamp.getTime()) ? stamp.toLocaleDateString("sv-SE", {
-    timeZone: row.isUS ? "America/New_York" : "Asia/Taipei"
-  }) : "";
   function tpeStamp(d) {
     return d.toLocaleString(en ? "en-GB" : "zh-TW", {timeZone:"Asia/Taipei", month:"2-digit", day:"2-digit", hour:"2-digit", minute:"2-digit",hour12:false});
   }
-  const values = [
-    [en ? "Prev" : "昨收",base], [en ? "High" : "最高",high],
-    [en ? "Low" : "最低",low], [en ? "Last" : "最新",price],
-  ];
-  const day = cached ? null : holdingDayAmount(row,closed,usLive);
   const total = rows.reduce((sum,r)=>sum+(Number.isFinite(r.value)?r.value:0),0);
-  const weight = total>0 && Number.isFinite(row.value) ? row.value/total*100 : null;
-  const factors = [
-    [en?"Shares":"股數", maskAmt(Number(row.current).toLocaleString("en-US",{maximumFractionDigits:6}))],
-    [en?"Value NT$":"市值 NT$", Number.isFinite(row.value)?nf(row.value):"—"],
-    [en?"Day NT$":"今日損益", day==null?"—":signedNf(day)],
-    [en?"Priced weight":"已估值占比", weight==null?"—":weight.toFixed(2)+"%"],
-  ];
   const indexDate = new Date(marketIndex?.asOfDate || marketIndex?.fetchedAt || NaN);
   const indexTime = Number.isFinite(indexDate.getTime()) ? tpeStamp(indexDate) : "";
   const indexChange = marketIndex ? (marketIndex.price/marketIndex.prevClose-1)*100 : null;
   const complete = holdingCount===rows.length && rows.every(r=>Number.isFinite(r.value) && Number(r.price)>0);
   const cost = holdingCount===rows.length ? knownHoldingCost(rows) : null;
   const unrealized = complete && cost!=null ? total-cost : null;
-  const ownCost = knownHoldingCost([row]);
-  const ownGain = ownCost!=null && Number.isFinite(row.value) ? row.value-ownCost : null;
   const freshIndex = marketIndex && !marketIndex.isStale && indexTime && taipeiDateKey(indexDate)===todayStr();
   const comparable = freshIndex && !closed && twRowDay && rows.every(r=>r.isUS || (!r.lastSeen && r.asOfDate && taipeiDateKey(new Date(r.asOfDate))===todayStr()));
   const gap = comparable ? twRowDay.pct-indexChange : null;
@@ -3977,24 +3949,19 @@ function HoldingPlanet({ active, rows, closed, usLive, marketIndex, holdingCount
   const listedKey = JSON.stringify(listed);
   const scene = useRef(null);
   useLayoutEffect(() => {
-    scene.current = window.mountHoldingPlanet(canvas.current,focusStock);
+    scene.current = window.mountHoldingPlanet(canvas.current);
     return () => scene.current.destroy();
   }, []);
   useLayoutEffect(() => {
-    scene.current.update({symbol:row.symbol,session,base,price,high,low,cached,en,day,weight,shares:Number(row.current),value:row.value,marketIndex,portfolio,metrics,listed,hidden:HIDE_AMOUNTS});
-  }, [row.symbol,session,base,price,high,low,cached,en,day,weight,row.current,row.value,marketIndex,portfolioKey,listedKey]);
+    scene.current.update({en,marketIndex,portfolio,metrics,listed,hidden:HIDE_AMOUNTS});
+  }, [en,marketIndex,portfolioKey,listedKey]);
   return <section className="forma-orbit" aria-label={en ? "Holdings planet" : "持股星球"}>
     <div className="fo-layout">
-      <div className="fo-top">
-        <select aria-label={en ? "Holding" : "選擇持股"} value={row.symbol} onChange={e => focusStock(e.target.value)}>
-          {rows.map(r => <option key={r.id} value={r.symbol}>{r.symbol} {r.name}</option>)}
-        </select>
-        <span>{row.isUS ? "USD" : "TWD"} · {base && price>0 ? signedPct((price/base-1)*100) : "—"}</span>
-      </div>
       <div className="fo-visual">
         <div className="fo-key">{en?"On globe":"同球持股"} {portfolio.length}/{holdingCount} · {en?"Larger dots = higher weight":"光點大小代表占比"}{portfolio.some(r=>r.cached) ? (en?" · Grey = cached":" · 灰色為舊報價") : ""}</div>
         {strip(0)}
         <div className="trace-map">
+          <div className="trace-list" />
           <div className="trace-center"><canvas aria-hidden="true" ref={canvas} /></div>
           <div className="trace-list" />
           <canvas className="trace-overlay" aria-hidden="true" />
@@ -4010,18 +3977,10 @@ function HoldingPlanet({ active, rows, closed, usLive, marketIndex, holdingCount
             <small>{marketIndex.isStale ? (en?"Previous ":"上次報價 ") : ""}{indexTime} {indexTime && (en?"Taipei":"台北")}</small>
           </> : <span>{en?"Awaiting data":"待報價"}</span>}
         </div>
-        {leaders.some(Boolean) && <div className="fo-movers">{leaders.map((m,i)=>m && <button key={m.symbol} type="button" onClick={()=>focusStock(m.symbol)}>
-          {i?(en?"Drag":"拖累"):(en?"Lift":"拉抬")} {m.symbol} <b style={{color:i?"#67e2bd":"#ff9ab0"}}>{signedNf(m.amount)}</b></button>)}</div>}
-        <div className="fo-quotes">{values.map(([label,value]) =>
-          <div key={label}>{label}<b style={{color:base && value>0 && value!==base ? (value>base ? "#ff9ab0" : "#67e2bd") : "inherit"}}>{value>0 ? value.toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:2}) : "—"}</b></div>
-        )}</div>
-        <div className="fo-caption">{base ? (en ? "Sphere = previous close" : "球面為昨收") : (en ? "Awaiting reference" : "待昨收資料")} · {status} {time} {time && (en ? "Taipei" : "台北")}</div>
-        <div className="fo-quotes fo-factors">{factors.map(([label,value],i)=>
-          <div key={label}>{label}<b style={{color:i===2 && day ? (day>0?"#ff9ab0":"#67e2bd"):"inherit"}}>{value}</b></div>
-        )}</div>
-        <div className="fo-basis">NT$ · {row.symbol} · {en?"Cost":"成本"} {ownCost==null?"—":nf(ownCost)} · {en?"Open P/L":"未實現"} {ownGain==null?"—":signedNf(ownGain)}</div>
-        <details className="fo-help"><summary>{en?"Tap a dot · Guide":"點光點看個股 · 圖例與計算"}</summary>
-          {en?"NT$ · Gold orbit = TAIEX, blue = unrealized return. Gold/blue halos indicate TW daily outperformance/underperformance in percentage points (pp). Amber ring = weight above 30%. A white spark marks a contrarian move. Missing data appears as —. Select a symbol to keep it in focus.":"金額為新台幣。金環為加權指數，藍環為未實現報酬率。金色／藍色光暈代表台股當日領先／落後大盤，差距以百分點（pp）表示。逆勢股有白色亮點，占比超過 30% 有琥珀圈。缺資料顯示 —。點代號或光點固定查看個股，灰色為上次報價。"}
+        {leaders.some(Boolean) && <div className="fo-movers">{leaders.map((m,i)=>m && <div key={m.symbol}>
+          {i?(en?"Drag":"拖累"):(en?"Lift":"拉抬")} {m.symbol} <b style={{color:i?"#67e2bd":"#ff9ab0"}}>{signedNf(m.amount)}</b></div>)}</div>}
+        <details className="fo-help"><summary>{en?"Orbit guide":"星球圖例與計算"}</summary>
+          {en?"Light travels from each quote to its visible point and fades behind the sphere. Grey cards are cached or unavailable. Gold orbit = TAIEX, blue = unrealized return. TW gap is in percentage points. Amounts in NT$.":"流光從代號卡片前往球面，轉到背面時淡出。灰色卡片表示舊報價或待報價。球面基準為昨收，光點大小代表已估值占比。金環為加權指數，藍環為未實現報酬率。台股差距以百分點（pp）表示。金額為新台幣。"}
         </details>
       </div>
     </div>
