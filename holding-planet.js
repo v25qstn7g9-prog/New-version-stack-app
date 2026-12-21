@@ -453,7 +453,9 @@ window.mountHoldingPlanet = function (canvas) {
         const pct=row?(row.price/row.base-1)*100:null;
         // Comet size: log10 of the holding's share of the portfolio, 1% to 100%.
         const size=row?.weight>0 ? Math.round(Math.max(0,Math.min(1,(Math.log10(row.weight)+2)/2))*100)/100 : undefined;
-        return {id:symbol,label:symbol,size,title:[symbol,name].filter(Boolean).join(" "),
+        // Activity: today's move, full at ±3%. Cached quotes draw no comet.
+        const activity=row && !row.cached && Number.isFinite(pct) ? Math.round(Math.min(1,Math.abs(pct)/3)*100)/100 : undefined;
+        return {id:symbol,label:symbol,size,activity,title:[symbol,name].filter(Boolean).join(" "),
           cached:!!row?.cached,color:!row||row.cached||!pct?"#b3c4da":pct>0?"#ff9ab0":"#67e2bd",
           note:!row?(next.en?"Pending":"待報價"):row.cached?(next.en?"Cached":"上次報價"):(pct>0?"+":"")+pct.toFixed(2)+"%"};
       });

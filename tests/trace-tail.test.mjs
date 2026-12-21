@@ -115,3 +115,22 @@ test('彗星大小：依對數規模放大光頭與彗尾，沒有規模的用�
   assert.equal(none.head,mid.head);
   assert.ok(big.head/small.head>2 && big.head/small.head<2.5, '大小差距有上限，不會蓋住星球');
 });
+
+test('今天動得越大，彗星越亮、彗尾越長',()=>{
+  const src=readFileSync(new URL('../traces.js',import.meta.url),'utf8');
+  const scope={window:{}};
+  vm.runInNewContext(src,scope);
+  function measure(activity){
+    const alphas=[], ends=[];
+    const gradient={addColorStop(){}};
+    const ctx={save(){},restore(){},beginPath(){},stroke(){},fill(){},fillRect(){},moveTo(){},lineTo(){},quadraticCurveTo(){},ellipse(){},arc(){},
+      createLinearGradient(x0,y0,x1,y1){ends.push(Math.hypot(x1-110,y1-20));return gradient;},
+      createRadialGradient(){alphas.push(this.globalAlpha);return gradient;}};
+    scope.window.drawOrbitComet(ctx,10,20,60,60,110,20,.64,'#eeeeff',1,true,{x:200,y:20,r:100},.5,activity);
+    return {glow:alphas[0],tail:Math.max(...ends)};
+  }
+  const calm=measure(0), busy=measure(1);
+  assert.ok(busy.glow>calm.glow);
+  assert.ok(busy.tail>calm.tail*1.8);
+  assert.equal(measure(undefined).tail,measure(.5).tail);
+});
