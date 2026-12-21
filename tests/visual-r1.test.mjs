@@ -471,3 +471,14 @@ test("mixed quote dates label the estimate and suppress current P&L", () => {
   assert.match(r.heroText, /未實現損益 —/);
   assert.doesNotMatch(r.heroText, /8,000/);
 });
+
+test("stale FX or quotes show a labeled estimate without current performance", () => {
+  const r = renderDashboard(dashProps({
+    totalToday: 23345, capitalGain: 8000,
+    ledger: { status: "stale", flags: { stale: true, mixedDates: false } },
+    ledgerChange: { comparable: true },
+  }));
+  assert.match(r.heroText, /參考估值（報價或匯率非最新）.*NT\$ 23,345/);
+  assert.match(r.heroText, /未實現損益 —/);
+  assert.doesNotMatch(r.heroText, /8,000|1,234/);
+});

@@ -3987,7 +3987,7 @@ function HoldingPlanet({ active, rows, closed, usLive, marketIndex, holdingCount
   </section>;
 }
 
-function LivePricePanel({ onGoHoldings, holdings, usLive, onFillDailyTw, hasUsAssets }) {
+function LivePricePanel({ onGoHoldings, holdings, usLive, ledger, onFillDailyTw, hasUsAssets }) {
   // 精簡版面：每檔一行摘要（代號・現價・漲跌％・今日損益），點一下才展開高／低／昨收與市值。
   const [openRows, setOpenRows] = useState({});
   const [indexOpen, setIndexOpen] = useState(false);
@@ -4266,12 +4266,16 @@ function LivePricePanel({ onGoHoldings, holdings, usLive, onFillDailyTw, hasUsAs
   const valued = (row) => Number.isFinite(row.value) && row.value > 0;
   const sumValue = (marketRows) => marketRows.filter(valued).reduce((sum, r) => sum + r.value, 0);
   const twLiveValue = twRows.length === twCount && twRows.every(valued) ? sumValue(twRows) : null;
-  const usLiveValue = usRows.length === usCount && usRows.every(valued) ? sumValue(usRows) : null;
   const totalValue = rows.some(valued) ? sumValue(rows) : null;
+  // Comparing two US holdings requires their same New York session, not
+  // their same Taipei date or the date of the Taiwanese holdings.
+  const usMarketDates = usRows.map((r) => ZinfLedger.zoneClock(Date.parse(r.asOfDate || ""), "America/New_York")?.day);
+  const usDateCoherent = !usCount || (usMarketDates.length === usCount && Boolean(usMarketDates[0]) && usMarketDates.every((d) => d === usMarketDates[0]));
+  const usLiveValue = usDateCoherent && usRows.every(valued) ? sumValue(usRows) : null;
   const hasLive = rows.length > 0;
   const fresh = (r) => valued(r) && !r.isFromCache && !r.quoteIsStale && !r.lastSeen;
   const quoteComplete = activeHoldings.length > 0 && twLiveValue != null && usLiveValue != null
-    && failedSymbols.length === 0 && (!usCount || (usLive?.totalNtd != null && !usLive?.state?.failed?.includes("USD/TWD")))
+    && failedSymbols.length === 0 && (!usCount || (usLive?.totalNtd != null && ledger?.fx?.stale !== true && !usLive?.state?.failed?.includes("USD/TWD")))
     && rows.every(fresh);
   const staleOne = Object.values(live).find((l) => l.isStale && l.asOfDate);
   const indexPrice = Number(marketIndex?.price);
@@ -9051,11 +9055,14 @@ function Dashboard({ totalToday, onGoHoldings, currentTwValue, currentUsValue, d
   const changeDateLabel = changeLabelDate(dailyRecords, today, isNonTradingDay());
   const valuationUnknown = ledger?.status === "unknown";
   const usedDailyRecord = ledger?.status === "partial" || ledger?.status === "fallback";
-  const valuationEstimate = usedDailyRecord || ledger?.flags?.mixedDates === true;
+  const mixedDates = ledger?.flags?.mixedDates === true;
+  const valuationEstimate = usedDailyRecord || mixedDates || ledger?.flags?.stale === true;
   const currentPerformanceAvailable = !valuationUnknown && !valuationEstimate;
   const estimateLabel = usedDailyRecord
     ? (UI_SHOW_ENGLISH ? `Estimate (daily record ${ledger.asOf?.recordDate || ""})` : `參考估值（每日紀錄 ${ledger.asOf?.recordDate || ""}）`)
-    : (UI_SHOW_ENGLISH ? "Estimate (mixed quote dates)" : "參考估值（報價日期不一致）");
+    : mixedDates
+      ? (UI_SHOW_ENGLISH ? "Estimate (mixed quote dates)" : "參考估值（報價日期不一致）")
+      : (UI_SHOW_ENGLISH ? "Estimate (stale quotes or FX)" : "參考估值（報價或匯率非最新）");
   const displayChange = Math.round(dailyChange);
   const trendColor = (!currentPerformanceAvailable || (ledgerChange && !ledgerChange.comparable)) ? COLORS.sub : pnlTone(displayChange);
   const [returnsOpen, setReturnsOpen] = useState(false);
@@ -9244,7 +9251,7 @@ function Dashboard({ totalToday, onGoHoldings, currentTwValue, currentUsValue, d
         </button>
       )}
 
-      <LivePricePanel onGoHoldings={onGoHoldings} holdings={holdings} usLive={usLive} onFillDailyTw={onFillDailyTw} hasUsAssets={showUsFields && hasUsAssets} />
+      <LivePricePanel onGoHoldings={onGoHoldings} holdings={holdings} usLive={usLive} ledger={ledger} onFillDailyTw={onFillDailyTw} hasUsAssets={showUsFields && hasUsAssets} />
 
       {/* 形態辨識緊接在「我的持股」下面；沿用原本的收合狀態鍵，之前在持股頁打開過的人這裡也是打開的。 */}
       {holdings.some((h) => isTaiwanSymbol(h.symbol) && Number(h.current) > 0) && (
