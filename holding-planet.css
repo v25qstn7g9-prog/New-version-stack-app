@@ -15,3 +15,13 @@
 .forma-orbit .fo-index { display:flex; gap:5px; flex-wrap:wrap; align-items:baseline; justify-content:center; padding:6px 3px; margin-bottom:7px; color:#ffdb81; background:#111e35; }
 .forma-orbit .fo-index small { color:#b4c9e1; font-size:11px; }
 .forma-orbit .fo-key { text-align:center; padding:6px 4px 0; color:#b4c9e1; font-size:12px; }
+.forma-orbit .fo-strip { margin-top:6px; font-size:clamp(11px,3.5cqw,14px); }
+.forma-orbit canvas+.fo-strip { margin:0 0 6px; }
+.forma-orbit .fo-strip>div { background:#101f37; border-bottom:2px solid; padding:5px 1px; }
+.forma-orbit canvas+.fo-strip>div { border-bottom:none; border-top:2px solid; }
+.forma-orbit .fo-strip b { font-size:clamp(10px,3.36cqw,15px); }
+.forma-orbit .fo-movers { display:flex; justify-content:space-evenly; gap:4px; padding-bottom:8px; }
+.forma-orbit .fo-movers button { flex:1; min-height:44px; color:#d9eaff; font:600 12px system-ui; background:#142842; border:1px solid #38506b; border-radius:10px; }
+.forma-orbit .fo-basis,.forma-orbit .fo-help { text-align:center; padding:5px 8px; color:#c5d9ef; }
+.forma-orbit .fo-help summary { cursor:pointer; line-height:44px; color:#a4d6ff; }
+.forma-orbit canvas { cursor:pointer; }
