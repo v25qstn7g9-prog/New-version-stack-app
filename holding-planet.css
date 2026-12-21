@@ -25,3 +25,54 @@
 .forma-orbit .fo-basis,.forma-orbit .fo-help { text-align:center; padding:5px 8px; color:#c5d9ef; }
 .forma-orbit .fo-help summary { cursor:pointer; line-height:44px; color:#a4d6ff; }
 .forma-orbit canvas { cursor:pointer; }
+
+/* Size the globe and both indicator strips together so the eight lines
+   still terminate directly under their labels at every window size. */
+.forma-orbit .fo-layout, .forma-orbit .fo-visual, .forma-orbit .fo-details { display:contents; }
+@container (min-width: 680px) {
+  .forma-orbit .fo-layout {
+    display:grid;
+    grid-template-columns:minmax(0,1fr) minmax(300px,38%);
+    grid-template-areas:"globe picker" "globe details";
+    grid-template-rows:auto 1fr;
+  }
+  .forma-orbit .fo-visual {
+    grid-area:globe; display:block; align-self:center; justify-self:center;
+    width:min(100%,max(380px,calc((100dvh - 345px) / .645)));
+    padding-block:8px;
+  }
+  .forma-orbit .fo-top { grid-area:picker; padding:10px; }
+  .forma-orbit .fo-top span { font-size:13px; white-space:nowrap; }
+  .forma-orbit .fo-top select { flex:1; }
+  .forma-orbit .fo-details {
+    grid-area:details; display:flex; flex-direction:column; justify-content:space-evenly;
+    gap:6px; padding:8px 10px; min-width:0;
+  }
+  .forma-orbit :is(.fo-top,.fo-details) {
+    background:#0e1d34; border-left:1px solid #263b57;
+  }
+  .forma-orbit .fo-details .fo-quotes {
+    grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; font-size:13px;
+  }
+  .forma-orbit .fo-details .fo-quotes b { font-size:16px; }
+  .forma-orbit .fo-details .fo-index { font-size:14px; margin:0; gap:4px 10px; }
+  .forma-orbit .fo-index small { width:100%; text-align:center; font-size:12px; }
+  .forma-orbit .fo-movers { gap:8px; padding:0; }
+  .forma-orbit .fo-movers button { font-size:13px; }
+  .forma-orbit .fo-movers b { display:block; }
+  .forma-orbit .fo-basis,.forma-orbit .fo-caption,.forma-orbit .fo-help { padding:0; font-size:12px; }
+  .forma-orbit .fo-key { font-size:13px; padding:4px; }
+  .forma-orbit .fo-strip b { font-size:clamp(13px,1.75cqw,16px); }
+  @media (max-height:740px) {
+    .forma-orbit .fo-details { gap:3px; padding-block:4px; }
+    .forma-orbit .fo-details .fo-quotes { gap:2px 6px; }
+    .forma-orbit .fo-details .fo-quotes b { margin:0; }
+    .forma-orbit .fo-top,.forma-orbit .fo-factors { padding-block:5px; }
+  }
+}
+/* A narrow split-screen window keeps the controls stacked. */
+@container (min-width: 480px) and (max-width: 679.99px) {
+  .forma-orbit .fo-visual {
+    display:block; width:min(100%,max(380px,62dvh)); margin-inline:auto;
+  }
+}

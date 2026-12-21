@@ -3996,37 +3996,43 @@ function HoldingPlanet({ rows, closed, usLive, marketIndex, holdingCount, rowDay
     scene.current.update({symbol:row.symbol,session,base,price,high,low,cached,en,day,weight,shares:Number(row.current),value:row.value,marketIndex,portfolio,metrics,hidden:HIDE_AMOUNTS});
   }, [row.symbol,session,base,price,high,low,cached,en,day,weight,row.current,row.value,marketIndex,portfolioKey]);
   return <section className="forma-orbit" aria-label={en ? "Holdings planet" : "持股星球"}>
-    <div className="fo-top">
-      <select aria-label={en ? "Holding" : "選擇持股"} value={row.symbol} onChange={e => focusStock(e.target.value)} onFocus={()=>{holdUntil.current=Date.now()+30000;}}>
-        {rows.map(r => <option key={r.id} value={r.symbol}>{r.symbol} {r.name}</option>)}
-      </select>
-      <span>{row.isUS ? "USD" : "TWD"} · {base && price>0 ? signedPct((price/base-1)*100) : "—"}</span>
+    <div className="fo-layout">
+      <div className="fo-top">
+        <select aria-label={en ? "Holding" : "選擇持股"} value={row.symbol} onChange={e => focusStock(e.target.value)} onFocus={()=>{holdUntil.current=Date.now()+30000;}}>
+          {rows.map(r => <option key={r.id} value={r.symbol}>{r.symbol} {r.name}</option>)}
+        </select>
+        <span>{row.isUS ? "USD" : "TWD"} · {base && price>0 ? signedPct((price/base-1)*100) : "—"}</span>
+      </div>
+      <div className="fo-visual">
+        <div className="fo-key">{en?"On globe":"同球持股"} {portfolio.length}/{holdingCount} · {en?"Larger dots = higher weight":"光點大小代表占比"}{portfolio.some(r=>r.cached) ? (en?" · Grey = cached":" · 灰色為舊報價") : ""}</div>
+        {strip(0)}
+        <canvas aria-hidden="true" ref={canvas} />
+        {strip(4)}
+      </div>
+      <div className="fo-details">
+        <div className="fo-index">
+          <span>{en?"TAIEX":"加權指數"}</span>
+          {marketIndex ? <>
+            <b>{formatQuotePrice(Number(marketIndex.price))}</b>
+            <b style={{color:indexChange>0?"#ff9ab0":indexChange<0?"#67e2bd":"inherit"}}>{signedPct(indexChange)}</b>
+            <small>{marketIndex.isStale ? (en?"Previous ":"上次報價 ") : ""}{indexTime} {indexTime && (en?"Taipei":"台北")}</small>
+          </> : <span>{en?"Awaiting data":"待報價"}</span>}
+        </div>
+        {leaders.some(Boolean) && <div className="fo-movers">{leaders.map((m,i)=>m && <button key={m.symbol} type="button" onClick={()=>focusStock(m.symbol)}>
+          {i?(en?"Drag":"拖累"):(en?"Lift":"拉抬")} {m.symbol} <b style={{color:i?"#67e2bd":"#ff9ab0"}}>{signedNf(m.amount)}</b></button>)}</div>}
+        <div className="fo-quotes">{values.map(([label,value]) =>
+          <div key={label}>{label}<b style={{color:base && value>0 && value!==base ? (value>base ? "#ff9ab0" : "#67e2bd") : "inherit"}}>{value>0 ? value.toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:2}) : "—"}</b></div>
+        )}</div>
+        <div className="fo-caption">{base ? (en ? "Sphere = previous close" : "球面為昨收") : (en ? "Awaiting reference" : "待昨收資料")} · {status} {time} {time && (en ? "Taipei" : "台北")}</div>
+        <div className="fo-quotes fo-factors">{factors.map(([label,value],i)=>
+          <div key={label}>{label}<b style={{color:i===2 && day ? (day>0?"#ff9ab0":"#67e2bd"):"inherit"}}>{value}</b></div>
+        )}</div>
+        <div className="fo-basis">NT$ · {row.symbol} · {en?"Cost":"成本"} {ownCost==null?"—":nf(ownCost)} · {en?"Open P/L":"未實現"} {ownGain==null?"—":signedNf(ownGain)}</div>
+        <details className="fo-help"><summary>{en?"Tap a dot · Guide":"點光點看個股 · 圖例與計算"}</summary>
+          {en?"NT$ · Gold orbit = TAIEX, blue = unrealized return. Gold/blue halos indicate TW daily outperformance/underperformance in percentage points (pp). Amber ring = weight above 30%. A white spark marks a contrarian move. Missing data appears as —. Picking a stock holds focus for 30 seconds.":"金額為新台幣。金環為加權指數，藍環為未實現報酬率。金色／藍色光暈代表台股當日領先／落後大盤，差距以百分點（pp）表示。逆勢股有白色亮點，占比超過 30% 有琥珀圈。缺資料顯示 —。選股後停留 30 秒再輪播。"}
+        </details>
+      </div>
     </div>
-    <div className="fo-key">{en?"On globe":"同球持股"} {portfolio.length}/{holdingCount} · {en?"Larger dots = higher weight":"光點大小代表占比"}{portfolio.some(r=>r.cached) ? (en?" · Grey = cached":" · 灰色為舊報價") : ""}</div>
-    {strip(0)}
-    <canvas aria-hidden="true" ref={canvas} />
-    {strip(4)}
-    <div className="fo-index">
-      <span>{en?"TAIEX":"加權指數"}</span>
-      {marketIndex ? <>
-        <b>{formatQuotePrice(Number(marketIndex.price))}</b>
-        <b style={{color:indexChange>0?"#ff9ab0":indexChange<0?"#67e2bd":"inherit"}}>{signedPct(indexChange)}</b>
-        <small>{marketIndex.isStale ? (en?"Previous ":"上次報價 ") : ""}{indexTime} {indexTime && (en?"Taipei":"台北")}</small>
-      </> : <span>{en?"Awaiting data":"待報價"}</span>}
-    </div>
-    {leaders.some(Boolean) && <div className="fo-movers">{leaders.map((m,i)=>m && <button key={m.symbol} type="button" onClick={()=>focusStock(m.symbol)}>
-      {i?(en?"Drag":"拖累"):(en?"Lift":"拉抬")} {m.symbol} <b style={{color:i?"#67e2bd":"#ff9ab0"}}>{signedNf(m.amount)}</b></button>)}</div>}
-    <div className="fo-quotes">{values.map(([label,value]) =>
-      <div key={label}>{label}<b style={{color:base && value>0 && value!==base ? (value>base ? "#ff9ab0" : "#67e2bd") : "inherit"}}>{value>0 ? value.toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:2}) : "—"}</b></div>
-    )}</div>
-    <div className="fo-caption">{base ? (en ? "Sphere = previous close" : "球面為昨收") : (en ? "Awaiting reference" : "待昨收資料")} · {status} {time} {time && (en ? "Taipei" : "台北")}</div>
-    <div className="fo-quotes fo-factors">{factors.map(([label,value],i)=>
-      <div key={label}>{label}<b style={{color:i===2 && day ? (day>0?"#ff9ab0":"#67e2bd"):"inherit"}}>{value}</b></div>
-    )}</div>
-    <div className="fo-basis">NT$ · {row.symbol} · {en?"Cost":"成本"} {ownCost==null?"—":nf(ownCost)} · {en?"Open P/L":"未實現"} {ownGain==null?"—":signedNf(ownGain)}</div>
-    <details className="fo-help"><summary>{en?"Tap a dot · Guide":"點光點看個股 · 圖例與計算"}</summary>
-      {en?"NT$ · Gold orbit = TAIEX, blue = unrealized return. Gold/blue halos indicate TW daily outperformance/underperformance in percentage points (pp). Amber ring = weight above 30%. A white spark marks a contrarian move. Missing data appears as —. Picking a stock holds focus for 30 seconds.":"金額為新台幣。金環為加權指數，藍環為未實現報酬率。金色／藍色光暈代表台股當日領先／落後大盤，差距以百分點（pp）表示。逆勢股有白色亮點，占比超過 30% 有琥珀圈。缺資料顯示 —。選股後停留 30 秒再輪播。"}
-    </details>
   </section>;
 }
 
