@@ -14656,7 +14656,7 @@ function AiChatWidget({ launcherSlot, advancedUse = true, holdings, goal, totalT
             )}
 
             <div ref={scrollRef}
-              className={`flex-1 min-h-0 overflow-y-auto px-4 py-3 ${messages.length === 0 ? "flex flex-col justify-center gap-3" : "space-y-3"}`}>
+              className={`ai-chat-scroll flex-1 min-h-0 overflow-y-auto px-4 py-3 ${messages.length === 0 ? "flex flex-col justify-center gap-3" : "space-y-3"}`}>
               {messages.length === 0 && (
                 <div className="text-xs text-center" style={{ color: COLORS.sub }}>
                   <UiLabel zh="可以直接問我 App 裡的持股、設定、即時行情、雷達、KD、法人、新聞、台指近月、資產與計畫；我會先讀 App 資料再回答，不另外亂猜一套。" />
@@ -14706,7 +14706,7 @@ function AiChatWidget({ launcherSlot, advancedUse = true, holdings, goal, totalT
                 }
                 return (
                   <div key={i} className={`flex ${m.role === "user" ? "justify-end" : "justify-start"}`}>
-                    <div className={`${m.role === "user" ? "max-w-[80%] whitespace-pre-wrap" : "max-w-[92%] min-w-0"} rounded-2xl px-3 py-2 text-sm leading-relaxed`}
+                    <div className={`${m.role === "user" ? "max-w-[80%] whitespace-pre-wrap" : "ai-chat-reply max-w-[92%] min-w-0"} rounded-2xl px-3 py-2 text-sm leading-relaxed`}
                       style={{
                         background: m.role === "user" ? COLORS.gold : COLORS.panel,
                         color: m.role === "user" ? COLORS.bg : COLORS.text,
@@ -14721,7 +14721,7 @@ function AiChatWidget({ launcherSlot, advancedUse = true, holdings, goal, totalT
               })}
               {sending && puterDraft && (
                 <div className="flex justify-start">
-                  <div className="max-w-[92%] min-w-0 rounded-2xl px-3 py-2 text-sm leading-relaxed"
+                  <div className="ai-chat-reply max-w-[92%] min-w-0 rounded-2xl px-3 py-2 text-sm leading-relaxed"
                     style={{ background: COLORS.panel, color: COLORS.text, border: `1px solid ${COLORS.panelBorder}` }}>
                     <AiMessageBody text={cleanAiDisplayText(puterDraft)} />
                   </div>
