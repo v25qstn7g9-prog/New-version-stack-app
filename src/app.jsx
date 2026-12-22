@@ -4396,7 +4396,7 @@ function LivePricePanel({ onGoHoldings, holdings, usLive, ledger, onFillDailyTw,
   );
   return (
     <>
-      {!mobile && marketPanel}
+      {marketPanel}
       <Panel title="我的持股">
         {onGoHoldings && <button type="button" className="portfolio-all" onClick={onGoHoldings}>{uiText("全部持股")} ›</button>}
         {/* 重新整理鈕放在這一列的最左邊：右下角的 AI 貓咪按鈕（固定在畫面右側）捲到同一高度時才不會蓋住它。 */}
@@ -4577,7 +4577,6 @@ function LivePricePanel({ onGoHoldings, holdings, usLive, ledger, onFillDailyTw,
         )}
         {!activeHoldings.length && <Empty text="請先到「持股進度」新增持股並填入股數，才能抓取即時股價" />}
       </Panel>
-      {mobile && marketPanel}
     </>
   );
 }
