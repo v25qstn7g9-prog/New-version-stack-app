@@ -57,5 +57,18 @@ with sync_playwright() as p:
         assert t.locator('#portfolio-disclosure').evaluate("""e=>{let r=e.getBoundingClientRect();return r.top>=0 && r.bottom<=innerHeight && r.right<=innerWidth && e.scrollWidth<=e.clientWidth && e.scrollHeight<=e.clientHeight && document.documentElement.scrollWidth<=innerWidth}"""),(width,scale)
         if width==320 and scale==150:shot('keyboard')
       print('PASS 10')
+      # Simulate a software keyboard without changing the layout viewport.
+      t.set_viewport_size({'width':320,'height':812})
+      field.focus()
+      for height in [490,410,360,320,280]:
+       t.evaluate("""h=>{Object.defineProperty(visualViewport,'height',{get:()=>h,configurable:true});visualViewport.dispatchEvent(new Event('resize'))}""",height)
+       t.wait_for_timeout(200)
+       assert t.evaluate("""h=>['#coachDisclosure,#portfolio-disclosure','#chatBtn,.ai-chat-compose button'].every(s=>{
+         const e=document.querySelector(s),r=e.getBoundingClientRect();
+         return r.top>=0 && r.bottom<=h+1 && r.width>0 && e.scrollHeight<=e.clientHeight+1
+       })""",height),height
+      if engine==p.chromium:t.screenshot(path=out/f'{phase}-{mode}-short.png',clip={'x':0,'y':0,'width':320,'height':280})
+      t.evaluate("""()=>{delete visualViewport.height;visualViewport.dispatchEvent(new Event('resize'))}""")
+      print('PASS 5 compact',flush=True)
     t.close()
   b.close()

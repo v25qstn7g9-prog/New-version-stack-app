@@ -45,3 +45,15 @@ html.za-clean[data-theme] .premium-header .portfolio-assistant .premium-ai-launc
 }
 .ai-panel-wrap[data-input-focused=true] .forma-chat-chips {display:none}
 .ai-panel-h .ai-chat-scroll {justify-content:safe center}
+
+/* Query the panel's actual content box, including the visualViewport keyboard gap. */
+.ai-panel-wrap[data-input-focused=true] .ai-panel-h {container:portfolio-chat / size}
+@container portfolio-chat (max-height:460px) {
+  .ai-panel-h .ai-sheet-grip,.ai-panel-h .forma-chat-chips {display:none}
+  .ai-panel-h .ai-chat-scroll {min-height:0;padding-block:0}
+  .ai-panel-h .ai-chat-compose {padding-block:4px}
+  .ai-panel-h .ai-chat-compose textarea {max-height:54px}
+  .ai-panel-h .fu-disclosure {padding-block:4px}
+  .ai-panel-h > :has(> .forma-ai-title) {padding-block:0}
+  .ai-panel-h > :has(> .forma-ai-title) + :not(.ai-chat-scroll) {max-height:44px!important;padding-top:0}
+}
