@@ -3903,6 +3903,95 @@ function holdingDayAmount(row,closed,usLive) {
   return Math.sign(value)*Math.round(Math.abs(value));
 }
 
+function HoldingsTxQuotes() {
+  const [sessions, setSessions] = useState(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    let timer, running = false, nextPollAt = 0, pollUntil = null, nextDayStart = null;
+    const poll = async () => {
+      if (running || controller.signal.aborted || document.hidden) return;
+      running = true;
+      const started = Date.now();
+      try {
+        const response = await fetchWithTimeout("/taifex-tx?view=holdings",
+          { cache: "no-store", signal: controller.signal }, 12000);
+        const result = await response.json();
+        if (controller.signal.aborted) return;
+        if (!response.ok || !result.ok || !("nextPollAt" in result)) throw new Error("TX quotes unavailable");
+        setSessions(previous => {
+          const display = { ...result };
+          for (const key of ["day", "night"]) {
+            const old = previous?.[key], incoming = result[key];
+            if (incoming?.tradeDate && incoming.tradeDate === old?.tradeDate && !incoming.quote && old.quote) {
+              display[key] = { ...old, status: "last" };
+            }
+          }
+          return display;
+        });
+        setFailed(false);
+        nextPollAt = result.nextPollAt;
+        pollUntil = result.pollUntil;
+        nextDayStart = result.nextDayStart;
+      } catch {
+        if (controller.signal.aborted) return;
+        setFailed(true);
+        const retryAt = started + 15000;
+        nextPollAt = pollUntil != null && retryAt >= pollUntil && nextDayStart > started ? nextDayStart : retryAt;
+      } finally {
+        running = false;
+      }
+      schedule();
+    };
+    const schedule = () => {
+      clearTimeout(timer);
+      if (document.hidden || nextPollAt == null) return;
+      timer = setTimeout(poll, Math.max(0, nextPollAt - Date.now()));
+    };
+    const visibility = () => {
+      if (!document.hidden && nextPollAt != null && nextPollAt <= Date.now()) poll();
+      else schedule();
+    };
+    document.addEventListener("visibilitychange", visibility);
+    visibility();
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", visibility);
+    };
+  }, []);
+  const text = (zh, en) => UI_SHOW_ENGLISH ? en : zh;
+  const statusNames = {
+    live: text("盤中", "Trading"),
+    closed: text("收盤", "Closed"),
+    last: text("上次報價", "Last quote"),
+    waiting: text("等待報價", "Awaiting quote"),
+    unavailable: text("無資料", "Unavailable"),
+  };
+  return (
+    <section aria-label={text("台指期貨近月行情", "Front-month TX futures")} className="holdings-tx mono">
+      {["day", "night"].map(key => {
+        const row = sessions?.[key], quote = row?.quote;
+        const time = row?.asOf ? new Date(row.asOf).toLocaleString("zh-TW",
+          { timeZone: "Asia/Taipei", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false }) : null;
+        const status = failed && row?.status !== "closed"
+          ? text("更新失敗", "Update failed")
+          : statusNames[row?.status] || (sessions ? statusNames.unavailable : text("讀取中", "Loading"));
+        return (
+          <div data-tx-session={key} key={key}>
+            <div className="holdings-tx-quote">
+              <strong>{key === "day" ? text("台指期貨 早盤", "TX day session") : text("台指期貨 夜盤", "TX night session")}</strong>
+              <strong>{formatQuotePrice(quote?.price)}</strong>
+              <span style={{ color: pnlTone(quote?.changePct) }}>{signedPct(quote?.changePct)}</span>
+            </div>
+            <small>{[row?.tradeDate && `${text("交易日", "Trade date")} ${row.tradeDate}`, time, status].filter(Boolean).join(" · ")}</small>
+          </div>
+        );
+      })}
+    </section>
+  );
+}
+
 function LivePricePanel({ onGoHoldings, holdings, usLive, ledger, onFillDailyTw, hasUsAssets, mobile = false }) {
   // 精簡版面：每檔一行摘要（代號・現價・漲跌％・今日損益），點一下才展開高／低／昨收與市值。
   const [openRows, setOpenRows] = useState({});
@@ -4410,6 +4499,7 @@ function LivePricePanel({ onGoHoldings, holdings, usLive, ledger, onFillDailyTw,
               </div>
             </div>
           )}
+          <HoldingsTxQuotes />
           {/* One flat summary instead of a boxed 今日摘要 plus two repeated
               blocks: portfolio value vs yesterday, then TAIEX vs portfolio. */}
           <div className="pt-2 mt-2" style={{ borderTop: `1px solid ${COLORS.panelBorder}` }}>
@@ -4455,6 +4545,7 @@ function LivePricePanel({ onGoHoldings, holdings, usLive, ledger, onFillDailyTw,
 
         </div>
       )}
+      {!hasLive && !missingRows.length && <HoldingsTxQuotes />}
       {!activeHoldings.length && <Empty text="請先到「持股進度」新增持股並填入股數，才能抓取即時股價" />}
     </Panel>
   );

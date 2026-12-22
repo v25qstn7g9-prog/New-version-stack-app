@@ -250,7 +250,7 @@ export default {
       return holidayScheduleHandler({ request, env, ctx });
     }
     if (url.pathname === "/taifex-tx" && request.method === "GET") {
-      return taifexTxHandler();
+      return taifexTxHandler({ request });
     }
     if (url.pathname === "/intraday-metrics" && request.method === "GET") {
       return intradayMetricsHandler({ request, env, ctx });

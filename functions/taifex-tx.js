@@ -201,9 +201,88 @@ function lastFinishedDayMidnight(nowMs) {
 
 const sessionName = (win) => win.kind === "night" ? "after_hours" : win.kind === "day" ? (win.open ? "regular" : "regular_closed") : win.kind;
 
+// Session-specific quotes for the holdings panel. The existing single-quote
+// response remains available to the forecast panel and MCP.
+export function holdingsTxSchedule(nowMs) {
+  const today = tpeMidnight(nowMs);
+  const business = dayStatus(today) === "business";
+  const dayStart = today + 525 * MIN;
+  const nightStart = today + 900 * MIN;
+  const prior = lookupBusinessDay(today, -1);
+  const day = business && nowMs >= dayStart ? today : prior;
+  const night = business && nowMs >= nightStart ? today : prior;
+  const tradeDay = night == null ? null : lookupBusinessDay(night, 1);
+  const windows = {
+    day: day == null ? null : { start: day + 525 * MIN, end: day + 825 * MIN, tradeDay: day },
+    night: tradeDay == null ? null : { start: night + 900 * MIN, end: night + 1740 * MIN, tradeDay },
+  };
+  const nightCutoff = windows.night ? windows.night.end + 20 * MIN : 0;
+  const polling = (business && nowMs >= dayStart) || nowMs < nightCutoff;
+  const nextTick = nowMs + 15000;
+  const nextBusiness = lookupBusinessDay(today, 1);
+  const nextDayStart = business && nowMs < dayStart ? dayStart
+    : nextBusiness == null ? null : nextBusiness + 525 * MIN;
+  const cutoff = business && nowMs >= dayStart ? today + (24 * 60 + 320) * MIN : nightCutoff;
+  return { windows, nextPollAt: polling && nextTick < cutoff ? nextTick : nextDayStart,
+    pollUntil: polling ? cutoff : null, nextDayStart };
+}
+
+const sessionReports = new Map();
+async function holdingsTxReport(fetchImpl, kind, win) {
+  const reportDate = ymd(win.tradeDay);
+  const startDate = ymd(tpeMidnight(win.start));
+  const key = `${kind}:${reportDate}`;
+  if (fetchImpl === fetch && sessionReports.has(key)) return sessionReports.get(key);
+  const marketCode = kind === "day" ? "0" : "1";
+  const query = new URLSearchParams({ queryType: "2", marketCode, MarketCode: marketCode,
+    queryDate: reportDate, commodity_id: "TX", commodity_idt: "TX" });
+  const response = await timedFetch(fetchImpl, `https://www.taifex.com.tw/cht/3/futDailyMarketReport?${query}`, {
+    headers: { accept: "text/html" },
+  }, 5000);
+  if (!response.ok) return null;
+  const html = await response.text();
+  const label = kind === "day" ? "一般交易時段行情表" : "盤後交易時段行情表";
+  // The exchange can return a different day's report when a requested one isn't published.
+  const headings = [...html.matchAll(/(\d{4}\/\d{2}\/\d{2})[^<>]{0,120}?(一般交易時段行情表|盤後交易時段行情表)/g)];
+  if (!headings.some(([, date, title]) => date === startDate && title === label)) return null;
+  const quote = parseTxRows(html).filter(row => row.price > 0).sort((a, b) => a.expiry.localeCompare(b.expiry))[0];
+  if (!quote) return null;
+  const result = { quote, source: REPORT_SOURCE, asOf: null, tradeDate: reportDate, status: "closed" };
+  if (fetchImpl === fetch) {
+    if (sessionReports.size >= 12) sessionReports.delete(sessionReports.keys().next().value);
+    sessionReports.set(key, result);
+  }
+  return result;
+}
+
+async function holdingsTxResponse(fetchImpl, nowMs) {
+  const { windows, nextPollAt, pollUntil, nextDayStart } = holdingsTxSchedule(nowMs);
+  const newest = [windows.night, windows.day].filter(Boolean).sort((a, b) => b.start - a.start)[0];
+  const { day, night } = windows;
+  const yahoo = newest && nowMs < newest.end + 20 * MIN
+    ? fetchLive(fetchImpl, newest).catch(() => null) : Promise.resolve(null);
+  const session = async (kind, win) => {
+    if (!win) return null;
+    const open = nowMs < win.end;
+    const report = open ? Promise.resolve(null) : holdingsTxReport(fetchImpl, kind, win).catch(() => null);
+    const live = win === newest ? await yahoo : null;
+    if (live && live.asOfMs >= win.start && live.asOfMs <= win.end
+        && liveIsCurrent(live.asOfMs, { ...win, open }, nowMs)) {
+      return await report || { quote: live.quote, asOf: new Date(live.asOfMs).toISOString(),
+        tradeDate: ymd(win.tradeDay), source: LIVE_SOURCE, status: open ? "live" : "last" };
+    }
+    return await report || { tradeDate: ymd(win.tradeDay), status: open ? "waiting" : "unavailable" };
+  };
+  const [dayQuote, nightQuote] = await Promise.all([session("day", day), session("night", night)]);
+  return jsonResponse({ ok: true, day: dayQuote, night: nightQuote, nextPollAt, pollUntil, nextDayStart });
+}
+
 export async function onRequestGet(opts = {}) {
   const fetchImpl = typeof opts?.fetchImpl === "function" ? opts.fetchImpl : fetch;
   const nowMs = Number.isFinite(opts?.now) ? opts.now : Date.now();
+  if (opts.request && new URL(opts.request.url).searchParams.get("view") === "holdings") {
+    return holdingsTxResponse(fetchImpl, nowMs);
+  }
   const win = sessionAt(nowMs);
   const base = {
     version: VERSION,
