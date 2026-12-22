@@ -2080,17 +2080,19 @@ function AssetTracker() {
   const usHoldings = holdings.filter((h) => !isTaiwanSymbol(h.symbol)).map((h) => ({ ...h, shares: holdingShareCount(h, trades) }));
   // 保留原始行情 hook 的形狀不變；券商校準只套在「資產市值層」，不改原始報價。
   const usLive = useUsLivePrices(usHoldings, ready);
-  const [portfolioQuotes, setPortfolioQuotes] = useState({});
-  const [carriedTwSymbols, setCarriedTwSymbols] = useState([]);
+  const [portfolioSnapshot, setPortfolioSnapshot] = useState({ map: {}, failedSymbols: [] });
+  const { map: portfolioQuotes, failedSymbols: carriedTwSymbols } = portfolioSnapshot;
   useEffect(() => {
-    let cancelled = false;
+    let cancelled = false, received = false;
     const receive = (e) => {
       if (!e?.detail?.map) return;
-      setPortfolioQuotes(e.detail.map);
-      setCarriedTwSymbols(e.detail.failedSymbols || []);
+      received = true;
+      setPortfolioSnapshot(ZinfLedger.quoteSnapshot(e.detail));
     };
     window.addEventListener("livePricesUpdated", receive);
-    loadKey("livePrices", null).then((cache) => { if (!cancelled && cache?.map) setPortfolioQuotes((current) => Object.keys(current).length ? current : cache.map); });
+    loadKey("livePrices", null).then((cache) => {
+      if (!cancelled && !received && cache?.map) setPortfolioSnapshot(ZinfLedger.quoteSnapshot(cache));
+    });
     return () => { cancelled = true; window.removeEventListener("livePricesUpdated", receive); };
   }, []);
   const [dividends, setDividends] = useState([]);
@@ -2638,7 +2640,7 @@ function AssetTracker() {
     fx: { rate: usLive?.state?.fx, asOf: usLive?.state?.fxAsOfDate, source: usLive?.state?.fxSource || null },
     usFactor: usAssetLive.calibrationFactor, now: new Date(), holidays: { TW: readTwseHolidayCache()?.days || {} }, record: latest || null,
   });
-  const ledgerChange = ZinfLedger.comparableChange({ valuation: ledgerValuation, quoteDay, prevRecord: yesterdayRecord, trades, today: todayStr() });
+  const ledgerChange = ZinfLedger.comparableChange({ valuation: ledgerValuation, quoteDay, prevRecord: yesterdayRecord, trades, today: todayStr(), carriedSymbols: carriedTwSymbols });
   // </ledger-90>
 
   const tradesInvested = trades.reduce(
@@ -3430,7 +3432,7 @@ function AssetTracker() {
                 return (
                   <Dashboard
                     syncToken={zinfSyncToken} onGoHoldings={() => goToTab("holdings")}
-                    mobile={isMobile} carriedQuotes={carriedTwSymbols.length > 0 || usLive?.state?.failed?.some(s => s !== "USD/TWD")} ledger={ledgerValuation} ledgerChange={ledgerChange} onQuickTrade={openQuickTrade} onOpenSource={() => setSourceOpen(true)}
+                    mobile={isMobile} carriedQuotes={twHeld.some(h => carriedTwSymbols.includes(h.symbol)) || usLive?.state?.failed?.some(s => s !== "USD/TWD")} ledger={ledgerValuation} ledgerChange={ledgerChange} onQuickTrade={openQuickTrade} onOpenSource={() => setSourceOpen(true)}
                     totalToday={totalToday} currentTwValue={currentTwValue} currentUsValue={currentUsValue}
                     dailyChange={dailyChange} dailyChangePct={dailyChangePct}
                     capitalGain={capitalGain} totalDividends={totalDividends} totalReturn={totalReturn}
