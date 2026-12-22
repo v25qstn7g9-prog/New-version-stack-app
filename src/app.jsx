@@ -3895,98 +3895,6 @@ function holdingDayAmount(row,closed,usLive) {
   return Math.sign(value)*Math.round(Math.abs(value));
 }
 
-function HoldingPlanet({ active, rows, closed, usLive, marketIndex, holdingCount, rowDay, twRowDay }) {
-  const canvas = useRef(null);
-  const en = UI_SHOW_ENGLISH;
-  function tpeStamp(d) {
-    return d.toLocaleString(en ? "en-GB" : "zh-TW", {timeZone:"Asia/Taipei", month:"2-digit", day:"2-digit", hour:"2-digit", minute:"2-digit",hour12:false});
-  }
-  const total = rows.reduce((sum,r)=>sum+(Number.isFinite(r.value)?r.value:0),0);
-  const indexDate = new Date(marketIndex?.asOfDate || marketIndex?.fetchedAt || NaN);
-  const indexTime = Number.isFinite(indexDate.getTime()) ? tpeStamp(indexDate) : "";
-  const indexChange = marketIndex ? (marketIndex.price/marketIndex.prevClose-1)*100 : null;
-  const complete = holdingCount===rows.length && rows.every(r=>Number.isFinite(r.value) && Number(r.price)>0);
-  const cost = holdingCount===rows.length ? knownHoldingCost(rows) : null;
-  const unrealized = complete && cost!=null ? total-cost : null;
-  const freshIndex = marketIndex && !marketIndex.isStale && indexTime && taipeiDateKey(indexDate)===todayStr();
-  const comparable = freshIndex && !closed && twRowDay && rows.every(r=>r.isUS || (!r.lastSeen && r.asOfDate && taipeiDateKey(new Date(r.asOfDate))===todayStr()));
-  const gap = comparable ? twRowDay.pct-indexChange : null;
-  const largest = complete && total>0 ? Math.max(...rows.map(r=>r.value/total*100)) : null;
-  const fresh = complete && rows.every(r=>!r.quoteIsStale && !r.isFromCache && !r.lastSeen);
-  const summary = [
-    [en?"Value":"持股市值",complete?total:null,"cash"],
-    [en?"Today":"今日損益",fresh?rowDay?.change:null,"delta"],
-    [en?"Cost":"持股成本",cost,"cash"],
-    [en?"TAIEX":"加權漲跌",marketIndex?.isStale?null:indexChange,"pct"],
-    [en?"Open P/L":"未實現",unrealized,"delta"],
-    [en?"TW gap":"台股差距",gap,"gap"],
-    [en?"Largest":"最大占比",largest,"weight"],
-    [en?"Return":"持股報酬",cost>0 && unrealized!=null ? unrealized/cost*100 : null,"pct"]
-  ];
-  const metrics = summary.map(([,v])=>Number.isFinite(v)?v:null);
-  function strip(start) {
-    return <div className="fo-quotes fo-strip">{summary.slice(start,start+4).map(([label,v,kind],i)=>{
-      const signed = kind!=="cash" && kind!=="weight";
-      const color = !Number.isFinite(v)?"#93a7bf":kind==="weight" && v>30?"#ffd184":signed && v?(v>0?"#ff9ab0":"#67e2bd"):"#e4efff";
-      const text = !Number.isFinite(v)?"—":kind==="cash"?nf(v):kind==="delta"?signedNf(v):kind==="weight"?v.toFixed(1)+"%":kind==="gap"?(v>0?"+":"")+v.toFixed(2)+" pp":signedPct(v);
-      return <div key={label} style={{borderColor:metrics[start+i]==null?"transparent":start+i===3?"#ffdb81":start+i===7?"#78bdff":"#688fb8"}}>{label}<b style={{color}}>{text}</b></div>;
-    })}</div>;
-  }
-  const portfolio = rows.map(r=>({
-    symbol:r.symbol,price:Number(r.price),base:r.prevCloseOk ? Number(r.prevClose) : null,
-    low:Number(r.low)>0 && Number(r.low)<=Number(r.price)?Number(r.low):null,
-    high:Number(r.high)>=Number(r.price)?Number(r.high):null,
-    session:r.asOfDate && Number.isFinite(new Date(r.asOfDate).getTime()) ? new Date(r.asOfDate).toLocaleDateString("sv-SE",{timeZone:r.isUS?"America/New_York":"Asia/Taipei"}) : null,
-    relative:comparable && !r.isUS ? r.chgPct-indexChange : null,
-    cached:Boolean(r.quoteIsStale || r.isFromCache || r.lastSeen),
-    weight:total>0 && Number.isFinite(r.value) ? r.value/total : 0,
-  })).filter(r=>r.price>0 && r.base>0);
-  const portfolioKey = JSON.stringify([portfolio,metrics,HIDE_AMOUNTS]);
-  const movers = rows.filter(r=>rowDay && fresh && holdingDayAmount(r,closed,usLive)!=null)
-    .map(r=>({symbol:r.symbol,amount:holdingDayAmount(r,closed,usLive)})).sort((a,b)=>b.amount-a.amount);
-  const leaders = [movers[0]?.amount>0?movers[0]:null,movers.at(-1)?.amount<0?movers.at(-1):null];
-  const listed = active.map(r=>({symbol:r.symbol,name:r.name}));
-  const listedKey = JSON.stringify(listed);
-  const scene = useRef(null);
-  useLayoutEffect(() => {
-    scene.current = window.mountHoldingPlanet(canvas.current);
-    return () => scene.current.destroy();
-  }, []);
-  useLayoutEffect(() => {
-    scene.current.update({en,marketIndex,portfolio,metrics,listed,hidden:HIDE_AMOUNTS});
-  }, [en,marketIndex,portfolioKey,listedKey]);
-  return <section className="forma-orbit" aria-label={en ? "Holdings planet" : "持股星球"}>
-    <div className="fo-layout">
-      <div className="fo-visual">
-        <div className="fo-key">{en?"On globe":"同球持股"} {portfolio.length}/{holdingCount} · {en?"Larger dots = higher weight":"光點大小代表占比"}{portfolio.some(r=>r.cached) ? (en?" · Grey = cached":" · 灰色為舊報價") : ""}</div>
-        {strip(0)}
-        <div className="trace-map">
-          <div className="trace-list" />
-          <div className="trace-center"><canvas aria-hidden="true" ref={canvas} /></div>
-          <div className="trace-list" />
-          <canvas className="trace-overlay" aria-hidden="true" />
-        </div>
-        {strip(4)}
-      </div>
-      <div className="fo-details">
-        <div className="fo-index">
-          <span>{en?"TAIEX":"加權指數"}</span>
-          {marketIndex ? <>
-            <b>{formatQuotePrice(Number(marketIndex.price))}</b>
-            <b style={{color:indexChange>0?"#ff9ab0":indexChange<0?"#67e2bd":"inherit"}}>{signedPct(indexChange)}</b>
-            <small>{marketIndex.isStale ? (en?"Previous ":"上次報價 ") : ""}{indexTime} {indexTime && (en?"Taipei":"台北")}</small>
-          </> : <span>{en?"Awaiting data":"待報價"}</span>}
-        </div>
-        {leaders.some(Boolean) && <div className="fo-movers">{leaders.map((m,i)=>m && <div key={m.symbol}>
-          {i?(en?"Drag":"拖累"):(en?"Lift":"拉抬")} {m.symbol} <b style={{color:i?"#67e2bd":"#ff9ab0"}}>{signedNf(m.amount)}</b></div>)}</div>}
-        <details className="fo-help"><summary>{en?"Orbit guide":"星球圖例與計算"}</summary>
-          {en?"Light travels from each quote to its visible point and fades behind the sphere. Grey cards are cached or unavailable. Gold orbit = TAIEX, blue = unrealized return. TW gap is in percentage points. Amounts in NT$.":"流光從代號卡片前往球面，轉到背面時淡出。灰色卡片表示舊報價或待報價。球面基準為昨收，光點大小代表已估值占比。金環為加權指數，藍環為未實現報酬率。台股差距以百分點（pp）表示。金額為新台幣。"}
-        </details>
-      </div>
-    </div>
-  </section>;
-}
-
 function LivePricePanel({ onGoHoldings, holdings, usLive, ledger, onFillDailyTw, hasUsAssets }) {
   // 精簡版面：每檔一行摘要（代號・現價・漲跌％・今日損益），點一下才展開高／低／昨收與市值。
   const [openRows, setOpenRows] = useState({});
@@ -4378,7 +4286,6 @@ function LivePricePanel({ onGoHoldings, holdings, usLive, ledger, onFillDailyTw,
 
       {hasLive && (
         <div>
-          <HoldingPlanet active={activeHoldings} rowDay={rowDay} twRowDay={twRowDay} rows={rows} holdingCount={activeHoldings.length} closed={marketClosedNow} usLive={usLive} marketIndex={indexPrevCloseOk ? marketIndex : null} />
           <div className="live-quote-list">
             <div className="portfolio-columns">
               <span>{uiText("名稱／代號")}</span><span>{uiText("市值")}</span><span>{uiText("今日損益")}</span>
