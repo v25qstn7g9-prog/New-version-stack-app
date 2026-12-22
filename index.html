@@ -115,6 +115,21 @@
       padding-bottom: max(8px, var(--ai-bottom-safe));
       padding-inline: max(12px, env(safe-area-inset-left, 0px)) max(12px, env(safe-area-inset-right, 0px));
     }
+    @media (max-width: 767px) {
+      html.za-clean .ai-panel-wrap .ai-panel-h {
+        width: 100%;
+        border-inline: 0 !important;
+        border-radius: 0 !important;
+      }
+      .ai-panel-h .ai-chat-scroll {
+        padding-left: max(10px, env(safe-area-inset-left, 0px));
+        padding-right: max(10px, env(safe-area-inset-right, 0px));
+      }
+      .ai-panel-h .ai-chat-reply {
+        width: 100%;
+        max-width: none;
+      }
+    }
     html.ai-chat-open .premium-tabbar {
       opacity: 0 !important;
       visibility: hidden !important;
@@ -957,7 +972,7 @@
   <div id="root"></div>
   <div id="boot-error"></div>
 
-  <script src="/app.js?v=39"></script>
+  <script src="/app.js?v=40"></script>
   <script src="/za-cat.js?v=17" defer></script>
   <script src="/clean-ui.js?v=4" defer></script>
 </body>
