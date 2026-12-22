@@ -532,6 +532,8 @@ const UI_EN = {
   "累積報酬": "Total Return",
   "目標進度": "Goal Progress",
   "在高點": "At high",
+  "市場指數": "Market indices",
+  "無資料": "No data",
   "回撤": "Drawdown",
   "高／低・昨收": "High / Low · Prev",
   "昨收": "Prev Close",
@@ -4345,209 +4347,216 @@ function LivePricePanel({ onGoHoldings, holdings, usLive, ledger, onFillDailyTw,
   const quotedIds = new Set(rows.map(r => r.id));
   const missingRows = mobile ? activeHoldings.filter(h => !quotedIds.has(h.id)) : [];
   return (
-    <Panel title="我的持股">
-      {onGoHoldings && <button type="button" className="portfolio-all" onClick={onGoHoldings}>{uiText("全部持股")} ›</button>}
-      {/* 重新整理鈕放在這一列的最左邊：右下角的 AI 貓咪按鈕（固定在畫面右側）捲到同一高度時才不會蓋住它。 */}
-      <div className="flex items-center justify-start gap-2 mb-2 live-status-row" style={{ flexWrap: "nowrap" }}>
-        <button
-          onClick={() => { fetchAllLive(true); usLive?.refresh?.(); }}
-          disabled={liveStatus === "loading" || usLive?.state?.status === "loading" || !activeHoldings.length}
-          className="forma-tap live-refresh-icon relative rounded-full flex items-center justify-center flex-shrink-0"
-          style={{ width: 44, height: 44, background: "transparent", color: COLORS.gold, border: `1px solid ${COLORS.panelBorder}`, opacity: !activeHoldings.length ? 0.5 : 1 }}
-          aria-label={uiText("抓取即時股價")} title={uiText("抓取即時股價")}
-        >
-          {/* 開盤時本來就每 15 秒自動更新，這顆只是手動立刻重抓：縮成一個重新整理圖示 */}
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"
-            style={{ visibility: (liveStatus === "loading" || usLive?.state?.status === "loading") ? "hidden" : "visible" }}>
-            <path d="M21 12a9 9 0 1 1-2.64-6.36" /><path d="M21 3v6h-6" />
-          </svg>
-          {(liveStatus === "loading" || usLive?.state?.status === "loading") && (
-            <span className="absolute inset-0 flex items-center justify-center">
-              <Loader2 size={15} className="animate-spin" />
-            </span>
-          )}
-        </button>
-        <div className={`live-status-line text-[11px] ${marketClosedNow ? "is-closed" : ""}`} style={{ color: COLORS.sub, minWidth: 0, flex: "1 1 auto" }}>
-          <span className="live-status-text">
-            {/* 休市日（週末、國定假日、補假）提醒：v2.46 原有，10/05 美股改版時被拿掉，這裡補回 */}
-            {marketClosedNow && <span className="live-closed-note">{UI_SHOW_ENGLISH
-              ? `${todayClosure?.name || "Market holiday"} · Taiwan market closed, auto refresh paused${staleOne ? ` · showing ${staleOne.asOfDate.getMonth() + 1}/${staleOne.asOfDate.getDate()} close` : ""}`
-              : `${todayClosure?.name || "今日休市"}・台股休市，已停止自動更新${staleOne ? `・顯示 ${staleOne.asOfDate.getMonth() + 1}/${staleOne.asOfDate.getDate()} 收盤價` : ""}`}</span>}
-            {!marketClosedNow && <span>{UI_SHOW_ENGLISH ? "TW: 15s when open" : "台股開盤每 15 秒"}</span>}
-            {activeHoldings.some((h) => !isTaiwanSymbol(h.symbol)) && <span>{UI_SHOW_ENGLISH ? " · US: 30s when open" : "・美股開盤每 30 秒"}</span>}
-            {liveAt && <span>・{liveAt.toLocaleTimeString("zh-TW", { hour12: false })}</span>}
-            {liveStatus === "error" && <span>・{UI_SHOW_ENGLISH ? "TW quote unavailable" : "台股報價暫時失敗"}</span>}
-            {liveStatus === "done" && failedSymbols.length > 0 && <span>・{UI_SHOW_ENGLISH ? "TW: previous price used" : "台股部分沿用上次報價"}</span>}
-            {usLive?.state?.failed?.length > 0 && <span>・{UI_SHOW_ENGLISH ? "US: previous price used" : "美股部分沿用上次報價"}</span>}
-          </span>
-        </div>
-      </div>
-
-      {(hasLive || missingRows.length > 0) && (
-        <div>
-          <div className="live-quote-list">
-            <div className="portfolio-columns">
-              <span>{uiText("名稱／代號")}</span><span>{mobile ? (UI_SHOW_ENGLISH ? "Value (TWD)" : "市值（台幣）") : uiText("市值")}</span><span>{uiText("今日損益")}</span>
+    <>
+      <Panel title="市場指數">
+        {hasMarketIndex ? (
+          <div className="mb-2">
+            <button type="button" className="live-q-sum" onClick={() => setIndexOpen((v) => !v)} aria-expanded={indexOpen}
+              aria-label={UI_SHOW_ENGLISH ? "TAIEX details" : "加權指數：點一下看高低與昨收"}>
+              <span className="live-q-sym"><UiLabel zh="加權指數" /></span>
+              <span className="live-q-price mono">{formatQuotePrice(indexPrice)}</span>
+              <span className="live-q-chg mono" style={{ color: pnlTone(indexChange) }}>
+                {markSigned(indexChange, signedPct(indexChangePct))}
+              </span>
+            </button>
+            <div className="flex justify-between items-baseline gap-2 mono live-q-sub">
+              {indexPrevCloseOk ? (
+                <span style={{ color: pnlTone(indexChange) }}>
+                  <UiLabel zh="漲跌" inline /> {pnlSign(indexChange, "−")}{fmt2(Math.abs(indexChange))} <UiLabel zh="點" inline />
+                </span>
+              ) : <span />}
+              {vsMarketPct != null && (
+                <span style={{ color: pnlTone(vsMarketPct) }}>
+                  <UiLabel zh={Number(vsMarketPct.toFixed(2)) > 0 ? "贏大盤" : Number(vsMarketPct.toFixed(2)) < 0 ? "輸大盤" : "與大盤持平"} inline /> {signedPct(vsMarketPct)}
+                </span>
+              )}
             </div>
-            {[...rows].sort((x, y) => y.value - x.value).map((r) => {
-              const open = Boolean(openRows[r.id]);
-              const stalePending = r.quoteIsStale && isTwseTradingHours() && !marketClosedNow;
-              const dayAmount = holdingDayAmount(r,marketClosedNow,usLive);
-              const showDay = dayAmount != null;
-              const tone = showDay ? pnlTone(r.chg) : COLORS.sub;
-              const rowSpark = open ? withLive(sparkFor(r.symbol), r.quoteIsStale || r.isFromCache ? null : r.price) : [];
-              return (
-              <div key={r.id} className="live-quote-row">
-                <button type="button" className="live-q-sum" onClick={() => toggleRow(r.id)} aria-expanded={open}>
-                  <span className="portfolio-name" title={r.name || r.symbol}>
-                    <strong>{r.name || r.symbol}</strong>
-                    {r.name && <small>{r.symbol}</small>}
-                  </span>
-                  <span data-live-amount>{r.value == null ? "—" : nf(r.value)}</span>
-                  <span style={{ color: showDay ? pnlTone(dayAmount) : COLORS.sub }}>
-                    {showDay ? <>
-                      <span data-live-amount key={dayAmount} className="quote-change">{markSigned(dayAmount, signedNf(dayAmount))}</span>
-                      <small>{signedPct(r.chgPct)}</small>
-                    </> : stalePending ? uiText("待更新") : "—"}
-                  </span>
-                </button>
-                {open && rowSpark.length >= 2 && (
-                <div className="h-[20px] mt-1 opacity-80">
-                  <SessionSparkline points={rowSpark} baseline={r.prevClose} width={240} height={20} tone={tone} placeholder={false} />
-                </div>
+            {indexOpen && (
+              <div className="flex justify-between items-baseline gap-2 mono live-q-sub" style={{ color: COLORS.sub }}>
+                <span>
+                  {Number.isFinite(Number(marketIndex?.high))&&Number.isFinite(Number(marketIndex?.low))
+                    ? (UI_SHOW_ENGLISH
+                      ? <>High {formatQuotePrice(marketIndex.high)} | Low {formatQuotePrice(marketIndex.low)}</>
+                      : <>高 {formatQuotePrice(marketIndex.high)}｜低 {formatQuotePrice(marketIndex.low)}</>)
+                    : null}
+                </span>
+                {indexPrevCloseOk && (
+                  <span><UiLabel zh="昨收" inline /> {fmt2(indexPrevClose)}</span>
                 )}
-                {open && (
-                <div className="live-quote-grid mono live-q-detail">
-                  <div style={{ color: COLORS.sub }}>
-                    <span className="live-q-price mono">
-                      {quotePriceText(r.price, r.isUS)}
-                      {r.isUS && quoteNtd(r, r.price) != null && <span className="live-q-weight">≈ NT$ {formatNtdPrice(quoteNtd(r, r.price))}</span>}
+              </div>
+            )}
+            <div className="h-[22px] mt-1 opacity-80">
+              <SessionSparkline points={indexSpark} baseline={indexPrevClose} width={300} height={22} tone={pnlTone(indexChange)} />
+            </div>
+          </div>
+        ) : (
+          <div className="live-q-sub">
+            <UiLabel zh="加權指數" inline /> <span aria-label={uiText("無資料")}>—</span>
+          </div>
+        )}
+        <HoldingsTxQuotes />
+      </Panel>
+      <Panel title="我的持股">
+        {onGoHoldings && <button type="button" className="portfolio-all" onClick={onGoHoldings}>{uiText("全部持股")} ›</button>}
+        {/* 重新整理鈕放在這一列的最左邊：右下角的 AI 貓咪按鈕（固定在畫面右側）捲到同一高度時才不會蓋住它。 */}
+        <div className="flex items-center justify-start gap-2 mb-2 live-status-row" style={{ flexWrap: "nowrap" }}>
+          <button
+            onClick={() => { fetchAllLive(true); usLive?.refresh?.(); }}
+            disabled={liveStatus === "loading" || usLive?.state?.status === "loading" || !activeHoldings.length}
+            className="forma-tap live-refresh-icon relative rounded-full flex items-center justify-center flex-shrink-0"
+            style={{ width: 44, height: 44, background: "transparent", color: COLORS.gold, border: `1px solid ${COLORS.panelBorder}`, opacity: !activeHoldings.length ? 0.5 : 1 }}
+            aria-label={uiText("抓取即時股價")} title={uiText("抓取即時股價")}
+          >
+            {/* 開盤時本來就每 15 秒自動更新，這顆只是手動立刻重抓：縮成一個重新整理圖示 */}
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"
+              style={{ visibility: (liveStatus === "loading" || usLive?.state?.status === "loading") ? "hidden" : "visible" }}>
+              <path d="M21 12a9 9 0 1 1-2.64-6.36" /><path d="M21 3v6h-6" />
+            </svg>
+            {(liveStatus === "loading" || usLive?.state?.status === "loading") && (
+              <span className="absolute inset-0 flex items-center justify-center">
+                <Loader2 size={15} className="animate-spin" />
+              </span>
+            )}
+          </button>
+          <div className={`live-status-line text-[11px] ${marketClosedNow ? "is-closed" : ""}`} style={{ color: COLORS.sub, minWidth: 0, flex: "1 1 auto" }}>
+            <span className="live-status-text">
+              {/* 休市日（週末、國定假日、補假）提醒：v2.46 原有，10/05 美股改版時被拿掉，這裡補回 */}
+              {marketClosedNow && <span className="live-closed-note">{UI_SHOW_ENGLISH
+                ? `${todayClosure?.name || "Market holiday"} · Taiwan market closed, auto refresh paused${staleOne ? ` · showing ${staleOne.asOfDate.getMonth() + 1}/${staleOne.asOfDate.getDate()} close` : ""}`
+                : `${todayClosure?.name || "今日休市"}・台股休市，已停止自動更新${staleOne ? `・顯示 ${staleOne.asOfDate.getMonth() + 1}/${staleOne.asOfDate.getDate()} 收盤價` : ""}`}</span>}
+              {!marketClosedNow && <span>{UI_SHOW_ENGLISH ? "TW: 15s when open" : "台股開盤每 15 秒"}</span>}
+              {activeHoldings.some((h) => !isTaiwanSymbol(h.symbol)) && <span>{UI_SHOW_ENGLISH ? " · US: 30s when open" : "・美股開盤每 30 秒"}</span>}
+              {liveAt && <span>・{liveAt.toLocaleTimeString("zh-TW", { hour12: false })}</span>}
+              {liveStatus === "error" && <span>・{UI_SHOW_ENGLISH ? "TW quote unavailable" : "台股報價暫時失敗"}</span>}
+              {liveStatus === "done" && failedSymbols.length > 0 && <span>・{UI_SHOW_ENGLISH ? "TW: previous price used" : "台股部分沿用上次報價"}</span>}
+              {usLive?.state?.failed?.length > 0 && <span>・{UI_SHOW_ENGLISH ? "US: previous price used" : "美股部分沿用上次報價"}</span>}
+            </span>
+          </div>
+        </div>
+
+        {(hasLive || missingRows.length > 0) && (
+          <div>
+            <div className="live-quote-list">
+              <div className="portfolio-columns">
+                <span>{uiText("名稱／代號")}</span><span>{mobile ? (UI_SHOW_ENGLISH ? "Value (TWD)" : "市值（台幣）") : uiText("市值")}</span><span>{uiText("今日損益")}</span>
+              </div>
+              {[...rows].sort((x, y) => y.value - x.value).map((r) => {
+                const open = Boolean(openRows[r.id]);
+                const stalePending = r.quoteIsStale && isTwseTradingHours() && !marketClosedNow;
+                const dayAmount = holdingDayAmount(r,marketClosedNow,usLive);
+                const showDay = dayAmount != null;
+                const tone = showDay ? pnlTone(r.chg) : COLORS.sub;
+                const rowSpark = open ? withLive(sparkFor(r.symbol), r.quoteIsStale || r.isFromCache ? null : r.price) : [];
+                return (
+                <div key={r.id} className="live-quote-row">
+                  <button type="button" className="live-q-sum" onClick={() => toggleRow(r.id)} aria-expanded={open}>
+                    <span className="portfolio-name" title={r.name || r.symbol}>
+                      <strong>{r.name || r.symbol}</strong>
+                      {r.name && <small>{r.symbol}</small>}
                     </span>
-                    <div>{uiText("佔比")} {r.value != null && totalValue > 0 ? `${Math.round((r.value / totalValue) * 100)}%` : "—"}</div>
+                    <span data-live-amount>{r.value == null ? "—" : nf(r.value)}</span>
+                    <span style={{ color: showDay ? pnlTone(dayAmount) : COLORS.sub }}>
+                      {showDay ? <>
+                        <span data-live-amount key={dayAmount} className="quote-change">{markSigned(dayAmount, signedNf(dayAmount))}</span>
+                        <small>{signedPct(r.chgPct)}</small>
+                      </> : stalePending ? uiText("待更新") : "—"}
+                    </span>
+                  </button>
+                  {open && rowSpark.length >= 2 && (
+                  <div className="h-[20px] mt-1 opacity-80">
+                    <SessionSparkline points={rowSpark} baseline={r.prevClose} width={240} height={20} tone={tone} placeholder={false} />
                   </div>
-                  <div className="live-quote-stats" style={{ color: COLORS.sub }}>
-                    <div><UiLabel zh="高" inline /> {quotePriceText(r.high, r.isUS)}</div>
-                    <div><UiLabel zh="低" inline /> {quotePriceText(r.low, r.isUS)}</div>
-                    <div><UiLabel zh="昨收" inline /> {r.prevCloseOk ? quotePriceText(r.prevClose, r.isUS) : "—"}</div>
-                  </div>
-                  <div className="text-right">
-                    <div style={{ color: COLORS.sub }}><UiLabel zh="漲跌" inline /></div>
-                    <div style={{ color: tone }}>
-                      {stalePending ? <UiLabel zh="待更新" /> : showDay ? <>{markSigned(r.chg, `${pnlSign(r.chg)}${quotePriceText(Math.abs(r.chg), r.isUS)}`)}</> : "—"}
+                  )}
+                  {open && (
+                  <div className="live-quote-grid mono live-q-detail">
+                    <div style={{ color: COLORS.sub }}>
+                      <span className="live-q-price mono">
+                        {quotePriceText(r.price, r.isUS)}
+                        {r.isUS && quoteNtd(r, r.price) != null && <span className="live-q-weight">≈ NT$ {formatNtdPrice(quoteNtd(r, r.price))}</span>}
+                      </span>
+                      <div>{uiText("佔比")} {r.value != null && totalValue > 0 ? `${Math.round((r.value / totalValue) * 100)}%` : "—"}</div>
+                    </div>
+                    <div className="live-quote-stats" style={{ color: COLORS.sub }}>
+                      <div><UiLabel zh="高" inline /> {quotePriceText(r.high, r.isUS)}</div>
+                      <div><UiLabel zh="低" inline /> {quotePriceText(r.low, r.isUS)}</div>
+                      <div><UiLabel zh="昨收" inline /> {r.prevCloseOk ? quotePriceText(r.prevClose, r.isUS) : "—"}</div>
+                    </div>
+                    <div className="text-right">
+                      <div style={{ color: COLORS.sub }}><UiLabel zh="漲跌" inline /></div>
+                      <div style={{ color: tone }}>
+                        {stalePending ? <UiLabel zh="待更新" /> : showDay ? <>{markSigned(r.chg, `${pnlSign(r.chg)}${quotePriceText(Math.abs(r.chg), r.isUS)}`)}</> : "—"}
+                      </div>
+                    </div>
+                    <div className="text-right">
+                      <div style={{ color: COLORS.sub }}><UiLabel zh="市值" inline /></div>
+                      {(() => { if (r.value == null) return "—"; const a = ntdAmount(r.value, UI_SHOW_ENGLISH); return <div className="font-bold whitespace-nowrap" data-live-amount style={a.small ? { fontSize: 12 } : undefined}>{maskAmt(a.text)}</div>; })()}
                     </div>
                   </div>
-                  <div className="text-right">
-                    <div style={{ color: COLORS.sub }}><UiLabel zh="市值" inline /></div>
-                    {(() => { if (r.value == null) return "—"; const a = ntdAmount(r.value, UI_SHOW_ENGLISH); return <div className="font-bold whitespace-nowrap" data-live-amount style={a.small ? { fontSize: 12 } : undefined}>{maskAmt(a.text)}</div>; })()}
+                  )}
+                  {r.isUS && r.asOfDate && <div className="text-[9px] text-right mt-0.5" style={{ color: COLORS.sub }}>
+                    {UI_SHOW_ENGLISH ? "US quote " : "美股報價 "}{new Date(r.asOfDate).toLocaleString("zh-TW", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false })}
+                  </div>}
+                </div>
+                );
+              })}
+              {missingRows.map(h => (
+                <div className="live-quote-row" key={h.id}>
+                  <div className="portfolio-columns iphone-missing-row">
+                    <span className="portfolio-name"><strong>{h.name || h.symbol}</strong>
+                      <small>{h.symbol} · {UI_SHOW_ENGLISH ? "Quote unavailable" : "缺報價"}</small></span>
+                    <span>—</span><span>—</span>
                   </div>
                 </div>
-                )}
-                {r.isUS && r.asOfDate && <div className="text-[9px] text-right mt-0.5" style={{ color: COLORS.sub }}>
-                  {UI_SHOW_ENGLISH ? "US quote " : "美股報價 "}{new Date(r.asOfDate).toLocaleString("zh-TW", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false })}
-                </div>}
-              </div>
-              );
-            })}
-            {missingRows.map(h => (
-              <div className="live-quote-row" key={h.id}>
-                <div className="portfolio-columns iphone-missing-row">
-                  <span className="portfolio-name"><strong>{h.name || h.symbol}</strong>
-                    <small>{h.symbol} · {UI_SHOW_ENGLISH ? "Quote unavailable" : "缺報價"}</small></span>
-                  <span>—</span><span>—</span>
-                </div>
-              </div>
-            ))}
-          </div>
-          {hasMarketIndex && (
-            <div className="mb-2">
-              <button type="button" className="live-q-sum" onClick={() => setIndexOpen((v) => !v)} aria-expanded={indexOpen}
-                aria-label={UI_SHOW_ENGLISH ? "TAIEX details" : "加權指數：點一下看高低與昨收"}>
-                <span className="live-q-sym"><UiLabel zh="加權指數" /></span>
-                <span className="live-q-price mono">{formatQuotePrice(indexPrice)}</span>
-                <span className="live-q-chg mono" style={{ color: pnlTone(indexChange) }}>
-                  {markSigned(indexChange, signedPct(indexChangePct))}
-                </span>
+              ))}
+            </div>
+            {/* One flat summary instead of a boxed 今日摘要 plus two repeated
+                blocks: portfolio value vs yesterday, then TAIEX vs portfolio. */}
+            <div className="pt-2 mt-2" style={{ borderTop: `1px solid ${COLORS.panelBorder}` }}>
+              {/* 台股／美股市值、合計、較昨日跟最上面的總資產卡重複：預設收起，要看再點開 */}
+              <button type="button" className="live-q-more" onClick={() => setSummaryOpen((v) => !v)} aria-expanded={summaryOpen} style={{ color: COLORS.sub }}>
+                <UiLabel zh={summaryOpen ? "收起市值明細" : "市值明細"} inline /> <ExpandChevron open={summaryOpen} size={13} />
               </button>
-              <div className="flex justify-between items-baseline gap-2 mono live-q-sub">
-                {indexPrevCloseOk ? (
-                  <span style={{ color: pnlTone(indexChange) }}>
-                    <UiLabel zh="漲跌" inline /> {pnlSign(indexChange, "−")}{fmt2(Math.abs(indexChange))} <UiLabel zh="點" inline />
-                  </span>
-                ) : <span />}
-                {vsMarketPct != null && (
-                  <span style={{ color: pnlTone(vsMarketPct) }}>
-                    <UiLabel zh={Number(vsMarketPct.toFixed(2)) > 0 ? "贏大盤" : Number(vsMarketPct.toFixed(2)) < 0 ? "輸大盤" : "與大盤持平"} inline /> {signedPct(vsMarketPct)}
-                  </span>
-                )}
-              </div>
-              {indexOpen && (
-                <div className="flex justify-between items-baseline gap-2 mono live-q-sub" style={{ color: COLORS.sub }}>
-                  <span>
-                    {Number.isFinite(Number(marketIndex?.high))&&Number.isFinite(Number(marketIndex?.low))
-                      ? (UI_SHOW_ENGLISH
-                        ? <>High {formatQuotePrice(marketIndex.high)} | Low {formatQuotePrice(marketIndex.low)}</>
-                        : <>高 {formatQuotePrice(marketIndex.high)}｜低 {formatQuotePrice(marketIndex.low)}</>)
-                      : null}
-                  </span>
-                  {indexPrevCloseOk && (
-                    <span><UiLabel zh="昨收" inline /> {fmt2(indexPrevClose)}</span>
-                  )}
-                </div>
-              )}
-              <div className="h-[22px] mt-1 opacity-80">
-                <SessionSparkline points={indexSpark} baseline={indexPrevClose} width={300} height={22} tone={pnlTone(indexChange)} />
-              </div>
-            </div>
-          )}
-          <HoldingsTxQuotes />
-          {/* One flat summary instead of a boxed 今日摘要 plus two repeated
-              blocks: portfolio value vs yesterday, then TAIEX vs portfolio. */}
-          <div className="pt-2 mt-2" style={{ borderTop: `1px solid ${COLORS.panelBorder}` }}>
-            {/* 台股／美股市值、合計、較昨日跟最上面的總資產卡重複：預設收起，要看再點開 */}
-            <button type="button" className="live-q-more" onClick={() => setSummaryOpen((v) => !v)} aria-expanded={summaryOpen} style={{ color: COLORS.sub }}>
-              <UiLabel zh={summaryOpen ? "收起市值明細" : "市值明細"} inline /> <ExpandChevron open={summaryOpen} size={13} />
-            </button>
-            {summaryOpen && (<>
-            <div className="space-y-1 mono">
-              <div className="flex justify-between items-baseline gap-2 text-xs">
-                <span style={{ color: COLORS.sub }}><UiLabel zh="台股持股市值" /></span>
-                <span className="font-bold" style={{ color: COLORS.gold }}>{twLiveValue == null ? uiText("未知") : `NT$ ${maskAmt(formatNtdPrice(twLiveValue, 0))}`}</span>
-              </div>
-              {usCount > 0 && (
+              {summaryOpen && (<>
+              <div className="space-y-1 mono">
                 <div className="flex justify-between items-baseline gap-2 text-xs">
-                  <span style={{ color: COLORS.sub }}><UiLabel zh="美股持股市值" /></span>
-                  <span className="font-bold" style={{ color: COLORS.gold }}>{usLiveValue == null ? uiText("未知") : `NT$ ${maskAmt(formatNtdPrice(usLiveValue, 0))}`}</span>
+                  <span style={{ color: COLORS.sub }}><UiLabel zh="台股持股市值" /></span>
+                  <span className="font-bold" style={{ color: COLORS.gold }}>{twLiveValue == null ? uiText("未知") : `NT$ ${maskAmt(formatNtdPrice(twLiveValue, 0))}`}</span>
                 </div>
-              )}
-              <div className="flex justify-between items-baseline gap-2 text-[11px] pt-1"
-                style={{ borderTop: `1px dashed ${COLORS.panelBorder}` }}>
-                <span style={{ color: COLORS.sub }}><UiLabel zh={quoteComplete ? "合計市值" : "目前可得市值（部分）"} /></span>
-                <span style={{ color: COLORS.text }}>{totalValue == null ? uiText("未知") : `NT$ ${maskAmt(formatNtdPrice(totalValue, 0))}`}</span>
+                {usCount > 0 && (
+                  <div className="flex justify-between items-baseline gap-2 text-xs">
+                    <span style={{ color: COLORS.sub }}><UiLabel zh="美股持股市值" /></span>
+                    <span className="font-bold" style={{ color: COLORS.gold }}>{usLiveValue == null ? uiText("未知") : `NT$ ${maskAmt(formatNtdPrice(usLiveValue, 0))}`}</span>
+                  </div>
+                )}
+                <div className="flex justify-between items-baseline gap-2 text-[11px] pt-1"
+                  style={{ borderTop: `1px dashed ${COLORS.panelBorder}` }}>
+                  <span style={{ color: COLORS.sub }}><UiLabel zh={quoteComplete ? "合計市值" : "目前可得市值（部分）"} /></span>
+                  <span style={{ color: COLORS.text }}>{totalValue == null ? uiText("未知") : `NT$ ${maskAmt(formatNtdPrice(totalValue, 0))}`}</span>
+                </div>
               </div>
+              {rowDay && (() => {
+                const diff = rowDay.change, diffPct = rowDay.pct;
+                return (
+                  <div className="flex justify-between items-baseline gap-2 text-[11px] mono mt-0.5" data-day-change="quotes">
+                    <span style={{ color: pnlTone(diff) }}>
+                      {UI_SHOW_ENGLISH ? "vs yesterday " : "較昨日 "}{pnlSign(Math.round(diff))}NT$ {maskAmt(formatNtdPrice(Math.abs(diff), 0))}（{signedPct(diffPct)}）
+                    </span>
+                    <span style={{ color: COLORS.sub }}>{UI_SHOW_ENGLISH ? "At yesterday's close " : "昨收市值 "}NT$ {maskAmt(formatNtdPrice(rowDay.base, 0))}</span>
+                  </div>
+                );
+              })()}
+              <div className="h-[24px] mt-1 opacity-85">
+                <SessionSparkline points={portfolioSpark} baseline={rowDay?.base} width={300} height={24} tone={pnlTone(portfolioDayDelta)} />
+              </div>
+              </>)}
             </div>
-            {rowDay && (() => {
-              const diff = rowDay.change, diffPct = rowDay.pct;
-              return (
-                <div className="flex justify-between items-baseline gap-2 text-[11px] mono mt-0.5" data-day-change="quotes">
-                  <span style={{ color: pnlTone(diff) }}>
-                    {UI_SHOW_ENGLISH ? "vs yesterday " : "較昨日 "}{pnlSign(Math.round(diff))}NT$ {maskAmt(formatNtdPrice(Math.abs(diff), 0))}（{signedPct(diffPct)}）
-                  </span>
-                  <span style={{ color: COLORS.sub }}>{UI_SHOW_ENGLISH ? "At yesterday's close " : "昨收市值 "}NT$ {maskAmt(formatNtdPrice(rowDay.base, 0))}</span>
-                </div>
-              );
-            })()}
-            <div className="h-[24px] mt-1 opacity-85">
-              <SessionSparkline points={portfolioSpark} baseline={rowDay?.base} width={300} height={24} tone={pnlTone(portfolioDayDelta)} />
-            </div>
-            </>)}
+
+
           </div>
-
-
-        </div>
-      )}
-      {!hasLive && !missingRows.length && <HoldingsTxQuotes />}
-      {!activeHoldings.length && <Empty text="請先到「持股進度」新增持股並填入股數，才能抓取即時股價" />}
-    </Panel>
+        )}
+        {!activeHoldings.length && <Empty text="請先到「持股進度」新增持股並填入股數，才能抓取即時股價" />}
+      </Panel>
+    </>
   );
 }
 

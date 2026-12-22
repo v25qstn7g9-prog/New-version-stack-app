@@ -50,11 +50,15 @@ test('goal progress lives inside the total-assets hero, not the shared header or
   assert.match(hero, /預計 \$\{goalDate\} 達成/);
 });
 
-test('live quotes: holdings first, holdings sorted by value with weight', () => {
+test('live quotes: market indices above holdings, holdings sorted by value with weight', () => {
   const pStart = html.indexOf('function LivePricePanel(');
   const panel = html.slice(pStart, html.indexOf('\nfunction ', pStart + 10));
-  const live = panel.indexOf('{(hasLive || missingRows.length > 0) && (');
-  assert.ok(panel.indexOf('{hasMarketIndex && (', live) > panel.indexOf('<div className="live-quote-list">', live), 'index strip sits below the holdings list');
+  const markets = panel.indexOf('<Panel title="市場指數">');
+  const index = panel.indexOf('{hasMarketIndex ? (');
+  const futures = panel.indexOf('<HoldingsTxQuotes />');
+  const holdings = panel.indexOf('<Panel title="我的持股">');
+  assert.ok(markets >= 0 && index > markets && futures > index && holdings > futures);
+  assert.equal((panel.match(/<HoldingsTxQuotes \/>/g) || []).length, 1);
   assert.match(panel, /\[\.\.\.rows\]\.sort\(\(x, y\) => y\.value - x\.value\)\.map/);
   assert.match(panel, /Math\.round\(\(r\.value \/ totalValue\) \* 100\)/);
 });
