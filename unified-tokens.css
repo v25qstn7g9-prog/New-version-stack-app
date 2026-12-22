@@ -1,0 +1,54 @@
+/* Forma Unified 1.2 • apply the resolved preference to the app container. */
+[data-forma-unified="light"],
+[data-forma-unified="dark"] {
+  --fu-font: system-ui, sans-serif;
+  --fu-title: 1.375rem;
+  --fu-section: 1.125rem;
+  --fu-body: 1rem;
+  --fu-small: .875rem;
+  --fu-time: .8125rem;
+  --fu-metric: clamp(2rem, 9vw, 2.5rem);
+  --fu-input: max(16px, 1rem);
+  --fu-target: 44px;
+  --fu-card-radius: 12px;
+  --fu-radius: 8px;
+  --fu-space-1: 4px;
+  --fu-space-2: 8px;
+  --fu-space-3: 12px;
+  --fu-space-4: 16px;
+  --fu-space-5: 24px;
+  --fu-outline: 2px solid var(--fu-focus);
+  --fu-focus-offset: 2px;
+}
+
+[data-forma-unified="light"] {
+  --fu-background: #F4F6F7;
+  --fu-surface: #FFFFFF;
+  --fu-surface-soft: #EDF2F4;
+  --fu-text: #172C3B;
+  --fu-muted: #536471;
+  --fu-control-border: #536471;
+  --fu-decorative-border: #DCE4E8;
+  --fu-primary: #155D73;
+  --fu-focus: #155D73;
+  --fu-primary-text: #FFFFFF;
+  --fu-finance-up: #C92F32;
+  --fu-finance-down: #167241;
+  --fu-caution: #875313;
+}
+
+[data-forma-unified="dark"] {
+  --fu-background: #151D25;
+  --fu-surface: #202C35;
+  --fu-surface-soft: #293741;
+  --fu-text: #EAF0F3;
+  --fu-muted: #A5B5BF;
+  --fu-control-border: #A5B5BF;
+  --fu-decorative-border: #3A4A55;
+  --fu-primary: #83C6D1;
+  --fu-focus: #83C6D1;
+  --fu-primary-text: #151D25;
+  --fu-finance-up: #FF9296;
+  --fu-finance-down: #65D79D;
+  --fu-caution: #F3C488;
+}

@@ -3682,7 +3682,7 @@ function Header({ assistantSlotRef, goal, totalToday, goalDate, backupOverdue, h
         <div className="flex items-center justify-between gap-3">
           <h1 className="text-base font-semibold tracking-tight min-w-0" style={{ color: COLORS.gold }}>
             {/* 版本號移到「設定」頁最底下（標題列瘦身）。 */}
-            <span className="workspace-brand whitespace-nowrap"><b aria-hidden="true">Z∞</b><span className="workspace-brand-word">Z∞ Assets</span></span>
+            <span className="fu-title">{showEnglish ? "Portfolio" : "持股"}</span><span className="workspace-brand whitespace-nowrap"><b aria-hidden="true">Z∞</b><span className="workspace-brand-word">Z∞ Assets</span></span>
           </h1>
           <div className="flex items-center gap-1 flex-shrink-0">
           {/* 小貓選單（za-catlife.js 會把「🐱」按鈕放進這個空位；React 不管裡面的內容） */}
@@ -14628,7 +14628,7 @@ function AiChatWidget({ launcherSlot, advancedUse = true, holdings, goal, totalT
             <div className="flex items-center justify-between px-4 pb-2"
               style={{ flex: "none", borderBottom: `1px solid ${COLORS.panelBorder}` }}>
               <div className="forma-ai-title flex items-center gap-2 min-w-0">
-                <div id="ai-chat-title" className="font-bold text-sm"><UiLabel zh="存股助手 AI" /></div>
+                <div id="ai-chat-title" className="font-bold text-sm">{UI_SHOW_ENGLISH ? "AI · Portfolio" : "AI 問答 · 資產分析"}</div>
                 {providerInfo?.provider === "puter" && (
                   <div className="text-[11px] px-2 py-0.5 rounded-full truncate max-w-[170px]"
                     title={`${PUTER_PROVIDER_LABEL} · ${providerInfo.model}`}
@@ -14764,9 +14764,14 @@ function AiChatWidget({ launcherSlot, advancedUse = true, holdings, goal, totalT
                 ))}
               </div>
             )}
+            <p id="portfolio-disclosure" className="fu-disclosure">
+              {UI_SHOW_ENGLISH
+                ? "Puter receives your question, conversation and portfolio summary, including relevant performance, trades, dividends, plans, preferences and market data."
+                : "送給 Puter：問題、對話與持股摘要，含相關績效、交易、配息、計畫、偏好及行情。"}
+            </p>
             <div className="ai-chat-compose px-3 pt-2 flex items-end gap-2"
               style={{ flex: "none", borderTop: `1px solid ${COLORS.panelBorder}` }}>
-              <textarea ref={inputRef} value={input} onFocus={() => setInputFocused(true)} onBlur={() => setInputFocused(false)} onChange={(e) => setInput(e.target.value)} onKeyDown={onKeyDown}
+              <textarea ref={inputRef} value={input} aria-describedby="portfolio-disclosure" onFocus={() => setInputFocused(true)} onBlur={() => setInputFocused(false)} onChange={(e) => setInput(e.target.value)} onKeyDown={onKeyDown}
                 placeholder={uiText("輸入訊息…")} rows={1}
                 className="flex-1 rounded-xl px-3 py-2 text-sm resize-none"
                 style={{ 
@@ -14780,7 +14785,7 @@ function AiChatWidget({ launcherSlot, advancedUse = true, holdings, goal, totalT
                   WebkitBoxSizing: "border-box",
                   boxSizing: "border-box"
                 }} />
-              <button onClick={send} disabled={sending || !input.trim()}
+              <button aria-describedby="portfolio-disclosure" onClick={send} disabled={sending || !input.trim()}
                 aria-label={UI_SHOW_ENGLISH ? "Send" : "送出"}
                 className="rounded-xl flex items-center justify-center"
                 style={{ background: COLORS.gold, color: COLORS.bg, opacity: (sending || !input.trim()) ? 0.5 : 1, width: 44, height: 44, minWidth: 44, flex: "none" }}>
