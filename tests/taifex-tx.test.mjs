@@ -125,3 +125,31 @@ test('holiday-adjusted near-month expiry stays on the contract that settles on t
     assert.notEqual(nearExpiry(at(following+'T00:00:00+08:00')), expiry);
   }
 });
+
+const holdingsRequest = new Request('https://fixture.invalid/taifex-tx?view=holdings');
+test('holdings quotes refresh across a Friday night through Saturday 05:20, then pause until Monday', async () => {
+  const { holdingsTxSchedule } = await import('../functions/taifex-tx.js');
+  const before = at('2026-12-19T05:19:30+08:00');
+  const cutoff = at('2026-12-19T05:20:00+08:00');
+  assert.equal(holdingsTxSchedule(before).nextPollAt, before + 15000);
+  assert.equal(holdingsTxSchedule(cutoff).nextPollAt, at('2026-12-21T08:45:00+08:00'));
+  assert.equal(holdingsTxSchedule(before).windows.night.tradeDay, at('2026-12-21T00:00:00+08:00'));
+});
+
+test('holdings quotes keep the two official closes separate and reject reports with substituted dates', async () => {
+  const now = at('2026-12-19T05:19:00+08:00');
+  const get = async (badDate) => (await tx({ request: holdingsRequest, now, fetchImpl: async url => {
+    if (url.includes('yahoo.com')) return Response.json(yahoo('2026-12-18T13:44:00+08:00'));
+    const q = new URL(url).searchParams;
+    const night = q.get('marketCode') === '1';
+    assert.equal(q.get('queryDate'), night ? '2026/12/21' : '2026/12/18');
+    const date = badDate && night ? '2026/12/17' : '2026/12/18';
+    const label = night ? '15:00~次日05:00 盤後交易時段行情表' : '08:45~13:45 一般交易時段行情表';
+    return new Response(`${date}&nbsp;&nbsp;${label}<br>${report(night ? 38600 : 38500)}`);
+  } })).json();
+  const result = await get(false);
+  assert.equal(result.day.quote.price, 38500);
+  assert.equal(result.night.quote.price, 38600);
+  assert.equal(result.night.tradeDate, '2026/12/21');
+  assert.equal((await get(true)).night.status, 'unavailable');
+});

@@ -314,3 +314,19 @@ html.za-clean [data-forma-theme="portfolio"] .premium-dashboard .live-status-row
   html.za-clean [data-forma-theme="portfolio"] .iphone-assets .portfolio-plot { height: 74px; }
   html.za-clean [data-forma-theme="portfolio"] .premium-header button[aria-pressed][aria-label*="金額"] { min-width:44px; min-height:44px; }
 }
+
+.holdings-tx {
+  border-top: 1px solid var(--z-line);
+}
+.holdings-tx > div {
+  padding-block: 7px;
+  border-bottom: 1px solid var(--z-line);
+}
+.holdings-tx-quote {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: baseline;
+  gap: 8px;
+  font-size: .9rem;
+}
+.holdings-tx small { color: var(--z-sub); font-size: .8rem; }
