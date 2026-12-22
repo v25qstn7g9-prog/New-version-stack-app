@@ -76,3 +76,10 @@ test('mobile puts holdings immediately after the asset hero, desktop keeps marke
   assert.ok(panel.indexOf('{!mobile && marketPanel}') < holdings);
   assert.ok(holdings < panel.indexOf('{mobile && marketPanel}'));
 });
+
+test('the trend stroke and today’s signed change use independent colors', () => {
+  assert.match(body, /const trendColor = mobile \? "var\(--fu-primary\)"/);
+  assert.match(body, /dataKey="total" stroke=\{trendColor\}/);
+  assert.match(body, /data-ledger-change="comparable"\s+style=\{\{ color: changeColor/);
+  assert.match(body, /data-ledger-change="not-comparable"\s+style=\{\{ color: "var\(--fu-muted\)"/);
+});

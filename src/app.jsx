@@ -9116,7 +9116,9 @@ function Dashboard({ totalToday, onGoHoldings, currentTwValue, currentUsValue, d
       ? (UI_SHOW_ENGLISH ? "Estimate (mixed quote dates)" : "參考估值（報價日期不一致）")
       : (UI_SHOW_ENGLISH ? "Estimate (stale quotes or FX)" : "參考估值（報價或匯率非最新）");
   const displayChange = Math.round(dailyChange);
-  const trendColor = mobile ? "var(--fu-primary)" : (!currentPerformanceAvailable || (ledgerChange && !ledgerChange.comparable)) ? COLORS.sub : pnlTone(displayChange);
+  const comparableChange = currentPerformanceAvailable && (!ledgerChange || ledgerChange.comparable);
+  const changeColor = comparableChange ? pnlTone(displayChange) : COLORS.sub;
+  const trendColor = mobile ? "var(--fu-primary)" : changeColor;
   const [returnsOpen, setReturnsOpen] = useState(false);
   const paidThisYear = useMemo(() => dividendReport(dividends, [], today).thisYear, [dividends, today]);
   const [chartRangeId, setChartRangeId] = useState("1m");
@@ -9171,12 +9173,12 @@ function Dashboard({ totalToday, onGoHoldings, currentTwValue, currentUsValue, d
         {/* 當日漲跌只在「可比較」時顯示（同一批持股、完整報價）；其餘顯示原因，不硬算。 */}
         {!currentPerformanceAvailable || (ledgerChange && !ledgerChange.comparable) ? (
           <div className="forma-hero-change inline-flex items-center gap-1 mt-1.5 text-xs rounded-full px-2 py-0.5" data-ledger-change="not-comparable"
-            style={{ color: COLORS.sub, background: "transparent" }}>
+            style={{ color: "var(--fu-muted)", background: "transparent" }}>
             <UiLabel zh="當日漲跌" inline /> —（{uiText(ZinfLedger.CHANGE_REASON[ledgerChange?.reason || "unknown"] || "無法比較")}）
           </div>
         ) : (
         <div className="forma-hero-change inline-flex items-center" data-ledger-change="comparable"
-          style={{ color: trendColor, background: "transparent" }}>
+          style={{ color: changeColor, background: "transparent" }}>
           <span className="portfolio-change-label">{changeDateLabel ? (UI_SHOW_ENGLISH ? `vs ${changeDateLabel}` : `較 ${changeDateLabel}`) : uiText("今日損益")}</span>
           <span><PnlMark v={displayChange} /> {signedNf(displayChange)}</span>
           <span>{signedPct(dailyChangePct)}</span>
