@@ -1370,13 +1370,14 @@ function useBackgroundTwQuotes(holdings, enabled) {
         const cached = (await loadKey("livePrices", null)) || {};
         if (Date.now() - (Date.parse(cached.at || "") || 0) < 10000) return;
         const { quotes, fetchedAt } = await fetchQuotesWithFallback([...symbols, "TAIEX"], false);
+        const failedSymbols = symbols.filter(s => !quotes?.[s]);
         if (cancelled) return;
         const at = fetchedAt || new Date().toISOString();
         const map = { ...(cached.map || {}) };
         symbols.forEach((s) => { if (quotes?.[s]) map[s] = { ...quotes[s], fetchedAt: at }; });
         const marketIndex = quotes?.TAIEX ? { ...quotes.TAIEX, fetchedAt: at } : (cached.marketIndex || null);
-        await saveKey("livePrices", { ...cached, map, marketIndex, at });
-        if (!cancelled) window.dispatchEvent(new CustomEvent("livePricesUpdated", { detail: { map, marketIndex, at: Date.now() } }));
+        await saveKey("livePrices", { ...cached, map, marketIndex, at, failedSymbols });
+        if (!cancelled) window.dispatchEvent(new CustomEvent("livePricesUpdated", { detail: { map, marketIndex, failedSymbols, at: Date.now() } }));
       } catch (e) {
         // 這一輪抓不到就沿用上一筆，下一輪再試；不拿舊價冒充新價。
       } finally {
@@ -2080,9 +2081,14 @@ function AssetTracker() {
   // 保留原始行情 hook 的形狀不變；券商校準只套在「資產市值層」，不改原始報價。
   const usLive = useUsLivePrices(usHoldings, ready);
   const [portfolioQuotes, setPortfolioQuotes] = useState({});
+  const [carriedTwSymbols, setCarriedTwSymbols] = useState([]);
   useEffect(() => {
     let cancelled = false;
-    const receive = (e) => { if (e?.detail?.map) setPortfolioQuotes(e.detail.map); };
+    const receive = (e) => {
+      if (!e?.detail?.map) return;
+      setPortfolioQuotes(e.detail.map);
+      setCarriedTwSymbols(e.detail.failedSymbols || []);
+    };
     window.addEventListener("livePricesUpdated", receive);
     loadKey("livePrices", null).then((cache) => { if (!cancelled && cache?.map) setPortfolioQuotes((current) => Object.keys(current).length ? current : cache.map); });
     return () => { cancelled = true; window.removeEventListener("livePricesUpdated", receive); };
@@ -3424,7 +3430,7 @@ function AssetTracker() {
                 return (
                   <Dashboard
                     syncToken={zinfSyncToken} onGoHoldings={() => goToTab("holdings")}
-                    ledger={ledgerValuation} ledgerChange={ledgerChange} onQuickTrade={openQuickTrade} onOpenSource={() => setSourceOpen(true)}
+                    mobile={isMobile} carriedQuotes={carriedTwSymbols.length > 0 || usLive?.state?.failed?.some(s => s !== "USD/TWD")} ledger={ledgerValuation} ledgerChange={ledgerChange} onQuickTrade={openQuickTrade} onOpenSource={() => setSourceOpen(true)}
                     totalToday={totalToday} currentTwValue={currentTwValue} currentUsValue={currentUsValue}
                     dailyChange={dailyChange} dailyChangePct={dailyChangePct}
                     capitalGain={capitalGain} totalDividends={totalDividends} totalReturn={totalReturn}
@@ -3895,7 +3901,7 @@ function holdingDayAmount(row,closed,usLive) {
   return Math.sign(value)*Math.round(Math.abs(value));
 }
 
-function LivePricePanel({ onGoHoldings, holdings, usLive, ledger, onFillDailyTw, hasUsAssets }) {
+function LivePricePanel({ onGoHoldings, holdings, usLive, ledger, onFillDailyTw, hasUsAssets, mobile = false }) {
   // 精簡版面：每檔一行摘要（代號・現價・漲跌％・今日損益），點一下才展開高／低／昨收與市值。
   const [openRows, setOpenRows] = useState({});
   const [indexOpen, setIndexOpen] = useState(false);
@@ -4108,7 +4114,7 @@ function LivePricePanel({ onGoHoldings, holdings, usLive, ledger, onFillDailyTw,
           }
         }
       } catch(e) {}
-      window.dispatchEvent(new CustomEvent("livePricesUpdated", { detail: { map: mergedMap, marketIndex: indexForCache || null, at: now.getTime() } }));
+      window.dispatchEvent(new CustomEvent("livePricesUpdated", { detail: { map: mergedMap, failedSymbols: failed, marketIndex: indexForCache || null, at: now.getTime() } }));
     }
     isFetchingRef.current = false;
   };
@@ -4153,7 +4159,7 @@ function LivePricePanel({ onGoHoldings, holdings, usLive, ledger, onFillDailyTw,
   const rows = activeHoldings.map((h) => {
     const isUS = !isTaiwanSymbol(h.symbol);
     const l = isUS ? usLive?.state?.quotes?.[h.symbol] : live[h.symbol];
-    if (!l) return null;
+    if (!l || !(Number(l.price) > 0)) return null;
     const chg = l.price - l.prevClose;
     const chgPct = l.prevClose ? (chg / l.prevClose) * 100 : 0;
     const rate = isUS ? Number(usLive?.state?.fx) : 1;
@@ -4245,6 +4251,8 @@ function LivePricePanel({ onGoHoldings, holdings, usLive, ledger, onFillDailyTw,
     onFillDailyTw(Math.round(rows.filter((r) => !r.isUS).reduce((sum,r) => sum+r.value,0)));
   };
 
+  const quotedIds = new Set(rows.map(r => r.id));
+  const missingRows = mobile ? activeHoldings.filter(h => !quotedIds.has(h.id)) : [];
   return (
     <Panel title="我的持股">
       {onGoHoldings && <button type="button" className="portfolio-all" onClick={onGoHoldings}>{uiText("全部持股")} ›</button>}
@@ -4284,11 +4292,11 @@ function LivePricePanel({ onGoHoldings, holdings, usLive, ledger, onFillDailyTw,
         </div>
       </div>
 
-      {hasLive && (
+      {(hasLive || missingRows.length > 0) && (
         <div>
           <div className="live-quote-list">
             <div className="portfolio-columns">
-              <span>{uiText("名稱／代號")}</span><span>{uiText("市值")}</span><span>{uiText("今日損益")}</span>
+              <span>{uiText("名稱／代號")}</span><span>{mobile ? (UI_SHOW_ENGLISH ? "Value (TWD)" : "市值（台幣）") : uiText("市值")}</span><span>{uiText("今日損益")}</span>
             </div>
             {[...rows].sort((x, y) => y.value - x.value).map((r) => {
               const open = Boolean(openRows[r.id]);
@@ -4349,6 +4357,15 @@ function LivePricePanel({ onGoHoldings, holdings, usLive, ledger, onFillDailyTw,
               </div>
               );
             })}
+            {missingRows.map(h => (
+              <div className="live-quote-row" key={h.id}>
+                <div className="portfolio-columns iphone-missing-row">
+                  <span className="portfolio-name"><strong>{h.name || h.symbol}</strong>
+                    <small>{h.symbol} · {UI_SHOW_ENGLISH ? "Quote unavailable" : "缺報價"}</small></span>
+                  <span>—</span><span>—</span>
+                </div>
+              </div>
+            ))}
           </div>
           {hasMarketIndex && (
             <div className="mb-2">
@@ -8953,7 +8970,7 @@ function ConcentrationCard({ token }) {
 
 function Dashboard({ totalToday, onGoHoldings, currentTwValue, currentUsValue, dailyChange, dailyChangePct, capitalGain, totalDividends,
   totalReturn, totalReturnPct, twTotalReturn, twTotalReturnPct, usTotalReturn, usTotalReturnPct, hasUsAssets, showUsFields = false, showGoal = false,
-  highPoint, drawdown, ytdGain, ytdPct, chartData, goal, goalDate, totalInvested, holdings, ledger = null, ledgerChange = null, onQuickTrade, onOpenSource,
+  highPoint, drawdown, ytdGain, ytdPct, chartData, goal, goalDate, totalInvested, holdings, ledger = null, ledgerChange = null, mobile = false, carriedQuotes = false, onQuickTrade, onOpenSource,
   dailyRecords, dividends, yesterdayTwValue, yesterdayUsValue, onFillDailyTw, onFillDailyUs, usHoldings = [], usLive, onGoUsSettings, onGoDaily, firstRun = false, firstRunAlert = null, onAddHolding, onOpenBackup, syncToken = "" }) {
   // dailyChange：交易日是每檔「(現價 − 昨收) × 股數」的加總（App 的 quoteDay，和下面每檔的今日損益加起來一樣），標「今日」；
   // 盤前或報價不全時才是「現在的總資產 − 今天之前最近一筆紀錄」；
@@ -8963,8 +8980,12 @@ function Dashboard({ totalToday, onGoHoldings, currentTwValue, currentUsValue, d
   const valuationUnknown = ledger?.status === "unknown";
   const usedDailyRecord = ledger?.status === "partial" || ledger?.status === "fallback";
   const mixedDates = ledger?.flags?.mixedDates === true;
-  const valuationEstimate = usedDailyRecord || mixedDates || ledger?.flags?.stale === true;
-  const currentPerformanceAvailable = !valuationUnknown && !valuationEstimate;
+  const previousQuote = mobile && !usedDailyRecord && !valuationUnknown && (carriedQuotes || ledger?.rows?.some(
+    r => r.price > 0 && (r.stale || r.priceSource === "last-seen" || r.fallback)
+  ));
+  const unavailableMobileTotal = mobile && (valuationUnknown || Boolean(ledger?.missing?.length));
+  const valuationEstimate = usedDailyRecord || mixedDates || ledger?.flags?.stale === true || previousQuote;
+  const currentPerformanceAvailable = !valuationUnknown && !valuationEstimate && !unavailableMobileTotal;
   const estimateLabel = usedDailyRecord
     ? (UI_SHOW_ENGLISH ? `Estimate (daily record ${ledger.asOf?.recordDate || ""})` : `參考估值（每日紀錄 ${ledger.asOf?.recordDate || ""}）`)
     : mixedDates
@@ -8985,8 +9006,17 @@ function Dashboard({ totalToday, onGoHoldings, currentTwValue, currentUsValue, d
     // than showing a near-empty chart.
     return filtered.length > 1 ? filtered : chartData;
   }, [chartData, chartRangeId]);
+  const livePricePanel = (
+    <LivePricePanel onGoHoldings={onGoHoldings} holdings={holdings} usLive={usLive} ledger={ledger} mobile={mobile} onFillDailyTw={onFillDailyTw} hasUsAssets={showUsFields && hasUsAssets} />
+  );
+  const portfolioMetrics = (
+    <div className="portfolio-metrics">
+          <div><UiLabel zh="未實現損益" /><strong style={{ color: !currentPerformanceAvailable ? COLORS.sub : pnlTone(capitalGain) }}>{!currentPerformanceAvailable ? "—" : <><PnlMark v={capitalGain} /> {signedNf(capitalGain)}</>}</strong></div>
+          <div><UiLabel zh="今年已入帳配息" /><strong>{nf(paidThisYear)}</strong></div>
+        </div>
+  );
   return (
-    <div className="space-y-2 premium-dashboard">
+    <div className={`space-y-2 premium-dashboard${mobile ? " iphone-assets" : ""}`}>
       {firstRun && onAddHolding && <FirstRunGuide onAddHolding={onAddHolding} onOpenBackup={onOpenBackup} />}
       <div className="rounded-2xl p-4 premium-asset-hero" style={{
         background: COLORS.panel, border: `1px solid ${COLORS.panelBorder}`,
@@ -8994,7 +9024,7 @@ function Dashboard({ totalToday, onGoHoldings, currentTwValue, currentUsValue, d
       }}>
         <div className="portfolio-heading">
           <div className="forma-asset-heading flex items-center gap-2">
-            <div className="text-xs" style={{ color: COLORS.sub }}><UiLabel zh="持股總市值" /></div>
+            <div className="text-xs" style={{ color: COLORS.sub }}>{mobile ? (UI_SHOW_ENGLISH ? "Total assets" : "總資產 · 新台幣") : <UiLabel zh="持股總市值" />}</div>
             <div className="text-[10px]" style={{ color: COLORS.sub, opacity: 0.85 }}>
               {valuationEstimate ? estimateLabel : <UiLabel zh={showUsFields && hasUsAssets ? "台股＋美股合計" : "全部持股合計"} />}
             </div>
@@ -9008,7 +9038,12 @@ function Dashboard({ totalToday, onGoHoldings, currentTwValue, currentUsValue, d
             </button>
           )}
         </div>
-        <div className="forma-asset-total">{valuationUnknown ? <UiLabel zh="未知" /> : <><small>NT$</small> {nf(totalToday)}</>}</div>
+        <div className="forma-asset-total">{unavailableMobileTotal ? "—" : valuationUnknown ? <UiLabel zh="未知" /> : <><small>NT$</small> {nf(totalToday)}</>}</div>
+        {mobile && !unavailableMobileTotal && valuationEstimate && (
+          <div className="iphone-estimate">{previousQuote
+            ? (UI_SHOW_ENGLISH ? "Estimate · includes previous quotes" : "估算 · 部分沿用前次報價")
+            : estimateLabel}</div>
+        )}
         {/* 當日漲跌只在「可比較」時顯示（同一批持股、完整報價）；其餘顯示原因，不硬算。 */}
         {!currentPerformanceAvailable || (ledgerChange && !ledgerChange.comparable) ? (
           <div className="forma-hero-change inline-flex items-center gap-1 mt-1.5 text-xs rounded-full px-2 py-0.5" data-ledger-change="not-comparable"
@@ -9023,14 +9058,17 @@ function Dashboard({ totalToday, onGoHoldings, currentTwValue, currentUsValue, d
           <span>{signedPct(dailyChangePct)}</span>
         </div>
         )}
-        <div className="portfolio-metrics">
-          <div><UiLabel zh="未實現損益" /><strong style={{ color: !currentPerformanceAvailable ? COLORS.sub : pnlTone(capitalGain) }}>{!currentPerformanceAvailable ? "—" : <><PnlMark v={capitalGain} /> {signedNf(capitalGain)}</>}</strong></div>
-          <div><UiLabel zh="今年已入帳配息" /><strong>{nf(paidThisYear)}</strong></div>
-        </div>
+        {!mobile && portfolioMetrics}
         {chartData.length > 1 && (
           <div className="portfolio-trend">
             <div className="portfolio-ranges">
               <UiLabel zh="市值走勢" />
+              {mobile ? (
+                <select className="iphone-chart-range" aria-label={UI_SHOW_ENGLISH ? "Chart period" : "走勢期間"}
+                  value={chartRangeId} onChange={e => setChartRangeId(e.target.value)}>
+                  {CHART_RANGES.map(r => <option key={r.id} value={r.id}>{uiText(r.label)}</option>)}
+                </select>
+              ) : (
               <div className="flex rounded-lg p-0.5" role="tablist"
                 style={{ background: COLORS.bg, border: `1px solid ${COLORS.panelBorder}` }}>
                 {CHART_RANGES.map((r) => {
@@ -9048,6 +9086,7 @@ function Dashboard({ totalToday, onGoHoldings, currentTwValue, currentUsValue, d
                   );
                 })}
               </div>
+              )}
             </div>
             <div className="portfolio-plot">
               <ResponsiveContainer width="100%" height="100%">
@@ -9149,6 +9188,8 @@ function Dashboard({ totalToday, onGoHoldings, currentTwValue, currentUsValue, d
       {/* 首次使用（手機）：收盤提醒降成歡迎卡下方的安靜虛線列，讓「新增第一筆持股」是第一眼。 */}
       {firstRun && firstRunAlert}
 
+      {mobile && livePricePanel}
+
       {/* 收盤後還沒記今天：一行提醒，點了直接到「每日紀錄」（那裡會自動帶入數字） */}
       {onGoDaily && !firstRun && needsTodayRecord(dailyRecords) && (
         <button onClick={onGoDaily} className="forma-tap w-full rounded-xl px-3 py-2 flex items-center justify-between text-[12px] font-semibold"
@@ -9158,7 +9199,8 @@ function Dashboard({ totalToday, onGoHoldings, currentTwValue, currentUsValue, d
         </button>
       )}
 
-      <LivePricePanel onGoHoldings={onGoHoldings} holdings={holdings} usLive={usLive} ledger={ledger} onFillDailyTw={onFillDailyTw} hasUsAssets={showUsFields && hasUsAssets} />
+      {!mobile && livePricePanel}
+      {mobile && <div className="iphone-secondary">{portfolioMetrics}</div>}
 
       {/* 形態辨識緊接在「我的持股」下面；沿用原本的收合狀態鍵，之前在持股頁打開過的人這裡也是打開的。 */}
       {holdings.some((h) => isTaiwanSymbol(h.symbol) && Number(h.current) > 0) && (

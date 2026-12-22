@@ -151,7 +151,7 @@ test("首次使用：收盤提醒是歡迎卡下方的安靜虛線列，不放�
   const guide = dash.indexOf("<FirstRunGuide ");
   const hero = dash.indexOf("premium-asset-hero");
   const quiet = dash.indexOf("{firstRun && firstRunAlert}");
-  const live = dash.indexOf("<LivePricePanel ");
+  const live = dash.indexOf("{mobile && livePricePanel}");
   assert.ok(guide > 0 && hero > guide && quiet > hero && live > quiet, "歡迎卡 → Hero → 安靜提醒列 → 即時股價");
   assert.match(mobileCss, /\.forma-alert-strip\.is-quiet\{[^}]*border-style:dashed/);
 });

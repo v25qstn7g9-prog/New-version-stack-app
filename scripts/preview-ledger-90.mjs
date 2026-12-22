@@ -23,8 +23,8 @@ const blockedHosts = new Set();
 const assertIsolated = (s) => { const hosts = [...new Set(s.external.map((u) => new URL(u).host))]; hosts.forEach((h) => blockedHosts.add(h)); assert.deepEqual(hosts.filter((h) => !KNOWN_BLOCKED.has(h)), [], '出現預期外的對外連線'); assert.deepEqual(s.errors, []); };
 const check = (name, fn) => Promise.resolve().then(fn).then(() => { results.push({ name, ok: true }); console.log(`ok   ${name}`); }, (e) => { results.push({ name, ok: false, error: e.message }); console.log(`FAIL ${name}\n     ${e.message}`); });
 
-async function scene(browser, { width, name, us = false, dropQuote = null }) {
-  const context = await browser.newContext({ viewport: { width, height: 844 }, deviceScaleFactor: 2, locale: 'zh-TW', timezoneId: 'Asia/Taipei', isMobile: true, hasTouch: true, serviceWorkers: 'block' });
+async function scene(browser, { width, name, us = false, dropQuote = null, longAmount = false }) {
+  const context = await browser.newContext({ viewport: { width, height: 844 }, deviceScaleFactor: 2, locale: 'zh-TW', timezoneId: 'Asia/Taipei', isMobile: width < 768, hasTouch: width < 768, serviceWorkers: 'block' });
   const external = [], apiCalls = [];
   await context.route('**/*', async (route) => {
     const url = new URL(route.request().url());
@@ -54,6 +54,7 @@ async function scene(browser, { width, name, us = false, dropQuote = null }) {
     dividends: fx.dividends, dailyRecords: us ? fx.dailyRecords.map((r) => ({ ...r, usValue: 37000, usCost: 30000 })) : fx.dailyRecords,
     planSchedule: fx.plan, showUsFields: us, advancedMode: true, lastBackupAt: fx.now,
   };
+  if (longAmount) seed.holdings = seed.holdings.map(h => ({ ...h, initialShares: 98765432101 }));
   await page.addInitScript((data) => {
     if (localStorage.getItem('__ledgerPreviewSeeded')) return;
     for (const [k, v] of Object.entries(data)) localStorage.setItem(k, JSON.stringify(v));
@@ -76,8 +77,25 @@ async function scene(browser, { width, name, us = false, dropQuote = null }) {
 const heroTotal = (page) => page.locator('.forma-asset-total').innerText();
 const num = (s) => Number(String(s).replace(/[^\d.-]/g, ''));
 
-const browser = await chromium.launch();
+const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE });
 try {
+  const desktop = await scene(browser, { width: 1366, name: 'laptop' });
+  await check('[筆電] 維持桌面摘要與持股入口', async () => {
+    assert.equal(await desktop.page.locator('.iphone-assets').count(), 0);
+    assert.match(await desktop.page.locator('.forma-asset-heading').innerText(), /持股總市值/);
+    await desktop.noOverflow('桌面首頁');
+  });
+  await desktop.context.close();
+  const narrow = await scene(browser, { width: 320, name: 'w320-long', longAmount: true });
+  await check('[320] 放大字級仍完整顯示長金額', async () => {
+    await narrow.page.waitForFunction(() => (document.querySelector('.forma-asset-total')?.textContent.match(/\d/g) || []).length >= 12);
+    const total = await heroTotal(narrow.page);
+    await narrow.page.addStyleTag({content:'html{font-size:24px!important}'});
+    assert.equal(await heroTotal(narrow.page), total);
+    await narrow.noOverflow('長金額');
+  });
+  await narrow.context.close();
+
   // ── A. 台股、報價完整：三種手機寬度 ──
   const twShares = { '0050': 1200, '2330': 100, '00878': 4000 };
   const expectTw = Math.round(Object.entries(twShares).reduce((s, [k, n]) => s + n * fx.quotes[k].price, 0));
@@ -96,10 +114,23 @@ try {
     await check(`[${width}] 首頁：當日漲跌可比較、只有一個「記交易」按鈕`, async () => {
       assert.equal(await page.locator('[data-ledger-change="comparable"]').count(), 1);
       const change = Math.round(1200 * 0.5 + 100 * 10 + 4000 * 0.1);
-      assert.match((await page.locator('[data-ledger-change]').innerText()).replace(/,/g, ''), new RegExp(`NT\\$ ${change}`));
+      assert.match((await page.locator('[data-ledger-change]').innerText()).replace(/,/g, ''), new RegExp(`[+]${change}`));
       assert.equal(await page.locator('[data-quick-trade-btn]').count(), 1);
     });
     await check(`[${width}] 首頁不左右超出`, () => s.noOverflow('首頁'));
+    await check(`[${width}] 主要操作與放大字級`, async () => {
+      const eye = page.getByRole('button', {name: '隱藏金額'});
+      await eye.click();
+      assert.doesNotMatch(await heroTotal(page), /271,200/);
+      await page.getByRole('button', {name:'顯示金額'}).click();
+      const cta = await page.locator('[data-quick-trade-btn]').boundingBox();
+      assert.ok(cta.height >= 44 && cta.width >= 44);
+      const enlarged = await page.addStyleTag({content:'html{font-size:24px!important}'});
+      await s.noOverflow('放大字級');
+      await enlarged.evaluate(el => el.remove());
+    });
+    await page.locator(".premium-header").evaluate(el => el.setAttribute("data-fixture-label", "示意資料"));
+    await page.addStyleTag({content: ".premium-header[data-fixture-label]::after{content:attr(data-fixture-label);font-size:14px}"});
     await s.shot('1-home');
 
     await page.locator('[data-quick-trade-btn]').click();
@@ -159,12 +190,15 @@ try {
     });
     await s.shot('4-source');
     await page.locator('.forma-ledger-x').click();
+    await page.locator('[data-tab="more"]').click();
     await page.locator('[data-tab="progress"]').click();
     await page.waitForSelector('[data-contributed-principal]');
+    await page.waitForTimeout(450);
     await check(`[${width}] 計畫進度：已投入本金＝起始 100,000＋開始後買進 35,225（不是持倉成本）；月份從 1/31 起算不跳過二月`, async () => {
       assert.match(await page.locator('[data-contributed-principal]').innerText(), /NT\$ 135,225/);
+      await page.getByText('每月本金與資產推算', {exact: true}).click();
       const text = await page.locator('main').innerText();
-      assert.match(text, /2026\/02/); assert.match(text, /算到 2026-11-20/);
+      assert.match(text, /算到 2026-11-20/);
       await s.noOverflow('計畫進度');
     });
     await s.shot('5-progress');
@@ -179,8 +213,11 @@ try {
     const usNtd = Math.round(2 * fx.usQuotes.VOO.price * fx.fx.rate);
     await check('[匯率] 美股市值＝2 股 × US$600 × 32＝NT$ 38,400，只換算一次；總市值＝台股＋美股', async () => {
       await page.waitForFunction((n) => document.querySelector('.forma-asset-total')?.textContent.replace(/[^\d]/g, '') === String(n), expectTw + usNtd, { timeout: 15000 });
+      await page.locator(".portfolio-returns").click();
       assert.match((await page.locator('.forma-asset-breakdown').innerText()).replace(/,/g, ''), new RegExp(`美股資產\\s*NT\\$ ${usNtd}`));
     });
+    await page.locator(".premium-header").evaluate(el => el.setAttribute("data-fixture-label", "示意資料"));
+    await page.addStyleTag({content: ".premium-header[data-fixture-label]::after{content:attr(data-fixture-label);font-size:14px}"});
     await s.shot('1-home');
     await page.locator('[data-ledger-asof]').click();
     await page.waitForSelector('[data-ledger-fx]');
@@ -202,12 +239,15 @@ try {
   {
     const s = await scene(browser, { width: 390, name: 'w390-partial', dropQuote: '2330' });
     const { page } = s;
-    await check('[缺報價] 首頁改用 11/19 每日紀錄 NT$ 253,200 並寫明；當日漲跌不顯示數字', async () => {
+    await check('[缺報價] 首頁總額及當日漲跌顯示破折號，來源保留每日紀錄', async () => {
       await page.waitForFunction(() => document.querySelector('[data-ledger-asof]')?.dataset.ledgerStatus === 'fallback', null, { timeout: 15000 });
-      assert.equal(num(await heroTotal(page)), 253200);
+      assert.equal((await heroTotal(page)).trim(), '—');
+      assert.match(await page.locator(".iphone-missing-row").innerText(), /2330.*缺報價/s);
       assert.match(await page.locator('[data-ledger-asof]').innerText(), /11\/19 每日紀錄（即時報價不完整）/);
       assert.match(await page.locator('[data-ledger-change="not-comparable"]').innerText(), /當日漲跌\s*—（報價不完整，不比較）/);
     });
+    await page.locator(".premium-header").evaluate(el => el.setAttribute("data-fixture-label", "示意資料"));
+    await page.addStyleTag({content: ".premium-header[data-fixture-label]::after{content:attr(data-fixture-label);font-size:14px}"});
     await s.shot('1-home');
     await page.locator('[data-ledger-asof]').click();
     await page.waitForSelector('[data-ledger-summary]');

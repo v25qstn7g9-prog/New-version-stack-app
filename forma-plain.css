@@ -250,3 +250,67 @@ html.za-clean [data-forma-theme="portfolio"] .premium-dashboard .live-status-row
   .portfolio-name strong{white-space:normal;overflow-wrap:anywhere}
   .portfolio-columns,.portfolio-metrics>div>span{font-size:12px}
 }
+
+@media (max-width:767px) {
+  html.za-clean [data-forma-theme="portfolio"] .iphone-assets > .premium-asset-hero {
+    position: relative;
+    border-radius: 0 !important;
+    display: flex;
+    flex-direction: column;
+  }
+  html.za-clean[data-theme="grey"] [data-forma-theme="portfolio"] .iphone-assets > .premium-asset-hero {
+    background: #e8f5fc !important;
+  }
+  .iphone-assets .portfolio-heading { display: contents; }
+  .iphone-assets .forma-asset-heading { order: 0; min-height: 44px; padding-inline-end: 7rem; }
+  .iphone-assets .forma-asset-heading > div:first-child { font-size: .95rem; font-weight: 650; }
+  .iphone-assets .forma-asset-total { order: 1; white-space: normal !important; overflow-wrap: anywhere; line-height: 1.13; }
+  html.za-clean [data-forma-theme="portfolio"] .iphone-assets .forma-asset-total { font-size: clamp(2rem, 11vw, 3.25rem) !important; }
+  .iphone-assets .iphone-estimate { order: 2; font-size: .875rem; }
+  .iphone-assets .forma-hero-change { order: 3; font-size: .95rem; }
+  html.za-clean [data-forma-theme="portfolio"] .iphone-assets .forma-ledger-asof {
+    order: 4; min-height: 44px; white-space: normal; justify-content: flex-start; text-align: start;
+  }
+  .iphone-assets .portfolio-trend { order: 5; }
+  .iphone-assets .portfolio-plot { height: 85px; }
+  .iphone-assets .portfolio-metrics { order: 7; }
+  .iphone-assets .portfolio-actions { order: 6; }
+  .iphone-assets .portfolio-details { order: 8; }
+  html.za-clean [data-forma-theme="portfolio"] .iphone-assets .forma-ledger-cta {
+    position: absolute; inset-block-start: 8px; inset-inline-end: 14px;
+    min-height: 44px; max-width: 7rem;
+    background: #006a91 !important; color: white !important;
+  }
+  .iphone-assets .iphone-missing-row { min-height: 46px; align-items: center; }
+  .iphone-assets .portfolio-name strong { white-space: normal; overflow-wrap: anywhere; }
+  .iphone-assets .premium-panel:has(.portfolio-all) { border-radius: 0 !important; }
+  .iphone-assets .premium-panel:has(.portfolio-all) > div { min-width: 0; }
+}
+
+@media (max-width:767px) {
+  html.za-clean[data-theme="grey"] [data-forma-theme="portfolio"] .iphone-assets > .premium-asset-hero {
+    --z-text: #102f49; --z-sub: #48657b; --z-gold: #006a91; --z-line: #bdd9e7;
+    --z-gain: #b62639; --z-loss: #006a4e; --c-ink: var(--z-text); color: var(--z-text);
+    border: 0 !important;
+  }
+  html.za-clean[data-theme="grey"] [data-forma-theme="portfolio"] .iphone-assets .forma-asset-total {
+    color: #102f49 !important;
+    font-size: 2.85rem !important;
+  }
+  .iphone-chart-range {
+    min-height: 44px; color: var(--z-gold); background: transparent;
+    border: 1px solid var(--z-line); border-radius: 4px; padding-inline: .5rem;
+  }
+  .iphone-assets .portfolio-actions { border-top: 0; margin-top: 0; }
+  .iphone-assets .iphone-secondary { padding-inline: 14px; }
+  .iphone-assets .portfolio-ranges { border-top: 0; }
+  .iphone-assets .live-quote-list .live-q-sum { min-height: 44px; }
+  html.za-clean [data-forma-theme="portfolio"] .iphone-assets .live-quote-list .live-quote-row { padding-block: 1px !important; }
+}
+
+@media (max-width:767px) {
+  html.za-clean [data-forma-theme="portfolio"] .iphone-assets .forma-asset-heading { padding-inline-end: 116px; }
+  html.za-clean [data-forma-theme="portfolio"] .iphone-assets .forma-ledger-cta { max-width: 112px; border-radius: 8px; }
+  html.za-clean [data-forma-theme="portfolio"] .iphone-assets .portfolio-plot { height: 74px; }
+  html.za-clean [data-forma-theme="portfolio"] .premium-header button[aria-pressed][aria-label*="金額"] { min-width:44px; min-height:44px; }
+}

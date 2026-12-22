@@ -11,13 +11,12 @@ const body = html.slice(dashStart, html.indexOf('\n}\n', dashStart));
 test('dashboard follows the paid finance app order', () => {
   const order = [
     'premium-asset-hero',
-    '<UiLabel zh="未實現損益" />',
-    '<UiLabel zh="今年已入帳配息" />',
+    '{!mobile && portfolioMetrics}',
     '<UiLabel zh="市值走勢" />',
     '<UiLabel zh="累積報酬" inline />',
     '目標進度併入總資產 Hero',
     '<UiLabel zh="資產高點" />',
-    '<LivePricePanel',
+    '{!mobile && livePricePanel}',
     '<NewsCarousel',
     'title="今日趨勢雷達"',
     '<DailyClosingAiReport',
@@ -32,7 +31,7 @@ test('dashboard follows the paid finance app order', () => {
 
 test('the asset curve lives inside the total-assets card, with high point and drawdown', () => {
   const heroStart = body.indexOf('premium-asset-hero');
-  const hero = body.slice(heroStart, body.indexOf('<LivePricePanel', heroStart));
+  const hero = body.slice(heroStart, body.indexOf('{!mobile && livePricePanel}', heroStart));
   assert.match(hero, /AreaChart/);
   assert.match(hero, /<UiLabel zh="回撤" \/>/);
   assert.match(hero, /<UiLabel zh="在高點" inline \/>/, 'at a new high we say so instead of +0.00%');
@@ -45,7 +44,7 @@ test('goal progress lives inside the total-assets hero, not the shared header or
   assert.doesNotMatch(header, /已達成|距目標/);
   assert.doesNotMatch(body, /<GoalProgressCard/);
   const heroStart = body.indexOf('premium-asset-hero');
-  const hero = body.slice(heroStart, body.indexOf('<LivePricePanel', heroStart));
+  const hero = body.slice(heroStart, body.indexOf('{!mobile && livePricePanel}', heroStart));
   assert.match(hero, /已達成/);
   assert.match(hero, /距目標/);
   assert.match(hero, /預計 \$\{goalDate\} 達成/);
@@ -54,7 +53,7 @@ test('goal progress lives inside the total-assets hero, not the shared header or
 test('live quotes: holdings first, holdings sorted by value with weight', () => {
   const pStart = html.indexOf('function LivePricePanel(');
   const panel = html.slice(pStart, html.indexOf('\nfunction ', pStart + 10));
-  const live = panel.indexOf('{hasLive && (');
+  const live = panel.indexOf('{(hasLive || missingRows.length > 0) && (');
   assert.ok(panel.indexOf('{hasMarketIndex && (', live) > panel.indexOf('<div className="live-quote-list">', live), 'index strip sits below the holdings list');
   assert.match(panel, /\[\.\.\.rows\]\.sort\(\(x, y\) => y\.value - x\.value\)\.map/);
   assert.match(panel, /Math\.round\(\(r\.value \/ totalValue\) \* 100\)/);
