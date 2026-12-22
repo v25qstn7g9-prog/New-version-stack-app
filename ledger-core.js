@@ -134,6 +134,15 @@
     return t;
   }
 
+  // A failed refresh may retain a same-session quote. Preserve its original
+  // time/price while marking it stale, for both event and cache hydration.
+  function quoteSnapshot(payload){
+    const failedSymbols=Array.isArray(payload?.failedSymbols)?payload.failedSymbols:[];
+    const map={...(payload?.map||{})};
+    for(const symbol of failedSymbols)if(map[symbol])map[symbol]={...map[symbol],isStale:true};
+    return {map,failedSymbols:[...failedSymbols]};
+  }
+
   // ---------- 可比較的當日漲跌 ----------
   // 只回兩種可比較的結果：①每檔「(現價−昨收)×同一股數」②同一批持股、完整即時市值對上一筆每日紀錄（中間沒有買賣）。
   // 其他情況（部分報價、日期混用、中間有買賣＝摻了現金流）一律 comparable:false，畫面顯示「—」。
@@ -143,6 +152,8 @@
     if(v.status==='unknown')return {comparable:false,reason:'unknown'};
     if(v.flags.partial||v.flags.fallbackRecord)return {comparable:false,reason:'partial'};
     if(v.flags.mixedDates)return {comparable:false,reason:'mixed_dates'};
+    const carried=new Set(Array.isArray(input?.carriedSymbols)?input.carriedSymbols:[]);
+    if(v.rows.some(r=>r.market==='TW'&&carried.has(r.symbol)))return {comparable:false,reason:'partial'};
     if(quoteDay&&fin(quoteDay.change)&&fin(quoteDay.pct))return {comparable:true,basis:'prevClose',change:Math.round(Number(quoteDay.change)),pct:Number(quoteDay.pct),vsDate:null};
     if(!prevRecord||!validYmd(prevRecord.date)||!fin(prevRecord.twValue))return {comparable:false,reason:'no_baseline'};
     const base=Number(prevRecord.twValue)+Number(prevRecord.usValue||0);
@@ -388,7 +399,7 @@
     return g.ok?{source:'ai',text:String(aiText).trim(),guard:g}:{source:'local',text:localExplain(facts),guard:g};
   }
 
-  root.ZinfLedger={marketOf,taipeiDay,zoneClock,expectedSessionDay,quoteFact,valuation,asOfLine,STATUS_TEXT,comparableChange,CHANGE_REASON,
+  root.ZinfLedger={marketOf,taipeiDay,zoneClock,expectedSessionDay,quoteFact,quoteSnapshot,valuation,asOfLine,STATUS_TEXT,comparableChange,CHANGE_REASON,
     DRAFT_FIELDS,defaultTradeDraft,refreshDraft,parseDecimal,validateTrade,buildTrade,createSubmitGate,sortTradesForDisplay,locateTrade,tradeNtd,cashFlow,
     applyPrefill,dividendFacts,scheduleDate,scheduleLabel,elapsedMonths,planAt,crossing,progressCompare,contributedPrincipal,
     buildFacts,factText,localExplain,guardAiText,aiExplainMessages,explainWithGuard,validYmd,hhmm};

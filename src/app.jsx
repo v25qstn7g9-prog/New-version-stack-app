@@ -1370,13 +1370,14 @@ function useBackgroundTwQuotes(holdings, enabled) {
         const cached = (await loadKey("livePrices", null)) || {};
         if (Date.now() - (Date.parse(cached.at || "") || 0) < 10000) return;
         const { quotes, fetchedAt } = await fetchQuotesWithFallback([...symbols, "TAIEX"], false);
+        const failedSymbols = symbols.filter(s => !quotes?.[s]);
         if (cancelled) return;
         const at = fetchedAt || new Date().toISOString();
         const map = { ...(cached.map || {}) };
         symbols.forEach((s) => { if (quotes?.[s]) map[s] = { ...quotes[s], fetchedAt: at }; });
         const marketIndex = quotes?.TAIEX ? { ...quotes.TAIEX, fetchedAt: at } : (cached.marketIndex || null);
-        await saveKey("livePrices", { ...cached, map, marketIndex, at });
-        if (!cancelled) window.dispatchEvent(new CustomEvent("livePricesUpdated", { detail: { map, marketIndex, at: Date.now() } }));
+        await saveKey("livePrices", { ...cached, map, marketIndex, at, failedSymbols });
+        if (!cancelled) window.dispatchEvent(new CustomEvent("livePricesUpdated", { detail: { map, marketIndex, failedSymbols, at: Date.now() } }));
       } catch (e) {
         // 這一輪抓不到就沿用上一筆，下一輪再試；不拿舊價冒充新價。
       } finally {
@@ -2079,12 +2080,19 @@ function AssetTracker() {
   const usHoldings = holdings.filter((h) => !isTaiwanSymbol(h.symbol)).map((h) => ({ ...h, shares: holdingShareCount(h, trades) }));
   // 保留原始行情 hook 的形狀不變；券商校準只套在「資產市值層」，不改原始報價。
   const usLive = useUsLivePrices(usHoldings, ready);
-  const [portfolioQuotes, setPortfolioQuotes] = useState({});
+  const [portfolioSnapshot, setPortfolioSnapshot] = useState({ map: {}, failedSymbols: [] });
+  const { map: portfolioQuotes, failedSymbols: carriedTwSymbols } = portfolioSnapshot;
   useEffect(() => {
-    let cancelled = false;
-    const receive = (e) => { if (e?.detail?.map) setPortfolioQuotes(e.detail.map); };
+    let cancelled = false, received = false;
+    const receive = (e) => {
+      if (!e?.detail?.map) return;
+      received = true;
+      setPortfolioSnapshot(ZinfLedger.quoteSnapshot(e.detail));
+    };
     window.addEventListener("livePricesUpdated", receive);
-    loadKey("livePrices", null).then((cache) => { if (!cancelled && cache?.map) setPortfolioQuotes((current) => Object.keys(current).length ? current : cache.map); });
+    loadKey("livePrices", null).then((cache) => {
+      if (!cancelled && !received && cache?.map) setPortfolioSnapshot(ZinfLedger.quoteSnapshot(cache));
+    });
     return () => { cancelled = true; window.removeEventListener("livePricesUpdated", receive); };
   }, []);
   const [dividends, setDividends] = useState([]);
@@ -2632,7 +2640,7 @@ function AssetTracker() {
     fx: { rate: usLive?.state?.fx, asOf: usLive?.state?.fxAsOfDate, source: usLive?.state?.fxSource || null },
     usFactor: usAssetLive.calibrationFactor, now: new Date(), holidays: { TW: readTwseHolidayCache()?.days || {} }, record: latest || null,
   });
-  const ledgerChange = ZinfLedger.comparableChange({ valuation: ledgerValuation, quoteDay, prevRecord: yesterdayRecord, trades, today: todayStr() });
+  const ledgerChange = ZinfLedger.comparableChange({ valuation: ledgerValuation, quoteDay, prevRecord: yesterdayRecord, trades, today: todayStr(), carriedSymbols: carriedTwSymbols });
   // </ledger-90>
 
   const tradesInvested = trades.reduce(
@@ -3424,7 +3432,7 @@ function AssetTracker() {
                 return (
                   <Dashboard
                     syncToken={zinfSyncToken} onGoHoldings={() => goToTab("holdings")}
-                    ledger={ledgerValuation} ledgerChange={ledgerChange} onQuickTrade={openQuickTrade} onOpenSource={() => setSourceOpen(true)}
+                    mobile={isMobile} carriedQuotes={twHeld.some(h => carriedTwSymbols.includes(h.symbol)) || usLive?.state?.failed?.some(s => s !== "USD/TWD")} ledger={ledgerValuation} ledgerChange={ledgerChange} onQuickTrade={openQuickTrade} onOpenSource={() => setSourceOpen(true)}
                     totalToday={totalToday} currentTwValue={currentTwValue} currentUsValue={currentUsValue}
                     dailyChange={dailyChange} dailyChangePct={dailyChangePct}
                     capitalGain={capitalGain} totalDividends={totalDividends} totalReturn={totalReturn}
@@ -3895,99 +3903,7 @@ function holdingDayAmount(row,closed,usLive) {
   return Math.sign(value)*Math.round(Math.abs(value));
 }
 
-function HoldingPlanet({ active, rows, closed, usLive, marketIndex, holdingCount, rowDay, twRowDay }) {
-  const canvas = useRef(null);
-  const en = UI_SHOW_ENGLISH;
-  function tpeStamp(d) {
-    return d.toLocaleString(en ? "en-GB" : "zh-TW", {timeZone:"Asia/Taipei", month:"2-digit", day:"2-digit", hour:"2-digit", minute:"2-digit",hour12:false});
-  }
-  const total = rows.reduce((sum,r)=>sum+(Number.isFinite(r.value)?r.value:0),0);
-  const indexDate = new Date(marketIndex?.asOfDate || marketIndex?.fetchedAt || NaN);
-  const indexTime = Number.isFinite(indexDate.getTime()) ? tpeStamp(indexDate) : "";
-  const indexChange = marketIndex ? (marketIndex.price/marketIndex.prevClose-1)*100 : null;
-  const complete = holdingCount===rows.length && rows.every(r=>Number.isFinite(r.value) && Number(r.price)>0);
-  const cost = holdingCount===rows.length ? knownHoldingCost(rows) : null;
-  const unrealized = complete && cost!=null ? total-cost : null;
-  const freshIndex = marketIndex && !marketIndex.isStale && indexTime && taipeiDateKey(indexDate)===todayStr();
-  const comparable = freshIndex && !closed && twRowDay && rows.every(r=>r.isUS || (!r.lastSeen && r.asOfDate && taipeiDateKey(new Date(r.asOfDate))===todayStr()));
-  const gap = comparable ? twRowDay.pct-indexChange : null;
-  const largest = complete && total>0 ? Math.max(...rows.map(r=>r.value/total*100)) : null;
-  const fresh = complete && rows.every(r=>!r.quoteIsStale && !r.isFromCache && !r.lastSeen);
-  const summary = [
-    [en?"Value":"持股市值",complete?total:null,"cash"],
-    [en?"Today":"今日損益",fresh?rowDay?.change:null,"delta"],
-    [en?"Cost":"持股成本",cost,"cash"],
-    [en?"TAIEX":"加權漲跌",marketIndex?.isStale?null:indexChange,"pct"],
-    [en?"Open P/L":"未實現",unrealized,"delta"],
-    [en?"TW gap":"台股差距",gap,"gap"],
-    [en?"Largest":"最大占比",largest,"weight"],
-    [en?"Return":"持股報酬",cost>0 && unrealized!=null ? unrealized/cost*100 : null,"pct"]
-  ];
-  const metrics = summary.map(([,v])=>Number.isFinite(v)?v:null);
-  function strip(start) {
-    return <div className="fo-quotes fo-strip">{summary.slice(start,start+4).map(([label,v,kind],i)=>{
-      const signed = kind!=="cash" && kind!=="weight";
-      const color = !Number.isFinite(v)?"#93a7bf":kind==="weight" && v>30?"#ffd184":signed && v?(v>0?"#ff9ab0":"#67e2bd"):"#e4efff";
-      const text = !Number.isFinite(v)?"—":kind==="cash"?nf(v):kind==="delta"?signedNf(v):kind==="weight"?v.toFixed(1)+"%":kind==="gap"?(v>0?"+":"")+v.toFixed(2)+" pp":signedPct(v);
-      return <div key={label} style={{borderColor:metrics[start+i]==null?"transparent":start+i===3?"#ffdb81":start+i===7?"#78bdff":"#688fb8"}}>{label}<b style={{color}}>{text}</b></div>;
-    })}</div>;
-  }
-  const portfolio = rows.map(r=>({
-    symbol:r.symbol,price:Number(r.price),base:r.prevCloseOk ? Number(r.prevClose) : null,
-    low:Number(r.low)>0 && Number(r.low)<=Number(r.price)?Number(r.low):null,
-    high:Number(r.high)>=Number(r.price)?Number(r.high):null,
-    session:r.asOfDate && Number.isFinite(new Date(r.asOfDate).getTime()) ? new Date(r.asOfDate).toLocaleDateString("sv-SE",{timeZone:r.isUS?"America/New_York":"Asia/Taipei"}) : null,
-    relative:comparable && !r.isUS ? r.chgPct-indexChange : null,
-    cached:Boolean(r.quoteIsStale || r.isFromCache || r.lastSeen),
-    weight:total>0 && Number.isFinite(r.value) ? r.value/total : 0,
-  })).filter(r=>r.price>0 && r.base>0);
-  const portfolioKey = JSON.stringify([portfolio,metrics,HIDE_AMOUNTS]);
-  const movers = rows.filter(r=>rowDay && fresh && holdingDayAmount(r,closed,usLive)!=null)
-    .map(r=>({symbol:r.symbol,amount:holdingDayAmount(r,closed,usLive)})).sort((a,b)=>b.amount-a.amount);
-  const leaders = [movers[0]?.amount>0?movers[0]:null,movers.at(-1)?.amount<0?movers.at(-1):null];
-  const listed = active.map(r=>({symbol:r.symbol,name:r.name}));
-  const listedKey = JSON.stringify(listed);
-  const scene = useRef(null);
-  useLayoutEffect(() => {
-    scene.current = window.mountHoldingPlanet(canvas.current);
-    return () => scene.current.destroy();
-  }, []);
-  useLayoutEffect(() => {
-    scene.current.update({en,marketIndex,portfolio,metrics,listed,hidden:HIDE_AMOUNTS});
-  }, [en,marketIndex,portfolioKey,listedKey]);
-  return <section className="forma-orbit" aria-label={en ? "Holdings planet" : "持股星球"}>
-    <div className="fo-layout">
-      <div className="fo-visual">
-        <div className="fo-key">{en?"On globe":"同球持股"} {portfolio.length}/{holdingCount} · {en?"Larger dots = higher weight":"光點大小代表占比"}{portfolio.some(r=>r.cached) ? (en?" · Grey = cached":" · 灰色為舊報價") : ""}</div>
-        {strip(0)}
-        <div className="trace-map">
-          <div className="trace-list" />
-          <div className="trace-center"><canvas aria-hidden="true" ref={canvas} /></div>
-          <div className="trace-list" />
-          <canvas className="trace-overlay" aria-hidden="true" />
-        </div>
-        {strip(4)}
-      </div>
-      <div className="fo-details">
-        <div className="fo-index">
-          <span>{en?"TAIEX":"加權指數"}</span>
-          {marketIndex ? <>
-            <b>{formatQuotePrice(Number(marketIndex.price))}</b>
-            <b style={{color:indexChange>0?"#ff9ab0":indexChange<0?"#67e2bd":"inherit"}}>{signedPct(indexChange)}</b>
-            <small>{marketIndex.isStale ? (en?"Previous ":"上次報價 ") : ""}{indexTime} {indexTime && (en?"Taipei":"台北")}</small>
-          </> : <span>{en?"Awaiting data":"待報價"}</span>}
-        </div>
-        {leaders.some(Boolean) && <div className="fo-movers">{leaders.map((m,i)=>m && <div key={m.symbol}>
-          {i?(en?"Drag":"拖累"):(en?"Lift":"拉抬")} {m.symbol} <b style={{color:i?"#67e2bd":"#ff9ab0"}}>{signedNf(m.amount)}</b></div>)}</div>}
-        <details className="fo-help"><summary>{en?"Orbit guide":"星球圖例與計算"}</summary>
-          {en?"Light travels from each quote to its visible point and fades behind the sphere. Grey cards are cached or unavailable. Gold orbit = TAIEX, blue = unrealized return. TW gap is in percentage points. Amounts in NT$.":"流光從代號卡片前往球面，轉到背面時淡出。灰色卡片表示舊報價或待報價。球面基準為昨收，光點大小代表已估值占比。金環為加權指數，藍環為未實現報酬率。台股差距以百分點（pp）表示。金額為新台幣。"}
-        </details>
-      </div>
-    </div>
-  </section>;
-}
-
-function LivePricePanel({ onGoHoldings, holdings, usLive, ledger, onFillDailyTw, hasUsAssets }) {
+function LivePricePanel({ onGoHoldings, holdings, usLive, ledger, onFillDailyTw, hasUsAssets, mobile = false }) {
   // 精簡版面：每檔一行摘要（代號・現價・漲跌％・今日損益），點一下才展開高／低／昨收與市值。
   const [openRows, setOpenRows] = useState({});
   const [indexOpen, setIndexOpen] = useState(false);
@@ -4200,7 +4116,7 @@ function LivePricePanel({ onGoHoldings, holdings, usLive, ledger, onFillDailyTw,
           }
         }
       } catch(e) {}
-      window.dispatchEvent(new CustomEvent("livePricesUpdated", { detail: { map: mergedMap, marketIndex: indexForCache || null, at: now.getTime() } }));
+      window.dispatchEvent(new CustomEvent("livePricesUpdated", { detail: { map: mergedMap, failedSymbols: failed, marketIndex: indexForCache || null, at: now.getTime() } }));
     }
     isFetchingRef.current = false;
   };
@@ -4245,7 +4161,7 @@ function LivePricePanel({ onGoHoldings, holdings, usLive, ledger, onFillDailyTw,
   const rows = activeHoldings.map((h) => {
     const isUS = !isTaiwanSymbol(h.symbol);
     const l = isUS ? usLive?.state?.quotes?.[h.symbol] : live[h.symbol];
-    if (!l) return null;
+    if (!l || !(Number(l.price) > 0)) return null;
     const chg = l.price - l.prevClose;
     const chgPct = l.prevClose ? (chg / l.prevClose) * 100 : 0;
     const rate = isUS ? Number(usLive?.state?.fx) : 1;
@@ -4337,6 +4253,8 @@ function LivePricePanel({ onGoHoldings, holdings, usLive, ledger, onFillDailyTw,
     onFillDailyTw(Math.round(rows.filter((r) => !r.isUS).reduce((sum,r) => sum+r.value,0)));
   };
 
+  const quotedIds = new Set(rows.map(r => r.id));
+  const missingRows = mobile ? activeHoldings.filter(h => !quotedIds.has(h.id)) : [];
   return (
     <Panel title="我的持股">
       {onGoHoldings && <button type="button" className="portfolio-all" onClick={onGoHoldings}>{uiText("全部持股")} ›</button>}
@@ -4376,12 +4294,11 @@ function LivePricePanel({ onGoHoldings, holdings, usLive, ledger, onFillDailyTw,
         </div>
       </div>
 
-      {hasLive && (
+      {(hasLive || missingRows.length > 0) && (
         <div>
-          <HoldingPlanet active={activeHoldings} rowDay={rowDay} twRowDay={twRowDay} rows={rows} holdingCount={activeHoldings.length} closed={marketClosedNow} usLive={usLive} marketIndex={indexPrevCloseOk ? marketIndex : null} />
           <div className="live-quote-list">
             <div className="portfolio-columns">
-              <span>{uiText("名稱／代號")}</span><span>{uiText("市值")}</span><span>{uiText("今日損益")}</span>
+              <span>{uiText("名稱／代號")}</span><span>{mobile ? (UI_SHOW_ENGLISH ? "Value (TWD)" : "市值（台幣）") : uiText("市值")}</span><span>{uiText("今日損益")}</span>
             </div>
             {[...rows].sort((x, y) => y.value - x.value).map((r) => {
               const open = Boolean(openRows[r.id]);
@@ -4442,6 +4359,15 @@ function LivePricePanel({ onGoHoldings, holdings, usLive, ledger, onFillDailyTw,
               </div>
               );
             })}
+            {missingRows.map(h => (
+              <div className="live-quote-row" key={h.id}>
+                <div className="portfolio-columns iphone-missing-row">
+                  <span className="portfolio-name"><strong>{h.name || h.symbol}</strong>
+                    <small>{h.symbol} · {UI_SHOW_ENGLISH ? "Quote unavailable" : "缺報價"}</small></span>
+                  <span>—</span><span>—</span>
+                </div>
+              </div>
+            ))}
           </div>
           {hasMarketIndex && (
             <div className="mb-2">
@@ -9046,7 +8972,7 @@ function ConcentrationCard({ token }) {
 
 function Dashboard({ totalToday, onGoHoldings, currentTwValue, currentUsValue, dailyChange, dailyChangePct, capitalGain, totalDividends,
   totalReturn, totalReturnPct, twTotalReturn, twTotalReturnPct, usTotalReturn, usTotalReturnPct, hasUsAssets, showUsFields = false, showGoal = false,
-  highPoint, drawdown, ytdGain, ytdPct, chartData, goal, goalDate, totalInvested, holdings, ledger = null, ledgerChange = null, onQuickTrade, onOpenSource,
+  highPoint, drawdown, ytdGain, ytdPct, chartData, goal, goalDate, totalInvested, holdings, ledger = null, ledgerChange = null, mobile = false, carriedQuotes = false, onQuickTrade, onOpenSource,
   dailyRecords, dividends, yesterdayTwValue, yesterdayUsValue, onFillDailyTw, onFillDailyUs, usHoldings = [], usLive, onGoUsSettings, onGoDaily, firstRun = false, firstRunAlert = null, onAddHolding, onOpenBackup, syncToken = "" }) {
   // dailyChange：交易日是每檔「(現價 − 昨收) × 股數」的加總（App 的 quoteDay，和下面每檔的今日損益加起來一樣），標「今日」；
   // 盤前或報價不全時才是「現在的總資產 − 今天之前最近一筆紀錄」；
@@ -9056,8 +8982,12 @@ function Dashboard({ totalToday, onGoHoldings, currentTwValue, currentUsValue, d
   const valuationUnknown = ledger?.status === "unknown";
   const usedDailyRecord = ledger?.status === "partial" || ledger?.status === "fallback";
   const mixedDates = ledger?.flags?.mixedDates === true;
-  const valuationEstimate = usedDailyRecord || mixedDates || ledger?.flags?.stale === true;
-  const currentPerformanceAvailable = !valuationUnknown && !valuationEstimate;
+  const previousQuote = mobile && !usedDailyRecord && !valuationUnknown && (carriedQuotes || ledger?.rows?.some(
+    r => r.price > 0 && (r.stale || r.priceSource === "last-seen" || r.fallback)
+  ));
+  const unavailableMobileTotal = mobile && (valuationUnknown || Boolean(ledger?.missing?.length));
+  const valuationEstimate = usedDailyRecord || mixedDates || ledger?.flags?.stale === true || previousQuote;
+  const currentPerformanceAvailable = !valuationUnknown && !valuationEstimate && !unavailableMobileTotal;
   const estimateLabel = usedDailyRecord
     ? (UI_SHOW_ENGLISH ? `Estimate (daily record ${ledger.asOf?.recordDate || ""})` : `參考估值（每日紀錄 ${ledger.asOf?.recordDate || ""}）`)
     : mixedDates
@@ -9078,8 +9008,17 @@ function Dashboard({ totalToday, onGoHoldings, currentTwValue, currentUsValue, d
     // than showing a near-empty chart.
     return filtered.length > 1 ? filtered : chartData;
   }, [chartData, chartRangeId]);
+  const livePricePanel = (
+    <LivePricePanel onGoHoldings={onGoHoldings} holdings={holdings} usLive={usLive} ledger={ledger} mobile={mobile} onFillDailyTw={onFillDailyTw} hasUsAssets={showUsFields && hasUsAssets} />
+  );
+  const portfolioMetrics = (
+    <div className="portfolio-metrics">
+          <div><UiLabel zh="未實現損益" /><strong style={{ color: !currentPerformanceAvailable ? COLORS.sub : pnlTone(capitalGain) }}>{!currentPerformanceAvailable ? "—" : <><PnlMark v={capitalGain} /> {signedNf(capitalGain)}</>}</strong></div>
+          <div><UiLabel zh="今年已入帳配息" /><strong>{nf(paidThisYear)}</strong></div>
+        </div>
+  );
   return (
-    <div className="space-y-2 premium-dashboard">
+    <div className={`space-y-2 premium-dashboard${mobile ? " iphone-assets" : ""}`}>
       {firstRun && onAddHolding && <FirstRunGuide onAddHolding={onAddHolding} onOpenBackup={onOpenBackup} />}
       <div className="rounded-2xl p-4 premium-asset-hero" style={{
         background: COLORS.panel, border: `1px solid ${COLORS.panelBorder}`,
@@ -9087,7 +9026,7 @@ function Dashboard({ totalToday, onGoHoldings, currentTwValue, currentUsValue, d
       }}>
         <div className="portfolio-heading">
           <div className="forma-asset-heading flex items-center gap-2">
-            <div className="text-xs" style={{ color: COLORS.sub }}><UiLabel zh="持股總市值" /></div>
+            <div className="text-xs" style={{ color: COLORS.sub }}>{mobile ? (UI_SHOW_ENGLISH ? "Total assets" : "總資產 · 新台幣") : <UiLabel zh="持股總市值" />}</div>
             <div className="text-[10px]" style={{ color: COLORS.sub, opacity: 0.85 }}>
               {valuationEstimate ? estimateLabel : <UiLabel zh={showUsFields && hasUsAssets ? "台股＋美股合計" : "全部持股合計"} />}
             </div>
@@ -9101,7 +9040,12 @@ function Dashboard({ totalToday, onGoHoldings, currentTwValue, currentUsValue, d
             </button>
           )}
         </div>
-        <div className="forma-asset-total">{valuationUnknown ? <UiLabel zh="未知" /> : <><small>NT$</small> {nf(totalToday)}</>}</div>
+        <div className="forma-asset-total">{unavailableMobileTotal ? "—" : valuationUnknown ? <UiLabel zh="未知" /> : <><small>NT$</small> {nf(totalToday)}</>}</div>
+        {mobile && !unavailableMobileTotal && valuationEstimate && (
+          <div className="iphone-estimate">{previousQuote
+            ? (UI_SHOW_ENGLISH ? "Estimate · includes previous quotes" : "估算 · 部分沿用前次報價")
+            : estimateLabel}</div>
+        )}
         {/* 當日漲跌只在「可比較」時顯示（同一批持股、完整報價）；其餘顯示原因，不硬算。 */}
         {!currentPerformanceAvailable || (ledgerChange && !ledgerChange.comparable) ? (
           <div className="forma-hero-change inline-flex items-center gap-1 mt-1.5 text-xs rounded-full px-2 py-0.5" data-ledger-change="not-comparable"
@@ -9116,14 +9060,17 @@ function Dashboard({ totalToday, onGoHoldings, currentTwValue, currentUsValue, d
           <span>{signedPct(dailyChangePct)}</span>
         </div>
         )}
-        <div className="portfolio-metrics">
-          <div><UiLabel zh="未實現損益" /><strong style={{ color: !currentPerformanceAvailable ? COLORS.sub : pnlTone(capitalGain) }}>{!currentPerformanceAvailable ? "—" : <><PnlMark v={capitalGain} /> {signedNf(capitalGain)}</>}</strong></div>
-          <div><UiLabel zh="今年已入帳配息" /><strong>{nf(paidThisYear)}</strong></div>
-        </div>
+        {!mobile && portfolioMetrics}
         {chartData.length > 1 && (
           <div className="portfolio-trend">
             <div className="portfolio-ranges">
               <UiLabel zh="市值走勢" />
+              {mobile ? (
+                <select className="iphone-chart-range" aria-label={UI_SHOW_ENGLISH ? "Chart period" : "走勢期間"}
+                  value={chartRangeId} onChange={e => setChartRangeId(e.target.value)}>
+                  {CHART_RANGES.map(r => <option key={r.id} value={r.id}>{uiText(r.label)}</option>)}
+                </select>
+              ) : (
               <div className="flex rounded-lg p-0.5" role="tablist"
                 style={{ background: COLORS.bg, border: `1px solid ${COLORS.panelBorder}` }}>
                 {CHART_RANGES.map((r) => {
@@ -9141,6 +9088,7 @@ function Dashboard({ totalToday, onGoHoldings, currentTwValue, currentUsValue, d
                   );
                 })}
               </div>
+              )}
             </div>
             <div className="portfolio-plot">
               <ResponsiveContainer width="100%" height="100%">
@@ -9242,6 +9190,8 @@ function Dashboard({ totalToday, onGoHoldings, currentTwValue, currentUsValue, d
       {/* 首次使用（手機）：收盤提醒降成歡迎卡下方的安靜虛線列，讓「新增第一筆持股」是第一眼。 */}
       {firstRun && firstRunAlert}
 
+      {mobile && livePricePanel}
+
       {/* 收盤後還沒記今天：一行提醒，點了直接到「每日紀錄」（那裡會自動帶入數字） */}
       {onGoDaily && !firstRun && needsTodayRecord(dailyRecords) && (
         <button onClick={onGoDaily} className="forma-tap w-full rounded-xl px-3 py-2 flex items-center justify-between text-[12px] font-semibold"
@@ -9251,7 +9201,8 @@ function Dashboard({ totalToday, onGoHoldings, currentTwValue, currentUsValue, d
         </button>
       )}
 
-      <LivePricePanel onGoHoldings={onGoHoldings} holdings={holdings} usLive={usLive} ledger={ledger} onFillDailyTw={onFillDailyTw} hasUsAssets={showUsFields && hasUsAssets} />
+      {!mobile && livePricePanel}
+      {mobile && <div className="iphone-secondary">{portfolioMetrics}</div>}
 
       {/* 形態辨識緊接在「我的持股」下面；沿用原本的收合狀態鍵，之前在持股頁打開過的人這裡也是打開的。 */}
       {holdings.some((h) => isTaiwanSymbol(h.symbol) && Number(h.current) > 0) && (

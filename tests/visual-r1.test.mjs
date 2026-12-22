@@ -176,7 +176,7 @@ test("progress rows allow labels to wrap while values retain right alignment", (
 });
 
 test("changed assets have updated cache keys and preserve stylesheet order", () => {
-  for (const [asset, version] of [["app.js", "33"], ["traces.js", "13"], ["traces.css", "2"], ["holding-planet.js", "15"], ["holding-planet.css", "7"], ["tw.css", "8"], ["forma-ledger.css", "3"], ["forma-plain.css", "12"], ["forma-hero.css", "3"], ["clean.css", "ui-v21-6"]]) {
+  for (const [asset, version] of [["app.js", "35"], ["tw.css", "8"], ["forma-ledger.css", "3"], ["forma-plain.css", "13"], ["forma-hero.css", "3"], ["clean.css", "ui-v21-6"]]) {
     assert.ok(html.includes(`/${asset}?v=${version}"`), asset);
   }
   const sheets = ["clean.css", "tw.css", "forma-hero.css", "forma-ledger.css", "forma-plain.css"].map((name) => html.indexOf(`href="/${name}?v=`));
@@ -481,4 +481,13 @@ test("stale FX or quotes show a labeled estimate without current performance", (
   assert.match(r.heroText, /參考估值（報價或匯率非最新）.*NT\$ 23,345/);
   assert.match(r.heroText, /未實現損益 —/);
   assert.doesNotMatch(r.heroText, /8,000|1,234/);
+});
+
+test("live holdings shows essential quotes directly, with no decorative planet or assets", () => {
+  const live = fnSrc(jsx, "LivePricePanel");
+  assert.doesNotMatch(jsx, /HoldingPlanet|mountHoldingPlanet|forma-orbit|trace-map/);
+  assert.doesNotMatch(html, /\/(?:holding-planet|traces)\.(?:js|css)\b/);
+  assert.match(live, /\{\(hasLive \|\| missingRows.length > 0\) && \(\s*<div>\s*<div className="live-quote-list">/);
+  for (const label of ["名稱／代號", "市值", "今日損益"]) assert.ok(live.includes(label));
+  assert.match(live, /<SessionSparkline\b/);
 });

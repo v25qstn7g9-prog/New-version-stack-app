@@ -400,3 +400,49 @@ test('historical zero for a currently held market does not cover missing quotes 
   const current = L.valuation({ positions, quotes, usQuotes, record, now, fx: { rate: 32, asOf: now.toISOString() } });
   assert.equal(current.totalNtd, 26000);
 });
+
+test('同日抓取失敗的快取重新開啟仍標示沿用，漲跌不可比較，成功更新才解除', () => {
+  const staleInput = { map: clone(fx.quotes), failedSymbols: ['2330'] };
+  const failed = L.quoteSnapshot(staleInput);
+  const reopened = L.quoteSnapshot(JSON.parse(JSON.stringify(staleInput)));
+  for (const snapshot of [failed, reopened]) {
+    const v = twOnly({ quotes: snapshot.map });
+    assert.equal(v.status, 'stale');
+    assert.equal(v.complete, false);
+    assert.equal(v.rows.find(r => r.symbol === '2330').stale, true);
+    assert.equal(snapshot.map['2330'].asOfDate, staleInput.map['2330'].asOfDate);
+    assert.equal(L.comparableChange({ valuation: v, quoteDay: { change: 1, pct: 1 }, prevRecord: lastRecord, trades: fx.trades, carriedSymbols: snapshot.failedSymbols }).comparable, false);
+    assert.equal(L.comparableChange({ valuation: v, prevRecord: lastRecord, trades: fx.trades, carriedSymbols: snapshot.failedSymbols }).comparable, false);
+  }
+  assert.notEqual(staleInput.map['2330'].isStale, true);
+  const recovered = L.quoteSnapshot({ map: clone(fx.quotes), failedSymbols: [] });
+  const v = twOnly({ quotes: recovered.map });
+  assert.equal(v.complete, true);
+  assert.equal(L.comparableChange({ valuation: v, quoteDay: { change: 1, pct: 1 }, carriedSymbols: recovered.failedSymbols }).comparable, true);
+});
+
+test('App cache/effect uses one snapshot and live updates win over delayed cache hydration', async () => {
+  const a = src.indexOf('  const [portfolioSnapshot, setPortfolioSnapshot]');
+  const b = src.indexOf('  const [dividends, setDividends]', a);
+  const wiring = src.slice(a, b);
+  assert.ok(a >= 0 && b > a);
+  assert.match(wiring, /setPortfolioSnapshot\(ZinfLedger\.quoteSnapshot\(e\.detail\)\)/);
+  assert.match(src, /valuation: ledgerValuation, quoteDay, prevRecord: yesterdayRecord, trades, today: todayStr\(\), carriedSymbols: carriedTwSymbols/);
+  const body = wiring.slice(wiring.indexOf('  useEffect(() => {') + '  useEffect(() => {'.length, wiring.indexOf('  }, []);'));
+  let resolve, listener, snapshot;
+  const cache = new Promise(r => { resolve = r; });
+  const cleanup = vm.runInNewContext('(function(){' + body + '})()', {
+    window: { addEventListener: (_, fn) => { listener = fn; }, removeEventListener: () => {} },
+    loadKey: () => cache, ZinfLedger: L, setPortfolioSnapshot: val => { snapshot = val; }
+  });
+  listener({ detail: { map: {}, failedSymbols: ['2330'] } });
+  resolve({ map: clone(fx.quotes), failedSymbols: [] });
+  await cache;
+  await Promise.resolve();
+  assert.equal(Object.keys(snapshot.map).length, 0);
+  assert.deepEqual(snapshot.failedSymbols, ['2330']);
+  listener({ detail: { map: clone(fx.quotes), failedSymbols: [] } });
+  assert.equal(snapshot.map['2330'].isStale, false);
+  assert.deepEqual(snapshot.failedSymbols, []);
+  cleanup();
+});
