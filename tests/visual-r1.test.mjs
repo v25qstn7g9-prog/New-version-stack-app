@@ -176,7 +176,7 @@ test("progress rows allow labels to wrap while values retain right alignment", (
 });
 
 test("changed assets have updated cache keys and preserve stylesheet order", () => {
-  for (const [asset, version] of [["app.js", "43"], ["tw.css", "8"], ["forma-ledger.css", "3"], ["forma-plain.css", "14"], ["forma-hero.css", "3"], ["clean.css", "ui-v21-6"]]) {
+  for (const [asset, version] of [["app.js", "44"], ["tw.css", "8"], ["forma-ledger.css", "3"], ["forma-plain.css", "14"], ["forma-hero.css", "3"], ["clean.css", "ui-v21-6"]]) {
     assert.ok(html.includes(`/${asset}?v=${version}"`), asset);
   }
   const sheets = ["clean.css", "tw.css", "forma-hero.css", "forma-ledger.css", "forma-plain.css"].map((name) => html.indexOf(`href="/${name}?v=`));
@@ -420,6 +420,7 @@ test("範例：市值線與觸控點沿用當日顏色，平盤或不可比較�
     const area = r.stubCalls.find(([name]) => name === "Area")[1];
     assert.ok(area.stroke.startsWith(`var(--z-${tone},`));
     assert.equal(area.activeDot.fill, area.stroke);
+    assert.equal(area.fill, "url(#portfolio-value-wash)");
   }
 });
 

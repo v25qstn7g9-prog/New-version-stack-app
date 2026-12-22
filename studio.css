@@ -1,0 +1,242 @@
+/* Portfolio • one theme resolver, including ledger sheets and charts. */
+:root[data-forma-unified] {
+  --fu-background:#edf3f2; --fu-surface:#fff; --fu-surface-soft:#eaf4f1;
+  --fu-primary:#006b59; --fu-primary-text:#fff; --fu-text:#0b2830; --fu-muted:#49646b;
+  --fu-decorative-border:#d8e5e3; --fu-control-border:#76928e;
+  --spark:#007967; --pop:#d6f6eb; --veil:#bef0dc; --caption:#1d584f;
+  --float:0 5px 17px #143d3909,0 1px 3px #143d3908;
+}
+:root[data-forma-unified=dark] {
+  --fu-background:#091417; --fu-surface:#132327; --fu-surface-soft:#1c3638;
+  --fu-primary:#60efd0; --fu-primary-text:#032a25; --fu-text:#f0f9f7; --fu-muted:#aac4c4;
+  --fu-decorative-border:#284244; --fu-control-border:#7c9899;
+  --spark:#58f1d3; --pop:#164940; --veil:#125449; --caption:#a4e2d7;
+  --float:0 6px 20px #0002;
+}
+html.za-clean[data-forma-unified] .premium-app-shell {
+  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang TC",system-ui,sans-serif;
+  font-variant-numeric:tabular-nums;
+}
+html.za-clean[data-theme] .premium-header .fu-title {
+  font-weight:850;letter-spacing:-.03em;white-space:nowrap
+}
+html.za-clean[data-theme] .premium-header .fu-title::before {
+  display:inline-block;content:"";width:29px;height:29px;margin-right:8px;vertical-align:-.25em;
+  background:linear-gradient(145deg,#02a889,#005b51);border-radius:9px;
+  box-shadow:0 3px 8px #00615724;
+  background-image:url("data:image/svg+xml,%3Csvg viewBox='0 0 30 30' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath fill='%23c6ffdb' d='M6 16h4v7H6zM13 12h4v11h-4z'/%3E%3Cpath fill='white' d='M20 7h4v16h-4z'/%3E%3C/svg%3E"),linear-gradient(135deg,#00a485,#00574e)
+}
+html.za-clean[data-theme][data-forma-unified] .premium-header .portfolio-assistant .premium-ai-launcher.za-ai-cat {
+  background:var(--pop)!important;border:0!important;border-radius:14px!important;gap:5px
+}
+html.za-clean[data-forma-unified] .portfolio-assistant .premium-ai-launcher::after {
+  content:"";background:currentColor;width:15px;height:15px;display:block;order:-1;
+  clip-path:polygon(50% 0,64% 36%,100% 50%,64% 64%,50% 100%,36% 64%,0 50%,36% 36%)
+}
+html.za-clean[data-theme] .forma-alert-wrap .forma-alert-strip {
+  background:var(--fu-surface)!important;border:1px solid var(--fu-decorative-border)!important;border-radius:15px!important;
+  box-shadow:0 2px 6px #091f2506!important
+}
+html.za-clean[data-theme] .forma-alert-strip .forma-alert-ico {border-radius:10px;background:var(--pop)!important}
+html.za-clean[data-theme] .forma-alert-strip .forma-alert-act span {border-radius:10px!important}
+html.za-clean[data-theme] [data-forma-theme] .premium-main :is(.premium-panel,.forma-expand-card) {
+  border-radius:20px!important;border:1px solid var(--fu-decorative-border)!important;
+  background:var(--fu-surface)!important;box-shadow:var(--float)!important
+}
+html.za-clean[data-theme] [data-forma-theme] .premium-main .premium-panel-title {
+  color:var(--fu-text)!important;font-size:1.0625rem!important;font-weight:800!important;letter-spacing:-.015em
+}
+html.za-clean .premium-panel-title::before {border-radius:3px;transform:skew(-10deg)}
+html.za-clean[data-theme][data-forma-unified] [data-forma-theme] .premium-main .premium-dashboard>.premium-asset-hero {
+  border-radius:23px!important;border:1px solid var(--fu-decorative-border)!important;
+  background:radial-gradient(ellipse 78% 53% at 100% 0%,var(--veil),transparent 98%),var(--fu-surface)!important;
+  box-shadow:var(--float)!important;
+}
+html.za-clean[data-theme][data-forma-unified] [data-forma-theme] .premium-asset-hero .forma-asset-total {
+  font-size:clamp(2rem,9.8vw,2.625rem)!important;line-height:1.12!important;
+  letter-spacing:-.04em!important;font-weight:800!important;overflow-wrap:anywhere;
+  font-family:system-ui,sans-serif!important
+}
+html.za-clean[data-theme] .premium-asset-hero .forma-asset-total small {
+  font-size:.52em!important;color:var(--caption)!important;letter-spacing:-.03em
+}
+html.za-clean[data-theme] .premium-asset-hero .forma-asset-heading>div:first-child {
+  color:var(--caption)!important;font-size:.875rem!important;font-weight:650!important
+}
+html.za-clean[data-theme][data-forma-unified] [data-forma-theme] .premium-dashboard .premium-asset-hero .forma-ledger-cta {
+  border:0!important;border-radius:14px!important;
+  background:var(--fu-primary)!important;color:var(--fu-primary-text)!important;
+  box-shadow:0 3px 8px #003e391c!important;gap:4px
+}
+html.za-clean[data-theme] [data-forma-theme] .premium-asset-hero .forma-hero-change {
+  font-variant-numeric:tabular-nums;column-gap:8px;font-weight:750!important
+}
+.premium-asset-hero .forma-hero-change[data-ledger-change=comparable]>span:last-child {
+  padding:2px 7px;border-radius:8px;background:color-mix(in srgb,currentColor 8%,transparent)
+}
+html.za-clean[data-theme] .premium-asset-hero .forma-ledger-asof {color:var(--fu-muted)!important}
+html.za-clean[data-theme] .premium-asset-hero .forma-ledger-asof-more {font-weight:650;color:var(--fu-primary)!important}
+html.za-clean[data-theme] .premium-asset-hero .portfolio-ranges {padding-top:5px;font-weight:750;font-size:1rem}
+html.za-clean[data-theme] .portfolio-ranges .iphone-chart-range {
+  padding-inline:10px;color:var(--fu-primary)!important;background:var(--fu-surface-soft)!important;
+  border-radius:13px!important;border:0!important;font-size:16px;font-weight:650
+}
+html.za-clean[data-theme] [data-forma-theme] .premium-dashboard .portfolio-plot {height:clamp(128px,32vw,214px);margin-top:8px}
+html.za-clean[data-theme] .portfolio-plot .recharts-default-tooltip {
+  border-radius:12px;background:var(--fu-surface)!important;box-shadow:var(--float)
+}
+html.za-clean[data-theme] .premium-main .portfolio-columns {
+  background:var(--fu-surface-soft)!important;border-radius:9px;padding-inline:5px;
+  font-variant-numeric:tabular-nums;color:var(--fu-muted)!important
+}
+html.za-clean[data-theme] [data-forma-theme] .premium-main .premium-dashboard .live-quote-list .live-quote-row {
+  padding-block:5px!important;border-color:var(--fu-decorative-border)!important
+}
+html.za-clean[data-theme] .live-quote-row .live-q-sum {padding-inline:5px;font-variant-numeric:tabular-nums}
+html.za-clean[data-theme] .live-q-sum .portfolio-name strong {font-weight:700}
+html.za-clean[data-theme] [data-forma-theme] .premium-panel:has(.portfolio-all) .live-refresh-icon {
+  background:var(--fu-surface-soft)!important;border:0!important;border-radius:13px!important
+}
+html.za-clean[data-theme] [data-forma-theme] :is(.forma-sheet,.forma-ledger-sheet,.za-more-sheet) {
+  background:var(--fu-surface)!important;border-radius:22px 22px 0 0!important
+}
+html.za-clean[data-theme] [data-forma-theme] .forma-ledger-sheet :is(input,select,textarea,.forma-ledger-primary) {
+  border-radius:12px!important
+}
+html.za-clean[data-theme][data-forma-unified] .premium-tabbar {
+  background:var(--fu-surface)!important;box-shadow:0 -5px 18px #09241c09!important;
+  border-top:1px solid var(--fu-decorative-border)!important
+}
+html.za-clean[data-theme] .premium-tabbar button[data-active=true] {color:var(--fu-primary)!important;font-weight:750!important}
+html.za-clean[data-theme] .premium-tabbar button[data-active=true]>span:first-child {background:var(--pop)!important;border-radius:11px!important}
+html.za-clean[data-theme] .premium-tabbar button[data-active=true] svg {stroke-width:2.35}
+html.za-clean[data-theme] .premium-main :is(.forma-holding-key,.forma-subcard,.premium-row) {border-radius:14px}
+html.za-clean[data-theme] .ai-panel-h .portfolio-welcome {
+  max-width:29em;margin-inline:auto;padding:16px 8px;line-height:1.75;font-size:.9375rem!important;
+  color:var(--fu-muted)!important;text-wrap:pretty
+}
+html.za-clean .ai-panel-h .portfolio-welcome strong {display:block;color:var(--fu-text);font-size:1.3rem;letter-spacing:-.025em;margin-bottom:10px}
+.portfolio-welcome::before {
+  display:block;content:"";margin:0 auto 18px;width:56px;height:56px;border-radius:19px;
+  background:url("data:image/svg+xml,%3Csvg viewBox='0 0 56 56' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath fill='%23fff' d='M25 10Q26 29 43 30Q26 32 25 48Q23 32 8 30Q24 28 25 10M40 7Q41 14 48 15Q41 16 40 23Q39 16 32 15Q39 14 40 7'/%3E%3C/svg%3E"),linear-gradient(135deg,#07ab8d,#005951)
+}
+html.za-clean[data-theme] .ai-panel-h .forma-chat-chip {
+  color:var(--fu-primary)!important;background:var(--fu-surface-soft)!important;
+  border:1px solid var(--fu-decorative-border)!important;border-radius:14px!important
+}
+html.za-clean[data-theme] #portfolio-disclosure {border-inline-start:3px solid var(--spark);background:var(--fu-surface-soft)}
+html.za-clean .ai-panel-h .ai-chat-compose :is(button,textarea) {border-radius:14px!important}
+html.za-clean .ai-panel-wrap[data-input-focused=true] .portfolio-welcome::before {display:none}
+@media (max-width:767px) {
+  html.za-clean[data-theme] .premium-dashboard>*+* {margin-top:12px!important}
+  html.za-clean[data-theme][data-forma-unified] [data-forma-theme] .premium-main .iphone-assets>.premium-asset-hero {padding:14px 16px 6px!important}
+  html.za-clean[data-theme] [data-forma-theme] .iphone-assets .forma-ledger-cta {top:13px;right:15px}
+}
+@media (max-width:365px) {
+  html.za-clean[data-theme] .premium-header .fu-title::before {display:none}
+  html.za-clean[data-theme] [data-forma-theme] .iphone-assets .forma-asset-heading {padding-inline-end:0}
+}
+@media (prefers-reduced-motion:no-preference) {
+  html.za-clean .premium-app-shell button {transition:background-color .16s,filter .16s}
+}
+html.za-clean .premium-app-shell button:active:not(:disabled) {filter:brightness(.88)}
+
+/* Override the former fixed navy desktop palette for all hero descendants. */
+html.za-clean[data-theme][data-forma-unified] [data-forma-theme] .premium-main .premium-dashboard>.premium-asset-hero {
+  --z-bg:var(--fu-surface-soft);--z-panel:var(--fu-surface);--z-text:var(--fu-text);
+  --z-sub:var(--fu-muted);--z-line:var(--fu-decorative-border);--z-gold:var(--fu-primary);
+  --z-gain:var(--fu-finance-up);--z-loss:var(--fu-finance-down);--forma-m-tint:var(--pop);
+  color:var(--fu-text);
+}
+html.za-clean[data-theme][data-forma-unified] [data-forma-theme] .premium-tabbar button[data-active=true] {
+  color:var(--fu-primary)!important;background:transparent!important
+}
+html.za-clean[data-theme][data-forma-unified] [data-forma-theme] .premium-tabbar button[data-active=true]>span:first-child {
+  background:var(--pop)!important;border-radius:12px!important
+}
+html.za-clean[data-theme][data-forma-unified] [data-forma-theme] .premium-main .iphone-assets .portfolio-ranges select.iphone-chart-range {
+  border-color:var(--fu-decorative-border)!important;background-color:var(--fu-surface-soft)!important;
+  color:var(--fu-primary)!important;border-radius:12px!important;min-height:44px
+}
+html.za-clean[data-theme][data-forma-unified] [data-forma-theme] .premium-dashboard.iphone-assets .premium-panel:has(.portfolio-all) {
+  border-radius:20px!important
+}
+@media (min-width:920px) {
+  html.za-clean[data-theme] .premium-main .premium-dashboard>.premium-asset-hero .portfolio-metrics {gap:16px}
+  html.za-clean[data-theme] .portfolio-metrics>div {border-radius:16px;padding:12px 16px}
+  html.za-clean[data-theme] .premium-main .premium-dashboard>.premium-asset-hero .portfolio-ranges {padding-block:10px 4px}
+  html.za-clean[data-theme] .portfolio-metrics strong {font-size:1.38rem}
+}
+
+/* Secondary ledgers keep their own controls separate from the summary. */
+html.za-clean[data-theme][data-forma-unified] [data-forma-theme] .premium-main .premium-tab:not(.premium-tab-dashboard) :is(.premium-panel,.forma-composer,.forma-expand-card) {
+  border-color:var(--fu-decorative-border)!important;border-radius:18px!important;box-shadow:var(--float)!important
+}
+html.za-clean[data-theme] .premium-tab-trades .premium-panel > input.input {
+  display:block;width:100%!important;max-width:100%;padding:10px 13px;
+  background:var(--fu-surface-soft)!important;color:var(--fu-text);border-radius:13px!important;
+  border:1px solid var(--fu-control-border)!important
+}
+html.za-clean .premium-tab-trades .premium-panel > input.input::placeholder {color:var(--fu-muted);opacity:1}
+html.za-clean .premium-main .premium-tab-trades .premium-row {padding:8px 0;gap:4px;flex-wrap:wrap}
+html.za-clean .premium-main .premium-tab-trades .premium-row>.flex-1 {min-width:9rem;overflow-wrap:anywhere}
+html.za-clean[data-theme] .premium-main .premium-tab-holdings .holding-record {
+  border-radius:16px!important;border-color:var(--fu-decorative-border)!important
+}
+html.za-clean[data-theme] .premium-tab-holdings .holding-record .forma-holding-key {
+  background:var(--fu-surface-soft)!important;border-radius:12px!important;padding:10px
+}
+html.za-clean .premium-tab-holdings .holding-record .holding-ticker {font-size:1.125rem;font-weight:800}
+html.za-clean .premium-tab-dividends .premium-panel .forma-subcard {
+  background:var(--fu-surface-soft)!important;padding:9px 12px!important;
+  border:none!important;border-radius:12px!important;margin-block:7px!important
+}
+html.za-clean[data-theme] .forma-ledger-sheet .forma-ledger-seg {
+  background:var(--fu-surface-soft);border-color:var(--fu-decorative-border);border-radius:15px
+}
+html.za-clean[data-theme] .forma-ledger-sheet .forma-ledger-seg-btn.is-on {
+  background:var(--fu-primary);color:var(--fu-primary-text);border-color:var(--fu-primary);border-radius:11px
+}
+html.za-clean[data-theme] .forma-ledger-sheet .forma-ledger-sheet-b input {
+  border-radius:12px!important;border-color:var(--fu-control-border)
+}
+html.za-clean[data-theme] .forma-ledger-sheet .forma-ledger-sheet-h {font-weight:750;font-size:1.125rem}
+
+/* Leave room for the optional cat menu, English label and large text. */
+@media(max-width:767px) {
+  html.za-clean .premium-header>div>div:first-child {flex-wrap:wrap}
+  html.za-clean .premium-header h1 {container:portfolio-title / inline-size;flex:1 0 2.75rem}
+  html.za-clean .premium-header h1:has(.fu-title:lang(en)) {flex-basis:5.8rem}
+  html.za-clean .premium-header h1+div {margin-left:auto}
+}
+@container portfolio-title (max-width:calc(2.75rem + 41px)) {
+  html.za-clean[data-theme] .premium-header .fu-title::before {display:none}
+}
+@container portfolio-title (max-width:calc(5.8rem + 41px)) {
+  html.za-clean[data-theme] .premium-header .fu-title:lang(en)::before {display:none}
+}
+
+/* The balance and entry action share the statement header. */
+@media (max-width:767px) {
+  html.za-clean[data-theme][data-forma-unified] [data-forma-theme] .premium-main .iphone-assets>.premium-asset-hero {
+    isolation:isolate;display:grid;grid-template-columns:minmax(0,1fr)
+  }
+  .iphone-assets .premium-asset-hero .forma-asset-heading {grid-area:1/1}
+  .iphone-assets .premium-asset-hero .forma-asset-total {grid-area:2/1}
+  .iphone-assets .premium-asset-hero::before {
+    content:"";grid-area:1/1/3/2;z-index:-1;margin:-14px -16px 0;border-radius:22px 22px 0 0;
+    background:radial-gradient(ellipse 88% 12rem at 100% 100%,#087e67,transparent),
+      linear-gradient(115deg,#092a35 30%,#00554e);
+  }
+  html.za-clean[data-theme][data-forma-unified] [data-forma-theme] .premium-main .iphone-assets .forma-asset-total {
+    color:white!important;margin-bottom:16px!important
+  }
+  html.za-clean[data-theme][data-forma-unified] [data-forma-theme] .iphone-assets .forma-asset-heading>div,
+  html.za-clean[data-theme][data-forma-unified] [data-forma-theme] .iphone-assets .forma-asset-total small {color:#bef6e0!important}
+  html.za-clean[data-theme][data-forma-unified] [data-forma-theme] .premium-main .iphone-assets .forma-ledger-cta {
+    color:#062d28!important;background:#75fad7!important
+  }
+  html.za-clean[data-theme] .iphone-assets .portfolio-ranges .iphone-chart-range {
+    appearance:auto!important;padding-inline:12px
+  }
+}

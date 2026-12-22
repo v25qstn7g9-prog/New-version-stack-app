@@ -3682,7 +3682,7 @@ function Header({ assistantSlotRef, goal, totalToday, goalDate, backupOverdue, h
         <div className="flex items-center justify-between gap-3">
           <h1 className="text-base font-semibold tracking-tight min-w-0" style={{ color: COLORS.gold }}>
             {/* 版本號移到「設定」頁最底下（標題列瘦身）。 */}
-            <span className="fu-title">{showEnglish ? "Portfolio" : "持股"}</span><span className="workspace-brand whitespace-nowrap"><b aria-hidden="true">Z∞</b><span className="workspace-brand-word">Z∞ Assets</span></span>
+            <span className="fu-title" lang={showEnglish ? "en" : "zh-Hant"}>{showEnglish ? "Portfolio" : "持股"}</span><span className="workspace-brand whitespace-nowrap"><b aria-hidden="true">Z∞</b><span className="workspace-brand-word">Z∞ Assets</span></span>
           </h1>
           <div className="flex items-center gap-1 flex-shrink-0">
           {/* 小貓選單（za-catlife.js 會把「🐱」按鈕放進這個空位；React 不管裡面的內容） */}
@@ -9217,6 +9217,12 @@ function Dashboard({ totalToday, onGoHoldings, currentTwValue, currentUsValue, d
             <div className="portfolio-plot">
               <ResponsiveContainer width="100%" height="100%">
                 <AreaChart data={rangedChartData} margin={{ top: 6, right: 4, left: 0, bottom: 0 }}>
+                  <defs>
+                    <linearGradient id="portfolio-value-wash" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stopColor={trendColor} stopOpacity={0.25} />
+                      <stop offset="100%" stopColor={trendColor} stopOpacity={0.01} />
+                    </linearGradient>
+                  </defs>
                   <CartesianGrid stroke={COLORS.panelBorder} strokeDasharray="3 3" vertical={false} strokeOpacity={0.7} />
                   <XAxis dataKey="t" type="number" domain={["dataMin", "dataMax"]} axisLine={false} tickLine={false}
                     tick={{ fontSize: 12, fill: COLORS.sub }}
@@ -9237,7 +9243,7 @@ function Dashboard({ totalToday, onGoHoldings, currentTwValue, currentUsValue, d
                     cursor={{ stroke: COLORS.sub, strokeDasharray: "3 3" }}
                     formatter={(v) => [`NT$ ${nf(v)}`, uiText("總資產")]} />
                   {showGoal && goal?.targetAmount > 0 && <ReferenceLine y={goal.targetAmount} stroke={COLORS.gold} strokeDasharray="4 4" />}
-                  <Area isAnimationActive={false} type="monotone" dataKey="total" stroke={trendColor} strokeWidth={2} fill="none"
+                  <Area isAnimationActive={false} type="monotone" dataKey="total" stroke={trendColor} strokeWidth={2.5} fill="url(#portfolio-value-wash)"
                     dot={false} activeDot={{ r: 3.5, fill: trendColor, stroke: COLORS.panel, strokeWidth: 1.5 }} />
                 </AreaChart>
               </ResponsiveContainer>
@@ -14666,7 +14672,8 @@ function AiChatWidget({ launcherSlot, advancedUse = true, holdings, goal, totalT
             <div ref={scrollRef}
               className={`ai-chat-scroll flex-1 min-h-0 overflow-y-auto px-4 py-3 ${messages.length === 0 ? "flex flex-col justify-center gap-3" : "space-y-3"}`}>
               {messages.length === 0 && (
-                <div className="text-xs text-center" style={{ color: COLORS.sub }}>
+                <div className="portfolio-welcome text-xs text-center" style={{ color: COLORS.sub }}>
+                  <strong>{UI_SHOW_ENGLISH ? "Explore your portfolio" : "想了解哪一筆持股？"}</strong>
                   <UiLabel zh="可以直接問我 App 裡的持股、設定、即時行情、雷達、KD、法人、新聞、台指近月、資產與計畫；我會先讀 App 資料再回答，不另外亂猜一套。" />
                 </div>
               )}
