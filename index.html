@@ -74,35 +74,46 @@
        改用 100svh（永遠抓最小可視高度，不受網址列狀態影響）比較穩定。
        不支援 svh 的舊瀏覽器會忽略這行，自動退回 Tailwind 原本的 100vh。 */
     .min-h-screen { min-height: 100svh !important; }
-    /* AI 助手面板：用 env(keyboard-inset-height)（iOS 15.4+ 原生變數，
-       瀏覽器自己回報鍵盤實際高度）當作外層的 padding-bottom。
-       中間試過只靠 interactive-widget=resizes-content 讓 65dvh 自己縮小、
-       不疊加這個 padding（理論上可以避免鍵盤高度算兩次），但實測後確認
-       在這個 PWA 獨立模式下 interactive-widget 沒有真的讓 dvh 跟著鍵盤縮小
-       ——鍵盤彈起後面板還是卡在原本大小，所以改回這個已經驗證有效的
-       env(keyboard-inset-height) 機制。 */
-    /* AI 助手屬於全 App 共用的頂層 modal：
-       - 永遠高於底部分頁列，避免導覽列蓋住輸入區。
-       - 沒有鍵盤時不預留 keyboard inset，避免 iOS/PWA 殘留 inset 造成底部黑洞。
-       - 只有輸入區實際聚焦時才套用鍵盤 inset。 */
     .ai-panel-wrap {
       z-index: 1000 !important;
-      padding-bottom: 0;
+      --ai-keyboard: 0px;
+      --ai-bottom-safe: env(safe-area-inset-bottom, 0px);
+      padding-bottom: var(--ai-keyboard);
       overflow: hidden;
       isolation: isolate;
     }
-    .ai-panel-wrap:focus-within {
-      padding-bottom: max(0px, calc(env(keyboard-inset-height, 0px) - 36px));
+    .ai-panel-wrap[data-input-focused="true"] {
+      --ai-keyboard: max(var(--ai-viewport-gap, 0px), env(keyboard-inset-height, 0px));
+      --ai-bottom-safe: max(0px, calc(env(safe-area-inset-bottom, 0px) - var(--ai-keyboard)));
     }
     .ai-panel-h {
-      height: 65svh;
-      max-height: calc(100svh - env(safe-area-inset-top, 0px));
+      height: calc(var(--ai-height, 60) * 1vh);
+      height: calc(var(--ai-height, 60) * 1dvh);
+      max-height: calc(100% - env(safe-area-inset-top, 0px));
+      min-height: 0;
     }
-    @supports (height: 65dvh) {
-      .ai-panel-h {
-        height: 65dvh;
-        max-height: calc(100dvh - env(safe-area-inset-top, 0px));
-      }
+    .ai-sheet-grip {
+      display: grid;
+      width: 100%;
+      height: 32px;
+      flex: none;
+      place-items: center;
+      cursor: ns-resize;
+      touch-action: none;
+      user-select: none;
+      color: var(--c-muted, currentColor);
+    }
+    .ai-sheet-grip::before {
+      content: "";
+      width: 38px;
+      height: 4px;
+      border-radius: 4px;
+      background: currentColor;
+    }
+    .ai-sheet-grip:focus-visible { outline: 2px solid var(--c-accent); outline-offset: -4px; }
+    .ai-chat-compose {
+      padding-bottom: max(8px, var(--ai-bottom-safe));
+      padding-inline: max(12px, env(safe-area-inset-left, 0px)) max(12px, env(safe-area-inset-right, 0px));
     }
     html.ai-chat-open .premium-tabbar {
       opacity: 0 !important;
@@ -946,7 +957,7 @@
   <div id="root"></div>
   <div id="boot-error"></div>
 
-  <script src="/app.js?v=38"></script>
+  <script src="/app.js?v=39"></script>
   <script src="/za-cat.js?v=17" defer></script>
   <script src="/clean-ui.js?v=4" defer></script>
 </body>

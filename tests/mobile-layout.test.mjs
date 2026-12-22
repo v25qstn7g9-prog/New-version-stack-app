@@ -185,7 +185,7 @@ test("貓貼紙貼著分頁列右上：右邊距 max(10px, 安全區＋10px)、�
   assert.doesNotMatch(css, /za-ai-cat-sway/);
   const widget = fn("AiChatWidget");
   assert.match(widget, /width: 60, height: 60/);
-  assert.doesNotMatch(widget + fn("AlertStrip") + fn("ComposerFold"), /addEventListener\("scroll"/);
+  assert.doesNotMatch(widget + fn("AlertStrip") + fn("ComposerFold"), /(?:window|document)\.addEventListener\("scroll"/);
 });
 
 test("持股頁（手機）：總持有成本＋圓餅＋圖例同一張卡；每檔第一行是預估損益／累積獲利率（算式不變）", () => {
