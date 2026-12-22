@@ -14197,6 +14197,63 @@ function AiChatWidget({ launcherSlot, advancedUse = true, holdings, goal, totalT
   const sendingRef = useRef(false);
   const launcherRef = useRef(null);
   const panelRef = useRef(null);
+  const wrapRef = useRef(null);
+  const dragRef = useRef(null);
+  const [sheetHeight, setSheetHeight] = useState(100);
+  const [inputFocused, setInputFocused] = useState(false);
+  const clampHeight = (height) => Math.max(42, Math.min(100, Math.round(height)));
+  const onResizeStart = (e) => {
+    if (!e.isPrimary || e.button !== 0) return;
+    e.preventDefault();
+    e.currentTarget.focus({ preventScroll: true });
+    const panel = panelRef.current;
+    const viewportHeight = Math.max(1, wrapRef.current.clientHeight);
+    dragRef.current = { id: e.pointerId, y: e.clientY,
+      height: panel.getBoundingClientRect().height / viewportHeight * 100, viewportHeight };
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+  const onResizeMove = (e) => {
+    const drag = dragRef.current;
+    if (drag?.id !== e.pointerId) return;
+    setSheetHeight(clampHeight(drag.height + (drag.y - e.clientY) / drag.viewportHeight * 100));
+  };
+  const onResizeEnd = (e) => {
+    if (dragRef.current?.id === e.pointerId) dragRef.current = null;
+  };
+  const onResizeKey = (e) => {
+    const { key } = e;
+    if (!["ArrowUp", "ArrowDown", "Home", "End"].includes(key)) return;
+    e.preventDefault();
+    setSheetHeight(height => key === "Home" ? 42 : key === "End" ? 100
+      : clampHeight(height + (key === "ArrowUp" ? 5 : -5)));
+  };
+
+  // Use only the part of the viewport covered by the keyboard. A viewport
+  // that already shrank for the keyboard naturally reports a zero gap.
+  useEffect(() => {
+    if (!open) {
+      setInputFocused(false);
+      setSheetHeight(100);
+      return;
+    }
+    const wrap = wrapRef.current;
+    const viewport = window.visualViewport;
+    const updateGap = () => {
+      const gap = viewport ? Math.max(0, wrap.clientHeight - viewport.height - viewport.offsetTop) : 0;
+      wrap.style.setProperty("--ai-viewport-gap", `${gap}px`);
+    };
+    updateGap();
+    viewport?.addEventListener("resize", updateGap);
+    viewport?.addEventListener("scroll", updateGap);
+    window.addEventListener("resize", updateGap);
+    return () => {
+      dragRef.current = null;
+      window.removeEventListener("resize", updateGap);
+      viewport?.removeEventListener("resize", updateGap);
+      viewport?.removeEventListener("scroll", updateGap);
+    };
+  }, [open]);
+
 
   // 對話框的焦點：打開時移到對話框本身（不直接點輸入框，避免 iPhone 一打開就跳出鍵盤）；
   // 關閉後回到右下角的開啟鈕，鍵盤與讀螢幕軟體使用者不會迷路。
@@ -14245,10 +14302,6 @@ function AiChatWidget({ launcherSlot, advancedUse = true, holdings, goal, totalT
   // 層）。用 position:fixed 把 body 整個「拔出」文件流，記錄原本捲動位
   // 置，關閉時自動捲回去，不用手動滑回原位。
   //
-  // 面板本身貼齊鍵盤交給 CSS 的 env(keyboard-inset-height)（見上面
-  // .ai-panel-wrap）。實測過 interactive-widget=resizes-content 沒有真的
-  // 讓 dvh 跟著鍵盤縮小，所以不能只靠它；這裡不用 JS 去算面板高度——量
-  // visualViewport.height 在這個 PWA 環境下試過也不準。
   useEffect(() => {
     if (!open) return;
 
@@ -14555,19 +14608,25 @@ function AiChatWidget({ launcherSlot, advancedUse = true, holdings, goal, totalT
   return (
     <>
       {launcherSlot ? ReactDOM.createPortal(launcher, launcherSlot) : launcher}
-      {open && (
-        <div className="ai-panel-wrap fixed inset-0 flex flex-col justify-end"
-          style={{ background: "rgba(15,23,42,0.32)", zIndex: 1000 }}
+      {open && ReactDOM.createPortal(
+        <div ref={wrapRef} data-forma-theme="portfolio" className="ai-panel-wrap fixed inset-0 flex flex-col justify-end"
+          data-input-focused={inputFocused}
+          style={{ background: "rgba(15,23,42,0.32)", zIndex: 1000, "--ai-height": sheetHeight }}
           onClick={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
           <div ref={panelRef} role="dialog" aria-modal="true" aria-labelledby="ai-chat-title" tabIndex={-1}
             className="ai-panel-h flex flex-col rounded-t-2xl" style={{
             outline: "none",
             background: COLORS.bg,
-            maxHeight: "100%",
             overflow: "hidden",
           }}>
-            <div className="flex items-center justify-between px-4 py-3"
-              style={{ borderBottom: `1px solid ${COLORS.panelBorder}`, paddingTop: "max(12px, env(safe-area-inset-top, 0px))" }}>
+            <div className="ai-sheet-grip" role="slider" tabIndex={0} aria-orientation="vertical"
+              aria-label={UI_SHOW_ENGLISH ? "Adjust chat height" : "調整 AI 面板高度"}
+              aria-valuemin={42} aria-valuemax={100} aria-valuenow={sheetHeight}
+              aria-valuetext={`${sheetHeight}%`}
+              onPointerDown={onResizeStart} onPointerMove={onResizeMove} onKeyDown={onResizeKey}
+              onPointerUp={onResizeEnd} onPointerCancel={onResizeEnd} onLostPointerCapture={onResizeEnd} />
+            <div className="flex items-center justify-between px-4 pb-2"
+              style={{ flex: "none", borderBottom: `1px solid ${COLORS.panelBorder}` }}>
               <div className="forma-ai-title flex items-center gap-2 min-w-0">
                 <div id="ai-chat-title" className="font-bold text-sm"><UiLabel zh="存股助手 AI" /></div>
                 {providerInfo?.provider === "puter" && (
@@ -14705,9 +14764,9 @@ function AiChatWidget({ launcherSlot, advancedUse = true, holdings, goal, totalT
                 ))}
               </div>
             )}
-            <div className="px-3 py-3 flex items-end gap-2"
-              style={{ borderTop: `1px solid ${COLORS.panelBorder}`, paddingBottom: "calc(12px + env(safe-area-inset-bottom, 4px))" }}>
-              <textarea ref={inputRef} value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={onKeyDown}
+            <div className="ai-chat-compose px-3 pt-2 flex items-end gap-2"
+              style={{ flex: "none", borderTop: `1px solid ${COLORS.panelBorder}` }}>
+              <textarea ref={inputRef} value={input} onFocus={() => setInputFocused(true)} onBlur={() => setInputFocused(false)} onChange={(e) => setInput(e.target.value)} onKeyDown={onKeyDown}
                 placeholder={uiText("輸入訊息…")} rows={1}
                 className="flex-1 rounded-xl px-3 py-2 text-sm resize-none"
                 style={{ 
@@ -14729,7 +14788,7 @@ function AiChatWidget({ launcherSlot, advancedUse = true, holdings, goal, totalT
               </button>
             </div>
           </div>
-        </div>
+        </div>, document.body
       )}
     </>
   );
