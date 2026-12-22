@@ -14199,7 +14199,7 @@ function AiChatWidget({ launcherSlot, advancedUse = true, holdings, goal, totalT
   const panelRef = useRef(null);
   const wrapRef = useRef(null);
   const dragRef = useRef(null);
-  const [sheetHeight, setSheetHeight] = useState(60);
+  const [sheetHeight, setSheetHeight] = useState(100);
   const [inputFocused, setInputFocused] = useState(false);
   const clampHeight = (height) => Math.max(42, Math.min(100, Math.round(height)));
   const onResizeStart = (e) => {
@@ -14231,7 +14231,11 @@ function AiChatWidget({ launcherSlot, advancedUse = true, holdings, goal, totalT
   // Use only the part of the viewport covered by the keyboard. A viewport
   // that already shrank for the keyboard naturally reports a zero gap.
   useEffect(() => {
-    if (!open) { setInputFocused(false); return; }
+    if (!open) {
+      setInputFocused(false);
+      setSheetHeight(100);
+      return;
+    }
     const wrap = wrapRef.current;
     const viewport = window.visualViewport;
     const updateGap = () => {
