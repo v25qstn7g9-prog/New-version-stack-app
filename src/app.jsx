@@ -4349,8 +4349,7 @@ function LivePricePanel({ onGoHoldings, holdings, usLive, ledger, onFillDailyTw,
 
   const quotedIds = new Set(rows.map(r => r.id));
   const missingRows = mobile ? activeHoldings.filter(h => !quotedIds.has(h.id)) : [];
-  return (
-    <>
+  const marketPanel = (
       <Panel title="市場指數">
         {hasMarketIndex ? (
           <div className="mb-2">
@@ -4394,6 +4393,10 @@ function LivePricePanel({ onGoHoldings, holdings, usLive, ledger, onFillDailyTw,
         )}
         <HoldingsTxQuotes />
       </Panel>
+  );
+  return (
+    <>
+      {!mobile && marketPanel}
       <Panel title="我的持股">
         {onGoHoldings && <button type="button" className="portfolio-all" onClick={onGoHoldings}>{uiText("全部持股")} ›</button>}
         {/* 重新整理鈕放在這一列的最左邊：右下角的 AI 貓咪按鈕（固定在畫面右側）捲到同一高度時才不會蓋住它。 */}
@@ -4574,6 +4577,7 @@ function LivePricePanel({ onGoHoldings, holdings, usLive, ledger, onFillDailyTw,
         )}
         {!activeHoldings.length && <Empty text="請先到「持股進度」新增持股並填入股數，才能抓取即時股價" />}
       </Panel>
+      {mobile && marketPanel}
     </>
   );
 }
@@ -9112,7 +9116,7 @@ function Dashboard({ totalToday, onGoHoldings, currentTwValue, currentUsValue, d
       ? (UI_SHOW_ENGLISH ? "Estimate (mixed quote dates)" : "參考估值（報價日期不一致）")
       : (UI_SHOW_ENGLISH ? "Estimate (stale quotes or FX)" : "參考估值（報價或匯率非最新）");
   const displayChange = Math.round(dailyChange);
-  const trendColor = (!currentPerformanceAvailable || (ledgerChange && !ledgerChange.comparable)) ? COLORS.sub : pnlTone(displayChange);
+  const trendColor = mobile ? "var(--fu-primary)" : (!currentPerformanceAvailable || (ledgerChange && !ledgerChange.comparable)) ? COLORS.sub : pnlTone(displayChange);
   const [returnsOpen, setReturnsOpen] = useState(false);
   const paidThisYear = useMemo(() => dividendReport(dividends, [], today).thisYear, [dividends, today]);
   const [chartRangeId, setChartRangeId] = useState("1m");
@@ -14343,6 +14347,7 @@ function AiChatWidget({ launcherSlot, advancedUse = true, holdings, goal, totalT
 
   // 送出：只走 Puter。沒登入（或 SDK 還沒好）就只顯示提示＋登入按鈕：不送出、不發任何網路請求（也不重載 SDK），問題留在輸入框。
   const send = () => {
+    let partialReply = "";
     const text = input.trim();
     // Lock synchronously so rapid taps cannot submit the same message twice before React state updates.
     if (!text || sending || sendingRef.current) return;
@@ -14384,7 +14389,7 @@ function AiChatWidget({ launcherSlot, advancedUse = true, holdings, goal, totalT
           ? (tc.arguments?.section === "settings" ? buildAiSettingsSnapshot(tc.arguments?.symbols) : executeAppSnapshotTool(tc, `${lastContextRef.current}\n\n${buildAiSettingsSnapshot()}`))
           : executeReadTool(tc, { trades, dailyRecords, dividends, holdings }),
     }, {
-      onDraft: (t) => setPuterDraft(t),
+      onDraft: (t) => { partialReply = t; setPuterDraft(t); },
       onReply: ({ reply, actions, notice }) => {
         setProviderInfo({ provider: "puter", model: PUTER_AI_MODEL, profile: "" });
         setMessages((m) => [
@@ -14395,7 +14400,8 @@ function AiChatWidget({ launcherSlot, advancedUse = true, holdings, goal, totalT
       },
       onIssue: (info) => {
         if (info.kind === "not_signed_in") refreshPuterAccount().catch(() => {});
-        setPuterIssue({ ...info, text });
+        setPuterIssue({ ...info, text, partialReply });
+        setInput(current => current || text);
       },
       done: () => {
         puterAbortRef.current = null;
@@ -14744,6 +14750,7 @@ function AiChatWidget({ launcherSlot, advancedUse = true, holdings, goal, totalT
               {puterIssue && !sending && (
                 <div className="forma-puter-issue rounded-xl p-3 text-xs leading-5" role="alert"
                   style={{ background: COLORS.panel, border: `1px solid ${COLORS.panelBorder}`, color: COLORS.text, overflowWrap: "anywhere" }}>
+                  {puterIssue.partialReply && <p style={{ whiteSpace: "pre-wrap" }}><strong>部分回答（未完成）</strong>{"\n"}{puterIssue.partialReply}</p>}
                   <div>{puterIssue.message}</div>
                   <div className="mt-2 flex flex-wrap gap-2">
                     <button type="button" onClick={dismissPuterIssue} className="forma-tap rounded-xl px-3 font-bold"

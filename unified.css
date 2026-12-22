@@ -57,3 +57,12 @@ html.za-clean[data-theme] .premium-header .portfolio-assistant .premium-ai-launc
   .ai-panel-h > :has(> .forma-ai-title) {padding-block:0}
   .ai-panel-h > :has(> .forma-ai-title) + :not(.ai-chat-scroll) {max-height:44px!important;padding-top:0}
 }
+html.za-clean[data-theme][data-forma-unified] [data-forma-theme] .iphone-assets > .premium-asset-hero {
+  --z-text:var(--fu-text);--z-sub:var(--fu-muted);--z-line:var(--fu-decorative-border);
+  --z-gold:var(--fu-primary);--z-gain:var(--fu-finance-up);--z-loss:var(--fu-finance-down);
+}
+html.za-clean[data-theme][data-forma-unified] [data-forma-theme] .iphone-assets .forma-asset-total {
+  color:var(--fu-text)!important;font-size:var(--fu-metric)!important
+}
+html.za-clean[data-theme] .iphone-assets .premium-panel:has(.portfolio-all) {border-radius:12px!important}
+.iphone-assets .iphone-chart-range {border-color:var(--fu-control-border);border-radius:8px;font-size:var(--fu-input)}

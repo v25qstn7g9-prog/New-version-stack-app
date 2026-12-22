@@ -22,12 +22,13 @@ with sync_playwright() as p:
    if (root/'public/index.html').exists():root=root/'public'
    for mode in ('light','dark'):
     t=b.new_page(viewport={'width':390,'height':844},color_scheme=mode,service_workers='block',reduced_motion='reduce')
-    t.set_default_timeout(8000)
+    t.set_default_timeout(15000)
     t.route('**/*',route)
     t.on('pageerror',lambda e:print('ERROR',str(e)[:130]))
     if app=='stock':t.add_init_script("""localStorage.holdings=JSON.stringify([{id:'mock',symbol:'0050',name:'測試基金',initialShares:100,current:100,shares:100,price:90,cost:70}]); localStorage.dailyRecords='[]'""")
     t.goto('https://mock.test/',wait_until='domcontentloaded')
-    t.wait_for_timeout(850)
+    t.locator('.portfolio-assistant .premium-ai-launcher').wait_for()
+    t.wait_for_timeout(900)
     print(engine.name,mode,phase,t.locator('body').inner_text()[:140],flush=True)
     def shot(name):
      if engine==p.chromium:t.screenshot(path=out/f'{phase}-{mode}-{name}.png',animations='disabled')
@@ -40,7 +41,8 @@ with sync_playwright() as p:
       t.locator('[role=dialog]').first.wait_for()
       t.keyboard.press('Escape')
       t.wait_for_timeout(350)
-     t.locator('.premium-ai-launcher').first.click()
+     t.locator('.portfolio-assistant .premium-ai-launcher').click()
+     t.locator('.ai-chat-compose textarea').wait_for()
      t.wait_for_timeout(300)
      shot('chat')
      if phase=='after':
@@ -70,5 +72,18 @@ with sync_playwright() as p:
       if engine==p.chromium:t.screenshot(path=out/f'{phase}-{mode}-short.png',clip={'x':0,'y':0,'width':320,'height':280})
       t.evaluate("""()=>{delete visualViewport.height;visualViewport.dispatchEvent(new Event('resize'))}""")
       print('PASS 5 compact',flush=True)
+      t.set_viewport_size({'width':390,'height':844})
+      t.evaluate("""window.mockCalls=[];
+        window.puter={auth:{isSignedIn:()=>true},ai:{chat:async function*(messages,options){
+          mockCalls.push(options.model);
+          yield {type:"text",text:"合成部分回覆"};
+          yield {type:"error",message:"network disconnected"};
+        }}};""")
+      t.locator('.ai-chat-compose button').click()
+      t.locator('.forma-puter-issue').wait_for()
+      assert field.input_value()=='合成問題'
+      assert '合成部分回覆' in t.locator('.forma-puter-issue').inner_text()
+      assert t.evaluate('mockCalls')==['openai/gpt-6-luna']
+      print('PASS partial stream')
     t.close()
   b.close()
