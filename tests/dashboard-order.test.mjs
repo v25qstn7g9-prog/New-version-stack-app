@@ -59,6 +59,8 @@ test('live quotes: market indices above holdings, holdings sorted by value with 
   const holdings = panel.indexOf('<Panel title="我的持股">');
   assert.ok(markets >= 0 && index > markets && futures > index && holdings > futures);
   assert.equal((panel.match(/<HoldingsTxQuotes \/>/g) || []).length, 1);
+  assert.ok(panel.indexOf("data-holdings-benchmark") > holdings);
+  assert.ok(panel.indexOf("data-holdings-benchmark") < panel.indexOf('className="live-quote-list"'));
   assert.match(panel, /\[\.\.\.rows\]\.sort\(\(x, y\) => y\.value - x\.value\)\.map/);
   assert.match(panel, /Math\.round\(\(r\.value \/ totalValue\) \* 100\)/);
 });

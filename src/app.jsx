@@ -288,6 +288,9 @@ const UI_EN = {
   "今/昨日盈虧": "Today vs Yesterday",
   "加權指數": "TAIEX",
   "今日 vs 大盤": "Today vs Market",
+  "今日台股持股 vs 加權": "Today: TW holdings vs TAIEX",
+  "暫無可比較報價": "Comparable quotes unavailable",
+  "個百分點": "percentage points",
   "贏大盤": "Beat Market",
   "輸大盤": "Lag Market",
   "與大盤持平": "Even with market",
@@ -4365,11 +4368,6 @@ function LivePricePanel({ onGoHoldings, holdings, usLive, ledger, onFillDailyTw,
                   <UiLabel zh="漲跌" inline /> {pnlSign(indexChange, "−")}{fmt2(Math.abs(indexChange))} <UiLabel zh="點" inline />
                 </span>
               ) : <span />}
-              {vsMarketPct != null && (
-                <span style={{ color: pnlTone(vsMarketPct) }}>
-                  <UiLabel zh={Number(vsMarketPct.toFixed(2)) > 0 ? "贏大盤" : Number(vsMarketPct.toFixed(2)) < 0 ? "輸大盤" : "與大盤持平"} inline /> {signedPct(vsMarketPct)}
-                </span>
-              )}
             </div>
             {indexOpen && (
               <div className="flex justify-between items-baseline gap-2 mono live-q-sub" style={{ color: COLORS.sub }}>
@@ -4433,6 +4431,26 @@ function LivePricePanel({ onGoHoldings, holdings, usLive, ledger, onFillDailyTw,
             </span>
           </div>
         </div>
+
+        {twCount > 0 && (
+          <div data-holdings-benchmark className="live-q-sub mono flex flex-wrap justify-between gap-x-3 gap-y-1 mb-2">
+            <span><UiLabel zh="今日台股持股 vs 加權" inline /></span>
+            {vsMarketPct == null ? (
+              <span style={{ color: COLORS.sub }}><UiLabel zh="暫無可比較報價" inline /> —</span>
+            ) : (() => {
+              const roundedGap = Number(vsMarketPct.toFixed(2));
+              return (
+                <>
+                  <span style={{ color: COLORS.sub }}>{signedPct(twRowDay.pct)} / {signedPct(indexChangePct)}</span>
+                  <strong style={{ color: pnlTone(roundedGap) }}>
+                    <UiLabel zh={roundedGap > 0 ? "贏大盤" : roundedGap < 0 ? "輸大盤" : "與大盤持平"} inline />
+                    {roundedGap !== 0 && <> {Math.abs(roundedGap).toFixed(2)} <UiLabel zh="個百分點" inline /></>}
+                  </strong>
+                </>
+              );
+            })()}
+          </div>
+        )}
 
         {(hasLive || missingRows.length > 0) && (
           <div>
