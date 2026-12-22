@@ -68,3 +68,18 @@ test('live quotes: market indices above holdings, holdings sorted by value with 
 test('new labels have English translations', () => {
   for (const zh of ['回撤', '在高點', '目標進度', '累積報酬', '佔比']) assert.match(html, new RegExp(`"${zh}": "`));
 });
+
+test('mobile puts holdings immediately after the asset hero, desktop keeps markets first', () => {
+  const panel = html.slice(html.indexOf('function LivePricePanel('), html.indexOf('function mergeUsQuoteSnapshot'));
+  const holdings = panel.indexOf('<Panel title="我的持股">');
+  assert.ok(panel.indexOf('{!mobile && marketPanel}') >= 0);
+  assert.ok(panel.indexOf('{!mobile && marketPanel}') < holdings);
+  assert.ok(holdings < panel.indexOf('{mobile && marketPanel}'));
+});
+
+test('the trend stroke and today’s signed change use independent colors', () => {
+  assert.match(body, /const trendColor = mobile \? "var\(--fu-primary\)"/);
+  assert.match(body, /dataKey="total" stroke=\{trendColor\}/);
+  assert.match(body, /data-ledger-change="comparable"\s+style=\{\{ color: changeColor/);
+  assert.match(body, /data-ledger-change="not-comparable"\s+style=\{\{ color: "var\(--fu-muted\)"/);
+});
