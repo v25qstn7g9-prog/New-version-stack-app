@@ -4391,12 +4391,36 @@ function LivePricePanel({ onGoHoldings, holdings, usLive, ledger, onFillDailyTw,
             <UiLabel zh="加權指數" inline /> <span aria-label={uiText("無資料")}>—</span>
           </div>
         )}
+        {twCount > 0 && (
+          <div data-holdings-benchmark className="live-q-sub mono flex flex-wrap justify-between gap-x-3 gap-y-1 mb-2">
+            <span className="w-full flex flex-wrap justify-between gap-x-3">
+              <UiLabel zh="台股持股市值" inline />
+              <strong>{twLiveValue == null ? "—" : `NT$ ${maskAmt(formatNtdPrice(twLiveValue, 0))}`}</strong>
+            </span>
+            <span><UiLabel zh="今日台股持股 vs 加權" inline /></span>
+            {vsMarketPct == null ? (
+              <span style={{ color: COLORS.sub }}><UiLabel zh="暫無可比較報價" inline /> —</span>
+            ) : (() => {
+              const roundedGap = Number(vsMarketPct.toFixed(2));
+              return (
+                <>
+                  <span style={{ color: COLORS.sub }}>{signedPct(twRowDay.pct)} / {signedPct(indexChangePct)}</span>
+                  <strong style={{ color: pnlTone(roundedGap) }}>
+                    <UiLabel zh={roundedGap > 0 ? "贏大盤" : roundedGap < 0 ? "輸大盤" : "與大盤持平"} inline />
+                    {roundedGap !== 0 && <> {Math.abs(roundedGap).toFixed(2)} <UiLabel zh="個百分點" inline /></>}
+                  </strong>
+                </>
+              );
+            })()}
+          </div>
+        )}
+
         <HoldingsTxQuotes />
       </Panel>
   );
   return (
     <>
-      {!mobile && marketPanel}
+      {marketPanel}
       <Panel title="我的持股">
         {onGoHoldings && <button type="button" className="portfolio-all" onClick={onGoHoldings}>{uiText("全部持股")} ›</button>}
         {/* 重新整理鈕放在這一列的最左邊：右下角的 AI 貓咪按鈕（固定在畫面右側）捲到同一高度時才不會蓋住它。 */}
@@ -4434,26 +4458,6 @@ function LivePricePanel({ onGoHoldings, holdings, usLive, ledger, onFillDailyTw,
             </span>
           </div>
         </div>
-
-        {twCount > 0 && (
-          <div data-holdings-benchmark className="live-q-sub mono flex flex-wrap justify-between gap-x-3 gap-y-1 mb-2">
-            <span><UiLabel zh="今日台股持股 vs 加權" inline /></span>
-            {vsMarketPct == null ? (
-              <span style={{ color: COLORS.sub }}><UiLabel zh="暫無可比較報價" inline /> —</span>
-            ) : (() => {
-              const roundedGap = Number(vsMarketPct.toFixed(2));
-              return (
-                <>
-                  <span style={{ color: COLORS.sub }}>{signedPct(twRowDay.pct)} / {signedPct(indexChangePct)}</span>
-                  <strong style={{ color: pnlTone(roundedGap) }}>
-                    <UiLabel zh={roundedGap > 0 ? "贏大盤" : roundedGap < 0 ? "輸大盤" : "與大盤持平"} inline />
-                    {roundedGap !== 0 && <> {Math.abs(roundedGap).toFixed(2)} <UiLabel zh="個百分點" inline /></>}
-                  </strong>
-                </>
-              );
-            })()}
-          </div>
-        )}
 
         {(hasLive || missingRows.length > 0) && (
           <div>
@@ -4577,7 +4581,6 @@ function LivePricePanel({ onGoHoldings, holdings, usLive, ledger, onFillDailyTw,
         )}
         {!activeHoldings.length && <Empty text="請先到「持股進度」新增持股並填入股數，才能抓取即時股價" />}
       </Panel>
-      {mobile && marketPanel}
     </>
   );
 }

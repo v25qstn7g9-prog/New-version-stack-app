@@ -59,8 +59,8 @@ test('live quotes: market indices above holdings, holdings sorted by value with 
   const holdings = panel.indexOf('<Panel title="我的持股">');
   assert.ok(markets >= 0 && index > markets && futures > index && holdings > futures);
   assert.equal((panel.match(/<HoldingsTxQuotes \/>/g) || []).length, 1);
-  assert.ok(panel.indexOf("data-holdings-benchmark") > holdings);
-  assert.ok(panel.indexOf("data-holdings-benchmark") < panel.indexOf('className="live-quote-list"'));
+  assert.ok(panel.indexOf("data-holdings-benchmark") < holdings);
+  assert.ok(panel.indexOf("data-holdings-benchmark") > panel.indexOf('<Panel title="市場指數">'));
   assert.match(panel, /\[\.\.\.rows\]\.sort\(\(x, y\) => y\.value - x\.value\)\.map/);
   assert.match(panel, /Math\.round\(\(r\.value \/ totalValue\) \* 100\)/);
 });
@@ -69,12 +69,12 @@ test('new labels have English translations', () => {
   for (const zh of ['回撤', '在高點', '目標進度', '累積報酬', '佔比']) assert.match(html, new RegExp(`"${zh}": "`));
 });
 
-test('mobile puts holdings immediately after the asset hero, desktop keeps markets first', () => {
+test('mobile and desktop render the market indices once, above holdings', () => {
   const panel = html.slice(html.indexOf('function LivePricePanel('), html.indexOf('function mergeUsQuoteSnapshot'));
   const holdings = panel.indexOf('<Panel title="我的持股">');
-  assert.ok(panel.indexOf('{!mobile && marketPanel}') >= 0);
-  assert.ok(panel.indexOf('{!mobile && marketPanel}') < holdings);
-  assert.ok(holdings < panel.indexOf('{mobile && marketPanel}'));
+  const markets = panel.indexOf('{marketPanel}');
+  assert.ok(markets >= 0 && markets < holdings);
+  assert.equal((panel.match(/marketPanel}/g) || []).length, 1);
 });
 
 test('the trend stroke and today’s signed change use independent colors', () => {

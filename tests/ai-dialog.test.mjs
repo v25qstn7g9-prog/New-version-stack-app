@@ -99,7 +99,7 @@ test('the floating AI launcher is the white bell-tag cat (design C): 60px, same 
   // 快取參數
   const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
   assert.match(html, /href="\/clean\.css\?v=ui-v21-6"/);
-  assert.match(html, /<script src="\/app\.js\?v=44"><\/script>/);
+  assert.match(html, /<script src="\/app\.js\?v=45"><\/script>/);
 });
 
 // 「即時股價」重新整理鈕不能落在右下角 AI 按鈕那一欄（捲到同高時會被蓋住、點不到）。
@@ -109,7 +109,7 @@ test('the live-quote refresh button sits at the left end of its row, away from t
   assert.ok(panelStart > 0);
   const row = src.slice(src.indexOf('live-status-row', panelStart) - 200, src.indexOf('live-status-line', panelStart) + 20);
   assert.match(row, /className="flex items-center justify-start gap-2 mb-2 live-status-row"/);
-  const rowBody = src.slice(src.indexOf('live-status-row', panelStart), src.indexOf('{twCount > 0 && (', panelStart));
+  const rowBody = src.slice(src.indexOf('live-status-row', panelStart), src.indexOf('{(hasLive || missingRows.length > 0)', panelStart));
   assert.ok(rowBody.indexOf('live-refresh-icon') >= 0 && rowBody.indexOf('live-refresh-icon') < rowBody.indexOf('live-status-line'),
     'refresh button comes first (left), the status text after it');
   assert.doesNotMatch(rowBody, /justify-between|marginLeft: "auto"|ml-auto/);
