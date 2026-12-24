@@ -142,8 +142,13 @@
   for(var el of els){if(rt.arena.contains(el)||rt.host.contains(el)||el===safe)continue;var r=el.getBoundingClientRect();if(visible(r)){(el.matches('button,a,input,select,textarea,[role=button],[role=dialog],.premium-tabbar,.premium-ai-launcher')?forbid:protect).push(localRect(r));}}
   // Text and media protect resting places; brief click-through transit can cross them.
   // Controls stay hard barriers. Never read the displayed values.
-  var walker=document.createTreeWalker(document.body,4),node,range=document.createRange();
-  while((node=walker.nextNode())){if(!node.nodeValue||!node.nodeValue.trim()||rt.arena.contains(node)||rt.host.contains(node))continue;var parent=node.parentElement;if(!parent||parent.closest('script,style,noscript'))continue;range.selectNodeContents(node);for(var r of range.getClientRects())if(visible(r))protect.push(localRect(r));}
+  // 整塊在畫面外的元素連同裡面的文字一起略過；逐字量整頁會讓捲動和換頁停頓。
+  var node,range=document.createRange(),walker=document.createTreeWalker(document.body,5,{acceptNode:function(n){
+   if(n.nodeType===3)return n.nodeValue.trim()?1:3;
+   if(n===rt.arena||n===rt.host||/^(script|style|noscript)$/i.test(n.nodeName))return 2;
+   var b=n.getBoundingClientRect();return b.width&&b.height&&!visible(b)?2:3;
+  }});
+  while((node=walker.nextNode())){range.selectNodeContents(node);for(var r of range.getClientRects())if(visible(r))protect.push(localRect(r));}
   var hr=rt.host.getBoundingClientRect();if(hr.width&&hr.height)forbid.push(localRect(hr));
   return {width:w,height:h,viewportLeft:ox,viewportTop:oy,allowTextTransit:true,footprint:{w:size,h:size},safeTop:parseFloat(insets.paddingTop)||0,safeBottom:parseFloat(insets.paddingBottom)||0,safeLeft:parseFloat(insets.paddingLeft)||0,safeRight:parseFloat(insets.paddingRight)||0,protect:protect,forbid:forbid};
  }
@@ -191,10 +196,15 @@
  // Scroll and mobile browser chrome can emit many geometry events. Freeze the
  // exact pose until 180ms after the last event, including nested scroll areas.
  function invalidateViewport(){
-  settling=true;dirty=true;stop();if(timer)clearTimeout(timer);if(fadeTimer){clearTimeout(fadeTimer);fadeTimer=0;}
-  rt.arena.style.transition='none';rt.arena.style.opacity='1';
-  timer=setTimeout(function(){remeasure(true);},180);
+  if(!settling||fadeTimer){
+   settling=true;dirty=true;stop();clearTimeout(fadeTimer);fadeTimer=0;
+   setTappable(0,false);setTappable(1,false);
+   rt.arena.style.transition='none';rt.arena.style.opacity='1';
+  }
+  clearTimeout(timer);timer=setTimeout(function(){remeasure(true);},180);
  }
+ // 換頁時新舊兩頁並排，手指每動一格就改一次位置：跟捲動一樣，停下來才量。
+ function sliding(el){return el.childElementCount>1&&el.firstElementChild.classList.contains('premium-tab');}
  window.__zaPhotoCat.roam.ignoreMutation=function(target){return rt.host.contains(target)||rt.arena.contains(target)||target===safe;};
  rt.onLayout=invalidate;rt.onControl=function(){draw();resume();};rt.onMotion=function(on){if(life){reduce(life,on);draw();resume();}};rt.onAssetError=function(){assetError=true;rt.arena.style.visibility='hidden';stop();draw();};
  hide.addEventListener('click',function(){userHidden=!userHidden;hide.textContent=userHidden?'顯示小貓':'收起小貓';hide.setAttribute('aria-pressed',String(userHidden));rt.arena.style.visibility=userHidden||!assetsReady()||assetError?'hidden':'';if(!userHidden)invalidate(true);draw();resume();});
@@ -204,7 +214,10 @@
  document.addEventListener('visibilitychange',function(){if(document.hidden)stop();else invalidate(true);});
  window.addEventListener('scroll',invalidateViewport,{passive:true,capture:true});window.addEventListener('resize',invalidateViewport,{passive:true});
  if(window.visualViewport){window.visualViewport.addEventListener('resize',invalidateViewport,{passive:true});window.visualViewport.addEventListener('scroll',invalidateViewport,{passive:true});}
- if(typeof MutationObserver!=='undefined'){new MutationObserver(function(records){if(records.some(function(r){return !window.__zaPhotoCat.roam.ignoreMutation(r.target);}))invalidate();}).observe(document.body,{subtree:true,attributes:true,attributeFilter:['class','style','hidden','open']});}
+ if(typeof MutationObserver!=='undefined'){new MutationObserver(function(records){
+  var changed=records.filter(function(r){return !window.__zaPhotoCat.roam.ignoreMutation(r.target);});
+  if(changed.some(function(r){return sliding(r.target);}))invalidateViewport();else if(changed.length)invalidate();
+ }).observe(document.body,{subtree:true,attributes:true,attributeFilter:['class','style','hidden','open']});}
  // Asset completions are rare. A separate callback does not poll or start extra RAFs.
  rt.onAssetsReady=function(){if(life&&!dirty){rt.arena.style.visibility=userHidden||!assetsReady()||assetError?'hidden':'';draw();}resume();};
  remeasure();

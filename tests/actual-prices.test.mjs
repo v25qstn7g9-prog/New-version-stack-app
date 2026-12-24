@@ -7,7 +7,7 @@ import { readAppSource } from './_app-source.mjs';
 const src = readAppSource();
 const fn = (name) => { const a = src.indexOf(`function ${name}(`); return src.slice(a, src.indexOf('\n}\n', a) + 2); };
 const ctx = {}; vm.createContext(ctx);
-vm.runInContext(fn('formatQuotePrice') + fn('quotePriceText'), ctx);
+vm.runInContext(src.match(/const priceFormats = .*\n/)[0] + fn('formatQuotePrice') + fn('quotePriceText'), ctx);
 
 test('prices keep their real decimals: no rounding to 1 decimal, float noise removed', () => {
   assert.equal(ctx.formatQuotePrice(196.35), '196.35');

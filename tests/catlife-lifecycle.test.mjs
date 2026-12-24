@@ -153,6 +153,13 @@ test('a new scroll cancels an in-progress relocation and reuses the original pos
 });
 
 
+test('sliding between two pages counts as scrolling: measured once, 180ms after the last frame',()=>{
+  const h=harness(),strip={childElementCount:2,firstElementChild:{classList:{contains:name=>name==='premium-tab'}}};
+  let measures=0;const walker=h.document.createTreeWalker;h.document.createTreeWalker=(...args)=>{measures++;return walker(...args);};
+  for(let i=0;i<10;i++){h.observers[0].fn([{target:strip}]);h.advance(100);}
+  assert.equal(measures,0);assert.equal(h.rafs.size,0);
+  h.advance(80);assert.equal(measures,1);assert.equal(h.rafs.size,1);
+});
 test('visual viewport origin changes never shift the visible arena before it has faded out',()=>{
  const h=harness({viewport:{width:390,height:844,offsetLeft:0,offsetTop:0}}),before=JSON.stringify(h.life.actors);
  h.viewportEvent('scroll',{offsetTop:100});h.advance(100);

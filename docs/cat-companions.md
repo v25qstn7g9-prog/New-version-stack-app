@@ -64,7 +64,7 @@ The fullscreen controller now synchronizes the renderer's reduced-motion state o
 ### 檔案與載入
 
 - `za-catvideo.js`：純函式核心 `window.__zaCatVideoCore`（`shouldUseVideo`、`clipFor`、`planLoads`、`shouldRun`、`frameDue`、`nextClip`、`flipFor`、`placement`）＋瀏覽器繪製器。片段清單內嵌在檔案裡（`.assetsignore` 不發布 `*.json`），測試會比對它和 `za-cats/za-cat-clips.json` 完全一致。
-- 載入順序：`za-cat.js?v=17` → `za-catphoto.js?v=17` → `za-catspace.js` → `za-catpair.js?v=8` → `za-catlife.js?v=9` → `za-catvideo.js?v=1`。開了「減少動態效果」時 `za-catphoto.js` 根本不載 `za-catvideo.js`，所以不會下載任何 mp4；之後關掉減少動態效果才補載。其他條件（WebGL、省流量、記憶體、手動開關、先前失敗）由 `za-catvideo.js` 在建立任何 `<video>` 之前判斷，不符合就什麼都不做。
+- 載入順序：`za-cat.js?v=18` → `za-catphoto.js?v=18` → `za-catspace.js` → `za-catpair.js?v=8` → `za-catlife.js?v=10` → `za-catvideo.js?v=1`。開了「減少動態效果」時 `za-catphoto.js` 根本不載 `za-catvideo.js`，所以不會下載任何 mp4；之後關掉減少動態效果才補載。其他條件（WebGL、省流量、記憶體、手動開關、先前失敗）由 `za-catvideo.js` 在建立任何 `<video>` 之前判斷，不符合就什麼都不做。
 - 影片路徑 `/za-cats/za-<貓>-<動作>.mp4?v=1`。
 
 ### 片段（每段 24fps，H.264「上下疊」去背：上半＝已乘透明度的彩色，下半＝灰階透明度）

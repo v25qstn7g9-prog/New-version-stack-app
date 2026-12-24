@@ -726,13 +726,10 @@ function ExpandChevron({ open, size = 14 }) {
 }
 
 const uid = () => Math.random().toString(36).slice(2, 10);
+// 台灣固定 UTC+8、沒有日光節約，直接用算術換算；一個畫面會換算上百次，每次新建 Intl 格式器會拖慢手機。
 const taiwanDateParts = (date = new Date()) => {
-  const parts = new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Asia/Taipei", year: "numeric", month: "2-digit", day: "2-digit",
-    hour: "2-digit", minute: "2-digit", hour12: false,
-  }).formatToParts(date);
-  const out = Object.fromEntries(parts.map((p) => [p.type, p.value]));
-  return { year: out.year, month: out.month, day: out.day, hour: Number(out.hour), minute: Number(out.minute) };
+  const tw = new Date(date.getTime() + 8 * 3600000).toISOString();
+  return { year: tw.slice(0, 4), month: tw.slice(5, 7), day: tw.slice(8, 10), hour: Number(tw.slice(11, 13)), minute: Number(tw.slice(14, 16)) };
 };
 const todayStr = () => {
   const p = taiwanDateParts();
@@ -743,7 +740,8 @@ const isTaiwanSymbol = (symbol) => /^[0-9]/.test(String(symbol || "").trim());
 const normalizeStockSymbol = (symbol) => String(symbol || "").trim().toUpperCase();
 const isStockSymbol = (symbol) => /^(?:[0-9]{4,6}[A-Z]?|[A-Z][A-Z0-9]{0,9}(?:[.-][A-Z0-9]+)?)$/.test(normalizeStockSymbol(symbol)) && !["TAIEX", "SPX", "SOX", "USDTWD"].includes(normalizeStockSymbol(symbol));
 function holdingShareCount(holding, trades) {
-  return Number(holding.initialShares || 0) - Number(holding.migrationTradeOffset || 0) + trades.filter((t) => normalizeStockSymbol(t.symbol) === normalizeStockSymbol(holding.symbol))
+  const symbol = normalizeStockSymbol(holding.symbol);
+  return Number(holding.initialShares || 0) - Number(holding.migrationTradeOffset || 0) + trades.filter((t) => normalizeStockSymbol(t.symbol) === symbol)
     .reduce((sum, t) => sum + (t.action === "buy" ? 1 : -1) * Number(t.shares || 0), 0);
 }
 function mergeLegacyUsHoldings(holdings, legacy, trades) {
@@ -765,6 +763,8 @@ function recordValueNtd(record, value) {
   const rate = Number(record.fxRate);
   return rate > 0 ? amount * rate : null;
 }
+// 依小數位數共用的格式器：toLocaleString 每呼叫一次就新建一個。
+const priceFormats = [0, 1, 2, 3, 4].map((digits) => new Intl.NumberFormat("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits }));
 // 股價照實際成交價顯示，不四捨五入：先去掉浮點誤差（例如 58.150001525 → 58.15），
 // 至少 2 位小數、最多 4 位（台股價格本來就最多 2 位；美股偶有 0.0001 級的成交價）。
 function formatQuotePrice(value) {
@@ -772,7 +772,7 @@ function formatQuotePrice(value) {
   if (value == null || value === "" || !Number.isFinite(n)) return "—";
   const clean = Number(n.toFixed(4)); // Yahoo 給的是 float32，小數第 5 位以後是雜訊
   const decimals = Math.min(4, Math.max(2, (String(clean).split(".")[1] || "").replace(/0+$/, "").length));
-  return Number(clean.toFixed(decimals)).toLocaleString("en-US", { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
+  return priceFormats[decimals].format(Number(clean.toFixed(decimals)));
 }
 // 台股 NT$、美股 US$（原幣），都是實際價格。
 function quotePriceText(value, isUs) {
@@ -781,7 +781,7 @@ function quotePriceText(value, isUs) {
 // 持股頁與成本查詢共用：總成本為新台幣，平均成本由總成本／目前股數倒算。
 function formatNtdPrice(value, digits = 2) {
   if (value == null || value === "" || !Number.isFinite(Number(value))) return "—";
-  return Number(value).toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits });
+  return priceFormats[digits].format(Number(value));
 }
 function holdingCostAt(holding, trades, asOfDate = "9999-12-31") {
   const rows = (trades || []).filter((t) => normalizeStockSymbol(t.symbol) === normalizeStockSymbol(holding.symbol) && t.date <= asOfDate)
@@ -833,7 +833,7 @@ const isUsRegularTradingHours = (date = new Date()) => {
     return false;
   }
 };
-const nfRaw = (n) => (n ?? 0).toLocaleString("zh-TW", { maximumFractionDigits: 0 });
+const nfRaw = ((f) => (n) => f.format(n ?? 0))(new Intl.NumberFormat("zh-TW", { maximumFractionDigits: 0 }));
 const nf = (n) => maskAmt(nfRaw(n));
 function formatSignedNtd(value) {
   const amount = Math.round(Number(value));
@@ -930,6 +930,21 @@ function useIsMobileLayout() {
   }, []);
   return mobile;
 }
+// 幾百列一次排版會讓換頁停頓：先畫 40 列，快捲到最後一列時再接 40 列。mustShow 是一定要畫出來的那一列。
+function useRowWindow(total, mustShow = -1) {
+  const [limit, setLimit] = useState(40);
+  if (mustShow >= limit) setLimit(mustShow + 1);
+  const observer = useRef(null);
+  const listRef = (list) => {
+    observer.current?.disconnect();
+    if (!list || limit >= total) return;
+    observer.current = new IntersectionObserver((entries) => {
+      if (entries.some((e) => e.isIntersecting)) setLimit((n) => n + 40);
+    }, { root: list.closest(".overflow-y-auto,[data-fold-body]"), rootMargin: "800px 0px" });
+    observer.current.observe(list.lastElementChild);
+  };
+  return [limit, listRef];
+}
 // 提醒列一次只強調一件：補記缺漏紀錄 › 允許收盤通知 › 備份提醒。處理完（條件不成立）下一件自動遞補。
 const ALERT_PRIORITY = ["missed", "closing", "backup"];
 function pickAlertOrder({ missed = false, closing = false, backup = false } = {}) {
@@ -988,10 +1003,10 @@ function buildSchedule({ startDate, initialCapital, initialPrincipal, initialAss
 // Taiwan time). Public holidays are handled separately by the market-closed
 // flag below, which LivePricePanel sets from the quote data itself.
 function isTwseTradingHours(date = new Date()) {
-  const tw = new Date(date.toLocaleString("en-US", { timeZone: "Asia/Taipei" }));
-  const day = tw.getDay(); // 0 = Sunday, 6 = Saturday
+  const tw = new Date(date.getTime() + 8 * 3600000);
+  const day = tw.getUTCDay(); // 0 = Sunday, 6 = Saturday
   if (day === 0 || day === 6) return false;
-  const minutes = tw.getHours() * 60 + tw.getMinutes();
+  const minutes = tw.getUTCHours() * 60 + tw.getUTCMinutes();
   return minutes >= 9 * 60 && minutes <= 13 * 60 + 45;
 }
 
@@ -1029,7 +1044,7 @@ const TWSE_HOLIDAY_CACHE_KEY = "twseHolidaySchedule:v2";
 const TWSE_HOLIDAY_API = "/holiday-schedule";
 
 function taipeiDateKey(date = new Date()) {
-  return date.toLocaleDateString("sv-SE", { timeZone: "Asia/Taipei" });
+  return new Date(date.getTime() + 8 * 3600000).toISOString().slice(0, 10);
 }
 function taipeiDateParts(date = new Date()) {
   const parts = new Intl.DateTimeFormat("en-CA", {
@@ -1118,8 +1133,7 @@ async function refreshTwseHolidaySchedule(date = new Date()) {
   }
 }
 function weekendClosure(date = new Date()) {
-  const tw = new Date(date.toLocaleString("en-US", { timeZone: "Asia/Taipei" }));
-  const day = tw.getDay();
+  const day = new Date(date.getTime() + 8 * 3600000).getUTCDay();
   if (day !== 0 && day !== 6) return null;
   return { date: taipeiDateKey(date), name: "例假日", description: day === 6 ? "星期六" : "星期日", source: "weekend" };
 }
@@ -4018,6 +4032,7 @@ function LivePricePanel({ onGoHoldings, holdings, usLive, ledger, onFillDailyTw,
   const lastFetchAtRef = useRef(0);
   const lastCompleteQuoteAtRef = useRef(0);
   const closingRetriesRef = useRef(0);
+  const tapeAtRef = useRef(0);
 
   useEffect(() => {
     liveRef.current = live;
@@ -4181,11 +4196,12 @@ function LivePricePanel({ onGoHoldings, holdings, usLive, ledger, onFillDailyTw,
       // one snapshot per minute and keep several trading days, so 5/15/60m
       // OHLC bars are built from actual intraday observations rather than the
       // radar's old 15-minute sampling timer.
-      try {
+      if (now.getTime() - tapeAtRef.current >= 55 * 1000) try {
         const tapeCache = await loadKey("trendRadarTape", { points: [] });
         let points = Array.isArray(tapeCache?.points) ? tapeCache.points : [];
         const day = taipeiDateKey(now);
         const last = points[points.length - 1];
+        tapeAtRef.current = Number(last?.ts) || 0;
         if (!last || now.getTime() - Number(last.ts || 0) >= 55 * 1000) {
           const point = { day, ts: now.getTime(), quotes: {}, volumes: {}, sourceTimes: {} };
           if (freshIndex && globalThis.ZinfForecast.quoteFresh(freshIndex,now)) {
@@ -4206,6 +4222,7 @@ function LivePricePanel({ onGoHoldings, holdings, usLive, ledger, onFillDailyTw,
             const cutoff = now.getTime() - 10 * 24 * 3600 * 1000;
             points = points.filter(p => Number(p.ts) >= cutoff).slice(-3500);
             await saveKey("trendRadarTape", { points, at: now.toISOString() });
+            tapeAtRef.current = point.ts;
             setTapePoints(points);
           }
         }
@@ -4295,7 +4312,7 @@ function LivePricePanel({ onGoHoldings, holdings, usLive, ledger, onFillDailyTw,
   const indexChange = hasMarketIndex ? indexPrice - indexPrevClose : 0;
   const indexChangePct = hasMarketIndex ? (indexChange / indexPrevClose) * 100 : null;
   const indexPrevCloseOk = hasMarketIndex && marketIndex?.warning !== "no_prevClose_available";
-  const fmt2 = (v) => Number(v).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const fmt2 = (v) => priceFormats[2].format(Number(v));
   // 比較只能使用同一批完整持股的現價與昨收，不能拿部分市值減完整的昨日紀錄。
   const usRate = Number(usLive?.state?.fx || 0) * Number(usLive?.calibrationFactor || 1);
   const isToday = (time) => Number.isFinite(new Date(time || "").getTime()) && taipeiDateKey(new Date(time)) === todayStr();
@@ -5308,7 +5325,15 @@ function TrendRadarProvider({ holdings, children }) {
     let historyRecords = [], tomorrowRecords = [];
     let latestLive = null, slowTimer = null;
     let lastQuoteAttempt = 0;
+    let historyRev = 0, historySeen = "";
     const F = globalThis.ZinfForecast;
+    // 每檔都要掃三輪盤中紀錄，同一分鐘的日期與時段只換算一次。
+    const minuteClock = new Map();
+    const clockAt = (ts) => {
+      const minute = Math.floor(ts / 60000);
+      if (!minuteClock.has(minute)) minuteClock.set(minute, F.clock(ts));
+      return minuteClock.get(minute);
+    };
     const pool = F.resourcePool();
     const slots = new Map();
     // Slow inputs never block the 15-second reaction path. Each source refreshes
@@ -5468,7 +5493,7 @@ function TrendRadarProvider({ holdings, children }) {
           const px=Number(p.quotes?.[sym]); if(!px)return;
           const sourceTs=Number(p.sourceTimes?.[sym]??p.ts);
           if(sourceTs>Number(p.ts)||sourceTs>now.getTime())return;
-          const d=new Date(sourceTs),tc=F.clock(d),minute=tc.minute;
+          const tc=clockAt(sourceTs),minute=tc.minute;
           if([0,6].includes(tc.weekday)||minute<540||minute>810) return;
           const sessionMinute=minute-540;
           const slot=Math.floor(sessionMinute/mins);
@@ -5495,7 +5520,8 @@ function TrendRadarProvider({ holdings, children }) {
       };
       // 15-second micro momentum. Uses fastTape first, then the persisted
       // minute tape as a cold-start fallback. Three horizons reduce whipsaw.
-      const microMomentum=(sym,currentPx)=>F.micro([...tape,...fastTape],sym,currentPx,now);
+      const microTape=[...tape,...fastTape].filter(p=>now.getTime()-Number(p.ts)<=15*60000);
+      const microMomentum=(sym,currentPx)=>F.micro(microTape,sym,currentPx,now);
       const rangePressure=(q,currentPx)=>{
         const hi=Number(q?.high),lo=Number(q?.low),px=Number(currentPx);
         if(!(hi>lo) || !(px>0)) return {available:false,pos:0.5,score:0};
@@ -5521,7 +5547,7 @@ function TrendRadarProvider({ holdings, children }) {
       },bars=>{memoDailyBars=bars;});
       // Partial current-session daily bars must not leak into daily indicators.
       const dailyBarsMap=Object.fromEntries(Object.entries(memoDailyBars||{}).map(([sym,bars])=>[sym,bars.filter(b=>b.day<todayKey || (historyPhase==="closed"&&b.day===todayKey))]));
-      launchSlow("audit",todayKey,60000,async()=>Promise.all([loadKey("trendRadarHistory",{records:[]}),loadKey("trendRadarTomorrowHistory",{records:[]})]),([h,t])=>{historyRecords=h?.records||[];tomorrowRecords=t?.records||[];});
+      launchSlow("audit",todayKey+"|"+historyRev,30*60000,async()=>Promise.all([loadKey("trendRadarHistory",{records:[]}),loadKey("trendRadarTomorrowHistory",{records:[]})]),([h,t])=>{historyRecords=h?.records||[];tomorrowRecords=t?.records||[];});
       const dailyKdFor = (sym) => kdFromBars(dailyBarsMap[sym]);
       const sigmaFor = (sym) => dailySigma(dailyBarsMap[sym]); // 影子模型用（只記錄）
       const monthlyKdFor = (sym) => kdFromBars(monthlyFromDaily(dailyBarsMap[sym]));
@@ -5854,12 +5880,15 @@ function TrendRadarProvider({ holdings, children }) {
       };
       // Save one evaluation snapshot per symbol/day. This creates the training/
       // calibration history needed to replace hand-tuned weights with measured ones.
-      try{
+      const historyMinute=F.clock(new Date()).minute, historyKey=todayKey+"|"+nonTradingToday;
+      const recording=!nonTradingToday&&((historyMinute>=540&&historyMinute<=600)||historyMinute>=805);
+      if(recording||historyKey!==historySeen) try{
         await updateForecastHistory("trendRadarHistory", (historyCache) => {
         if (cancelled) return null;
         let records=Array.isArray(historyCache?.records)?historyCache.records:[];
         const stamp=new Date();
         const {day,minute:mins}=F.clock(stamp);
+        const original=records.slice(), todayText=()=>JSON.stringify(records.filter(rec=>rec.day===day)), before=todayText();
         // A morning snapshot can be taken before the holiday is detected
         // (09:00-09:15); once the day is known to be closed, drop it.
         if(nonTradingToday) records=records.filter(rec=>rec.day!==day);
@@ -5925,8 +5954,13 @@ function TrendRadarProvider({ holdings, children }) {
           });
         }
         records=records.slice(-1500);
+        // 整份有 1–2 MB，內容沒變就不重寫；換日後第一次照寫，自主學習才會用昨天的結果重新訓練。
+        const savedAt=Date.parse(historyCache?.at||"");
+        const unchanged=records.length===original.length&&records.every((rec,i)=>rec===original[i])&&todayText()===before;
+        if(unchanged&&savedAt>0&&F.clock(savedAt).day===day) return null;
         return {records,at:stamp.toISOString()};
         });
+        historySeen=historyKey;
       }catch(e){}
       // Overnight global signal (S&P500 / SOX / USD-TWD).
       // Hydrate the last successful snapshot first so refreshes never collapse
@@ -6083,6 +6117,7 @@ function TrendRadarProvider({ holdings, children }) {
 
             const tCache=await loadKey("trendRadarTomorrowHistory",{records:[]});
             let tRecords=Array.isArray(tCache?.records)?tCache.records:[];
+            const original=tRecords.slice();
             const entries=auditPredictions?Object.entries(auditPredictions):[];
             entries.forEach(([sym,pred])=>{
               if(!pred) return;
@@ -6108,32 +6143,16 @@ function TrendRadarProvider({ holdings, children }) {
               return {...rec,actual:{pct:actualPct,up:actualUp,hit:actualUp===null?null:predictedUp===actualUp,sourceAt:close.sourceAt,source:close.source||"quote",checkedAt:now.toISOString()}};
             });
             tRecords=tRecords.slice(-1500);
-            await saveKey("trendRadarTomorrowHistory",{records:tRecords,at:now.toISOString()});
-          }else{
-            // Even before today's final lock exists, validate an older forecast
-            // once its target session has actually closed.
-            const tCache=await loadKey("trendRadarTomorrowHistory",{records:[]});
-            let tRecords=Array.isArray(tCache?.records)?tCache.records:[];
-            if(clock>=810 && tRecords.some(rec=>!rec.actual&&rec.targetDay===todayKey)){
-              tRecords=tRecords.map(rec=>{
-                if(rec.actual || rec.targetDay!==todayKey) return rec;
-                const q=rec.symbol==="TAIEX"?idx:quoteMap[rec.symbol];
-                const close=F.outcome(q,todayKey,now);if(!close)return rec;
-                const actualPct=close.pct;
-                const actualUp=close.up;
-                const predictedUp=rec.probability>=50;
-                return {...rec,actual:{pct:actualPct,up:actualUp,hit:actualUp===null?null:predictedUp===actualUp,sourceAt:close.sourceAt,checkedAt:now.toISOString()}};
-              });
-              await saveKey("trendRadarTomorrowHistory",{records:tRecords.slice(-1500),at:now.toISOString()});
-            }
+            if(tRecords.length!==original.length||tRecords.some((rec,i)=>rec!==original[i])) await saveKey("trendRadarTomorrowHistory",{records:tRecords,at:now.toISOString()});
           }
         }catch(e){}
       }
+      const tomorrowTarget=sessionClock<540&&!nonTradingToday?todayKey:F.nextSession(todayKey,readTwseHolidayCache()?.days||{});
       Object.entries(tomorrow).forEach(([sym,pred])=>{
         const bars=dailyBarsMap[sym]||[],last=bars.at(-1);
         const anchor=sessionClock>=810&&last?.day===todayKey?Number(last.close):Number(sym==="TAIEX"?idx?.price:quoteMap[sym]?.price);
         pred.priceBand=F.priceBand(bars,anchor,{beforeDay:todayKey,remainingMinutes:270});
-        pred.targetDay=sessionClock<540&&!nonTradingToday?todayKey:F.nextSession(todayKey,readTwseHolidayCache()?.days||{});
+        pred.targetDay=tomorrowTarget;
       });
       if (cancelled) return;
       try {
@@ -6206,11 +6225,19 @@ function TrendRadarProvider({ holdings, children }) {
       liveSyncTimer=setTimeout(()=>{ if(!cancelled) recalc(); },80);
     };
     window.addEventListener("livePricesUpdated",onLivePricesUpdated);
+    const onHistoryUpdated=()=>{historyRev++;};
+    window.addEventListener("forecastHistoryUpdated",onHistoryUpdated);
     const onVisible=()=>{if(document.visibilityState==="visible")recalc();};
     document.addEventListener("visibilitychange",onVisible);
     const timer=setInterval(()=>{if(document.visibilityState==="visible")recalc();},60000);
-    return()=>{cancelled=true;clearTimeout(liveSyncTimer);clearTimeout(slowTimer);document.removeEventListener("visibilitychange",onVisible);window.removeEventListener("livePricesUpdated",onLivePricesUpdated);clearInterval(timer);};
+    return()=>{cancelled=true;clearTimeout(liveSyncTimer);clearTimeout(slowTimer);document.removeEventListener("visibilitychange",onVisible);window.removeEventListener("livePricesUpdated",onLivePricesUpdated);window.removeEventListener("forecastHistoryUpdated",onHistoryUpdated);clearInterval(timer);};
   },[collectorHoldings]);
+  const [historyRev, setHistoryRev] = useState(0);
+  useEffect(() => {
+    const on = () => setHistoryRev((n) => n + 1);
+    window.addEventListener("forecastHistoryUpdated", on);
+    return () => window.removeEventListener("forecastHistoryUpdated", on);
+  }, []);
   useEffect(() => {
     const on = (e) => { const ls = e?.detail; if (ls?.modelVersion === TREND_MODEL_VERSION) setLearnState(ls); };
     window.addEventListener("selfLearnUpdated", on);
@@ -6251,7 +6278,7 @@ function TrendRadarProvider({ holdings, children }) {
       }catch(e){}
     })();
     return()=>{dead=true;};
-  },[asOf]);
+  },[historyRev]);
 
   return <TrendRadarContext.Provider value={{ rows, asOf, instStatus, marginStatus, globalStatus, accuracy, closeLockAccuracy, baseline, learnState, tomorrowAccuracy, postCloseAccuracy, premarketAccuracy, marketRow, tomorrowMap, globalRow }}>{children}</TrendRadarContext.Provider>;
 }
@@ -9559,6 +9586,7 @@ function DailyPanel({ records, setRecords, prefill, form, setForm, autoFrom, set
   const remove = (id, label) => deleteWithUndo(setRecords, id, label);
   const sortedRecords = [...records].sort((a, b) => a.date.localeCompare(b.date));
   const reversed = [...sortedRecords].reverse();
+  const [rowLimit, rowsRef] = useRowWindow(reversed.length);
 
   // Monthly summary: for each month, compare the last record of that month
   // against the last record before it (i.e. the prior month's closing
@@ -9866,10 +9894,10 @@ function DailyPanel({ records, setRecords, prefill, form, setForm, autoFrom, set
 
 
       <FoldPanel title={M("History", "歷史紀錄")} foldKey="history" count={M(`${records.length}`, `${records.length} 筆`)} maxH="30rem">
-        <div className="space-y-2">
+        <div ref={rowsRef} className="space-y-2">
           {(() => {
             let lastMonth = null;
-            return reversed.map((r, i) => {
+            return reversed.slice(0, rowLimit).map((r, i) => {
               const total = r.twValue + r.usValue;
               const totalCost = (r.twCost || 0) + (r.usCost || 0);
               const prevRec = records[records.length - 2 - i];
@@ -10555,6 +10583,7 @@ function TradesPanel({ highlightId = null, onHighlightDone, trades, setTrades, h
         return t.symbol.toLowerCase().includes(q) || (h && h.name && h.name.toLowerCase().includes(q));
       })
     : sorted;
+  const [rowLimit, rowsRef] = useRowWindow(filtered.length, highlightId ? filtered.findIndex((t) => t.id === highlightId) : -1);
 
   // 篩選結果如果剛好只對到一檔股票，順便把這檔的買賣加總算出來，跟「持股進度」
   // 頁用的同一套公式（期初股數 + 買進 - 賣出）對一次，方便你核對股數卡在哪裡。
@@ -10655,8 +10684,8 @@ function TradesPanel({ highlightId = null, onHighlightDone, trades, setTrades, h
             ))}
           </div>
         )}
-        <div className="space-y-2 max-h-96 overflow-y-auto">
-          {filtered.map((t) => (
+        <div ref={rowsRef} className="space-y-2 max-h-96 overflow-y-auto">
+          {filtered.slice(0, rowLimit).map((t) => (
             <Row key={t.id} tradeId={t.id} flash={flashId === t.id} onDelete={() => remove(t.id, `${t.date} ${t.symbol}`)}>
               <div className="flex-1">
                 <div className="text-sm mono">

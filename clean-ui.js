@@ -7,7 +7,7 @@
   var SKIP = ".ai-panel-h .whitespace-pre-wrap, .chat-log, textarea, script, style, svg, option, input, .cl-dot, [contenteditable]";
   function dot(c) { var i = document.createElement("i"); i.className = "cl-dot " + c; i.setAttribute("aria-hidden", "true"); return i; }
   function fixText(node) {
-    var parent = node.parentElement; if (!parent || parent.closest(SKIP)) return;
+    var parent = node.parentElement; if (!parent || !LEAD.test(node.nodeValue) || parent.closest(SKIP)) return;
     var guard = 0;
     while (guard++ < 4) {
       var t = node.nodeValue, m = t && t.match(LEAD); if (!m) return;

@@ -15,7 +15,7 @@ const sharedKd=html.match(/const kdFromBars = [\s\S]*?\n};\nconst monthlyFromDai
 const baselineBlock=html.match(/\/\/ <baseline-compare>([\s\S]*?)\/\/ <\/baseline-compare>/)[1];
 const historyWriter=html.match(/\/\/ <forecast-history-writer>([\s\S]*?)\/\/ <\/forecast-history-writer>/)?.[1]||'';
 const RealDate=Date;
-async function mount(time,{blocked=false,lock=null,stale=false,empty=false,advanceFetch=false,disposeDuringSnapshot=false}={}){
+async function mount(time,{blocked=false,lock=null,history=null,stale=false,empty=false,advanceFetch=false,disposeDuringSnapshot=false}={}){
  const timers=[],events=new Map(),storage=new Map(),rows=[],markets=[];let cleanup;
  const fixed=new RealDate(time);
  const D=class extends RealDate{constructor(...args){super(...(args.length?args:[fixed.getTime()]));}static now(){return fixed.getTime();}};
@@ -23,6 +23,7 @@ async function mount(time,{blocked=false,lock=null,stale=false,empty=false,advan
  const q={price:101,prevClose:100,high:102,low:99,asOfDate:tick};
  storage.set('livePrices',{map:{2330:{...q,asOfDate:stale?'2026-10-06T01:00:00Z':tick}},marketIndex:{...q,asOfDate:stale?'2026-10-06T01:00:00Z':tick}});
  if(lock)storage.set('trendRadarTomorrowLock',lock);
+ if(history)storage.set('trendRadarHistory',history);
  const daily=Array.from({length:80},(_,i)=>({day:new RealDate(RealDate.UTC(2026,5,1+i)).toISOString().slice(0,10),open:100,high:102,low:98,close:100+Math.sin(i)}));
  let networkCalls=0;
  const never=new Promise(()=>{});
@@ -50,8 +51,9 @@ async function mount(time,{blocked=false,lock=null,stale=false,empty=false,advan
  cleanup=vm.runInContext('(function(){'+effectBody+'})()',c);
  // Let the initial calculation finish independently of slow jobs.
  for(let i=0;i<40;i++)await Promise.resolve();
- if(!blocked){for(let pass=0;pass<5;pass++){const todo=timers.splice(0);for(const fn of todo)fn();for(let i=0;i<50;i++)await Promise.resolve();}}
- return {storage,rows,markets,events,cleanup,networkCalls};
+ const flush=async()=>{for(let pass=0;pass<5;pass++){const todo=timers.splice(0);for(const fn of todo)fn();for(let i=0;i<50;i++)await Promise.resolve();}};
+ if(!blocked)await flush();
+ return {storage,rows,markets,events,cleanup,networkCalls,quoteRound:async price=>{const live=storage.get('livePrices');events.get('livePricesUpdated')({detail:{...live,map:{2330:{...live.map[2330],price}},at:fixed.getTime()}});await flush();}};
 }
 test('first prediction renders even when every slow endpoint is blocked',async()=>{
  const a=await mount('2026-10-06T02:00:00Z',{blocked:true});
@@ -112,5 +114,26 @@ test('quote freshness uses the clock after a fallback request completes',async()
 test('a disposed collector cannot restore its view after a delayed snapshot write',async()=>{
  const a=await mount('2026-10-06T02:00:00Z',{disposeDuringSnapshot:true});
  assert.equal(a.rows.length,0,'a cleared or replaced holding collection must not receive late state');
+ a.cleanup();
+});
+
+test('history is saved once per change instead of being rewritten on every quote round',async()=>{
+ const a=await mount('2026-10-06T05:25:00Z');
+ const saved=a.storage.get('trendRadarHistory'),drawn=a.rows.length;
+ assert.ok(saved.records.some(r=>r.phase==='closeLock'));
+ await a.quoteRound(101.5);await a.quoteRound(100.5);
+ assert.ok(a.rows.length>drawn,'quotes still refresh the view');
+ assert.equal(a.storage.get('trendRadarHistory'),saved,'unchanged history must not be written again');
+ a.cleanup();
+});
+
+test('the first round of a new day saves the history once so self-learning retrains on yesterday',async()=>{
+ const record={key:'2026-10-05|2330|morning',day:'2026-10-05',symbol:'2330',phase:'morning',probability:60,ts:'2026-10-05T01:05:00.000Z',actual:{pct:1,up:true,hit:true}};
+ const history={records:[record],at:'2026-10-05T06:00:00.000Z'};
+ const a=await mount('2026-10-06T04:00:00Z',{history});
+ const saved=a.storage.get('trendRadarHistory');
+ assert.notEqual(saved,history);assert.equal(saved.at.slice(0,10),'2026-10-06');assert.deepEqual(saved.records,[record]);
+ await a.quoteRound(101.5);
+ assert.equal(a.storage.get('trendRadarHistory'),saved);
  a.cleanup();
 });
