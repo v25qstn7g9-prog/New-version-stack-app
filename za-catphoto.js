@@ -332,7 +332,7 @@
       videoQueued = true;
       var v = document.createElement("script"); v.src = "/za-catvideo.js?v=1"; v.defer = true; document.body.appendChild(v);
     }
-    function loadPair(){var sc=document.createElement("script");sc.src="/za-catpair.js?v=8";sc.defer=true;sc.onload=function(){var life=document.createElement("script");life.src="/za-catlife.js?v=9";life.defer=true;life.onload=loadVideo;life.onerror=loadVideo;document.body.appendChild(life);};document.body.appendChild(sc);}
+    function loadPair(){var sc=document.createElement("script");sc.src="/za-catpair.js?v=8";sc.defer=true;sc.onload=function(){var life=document.createElement("script");life.src="/za-catlife.js?v=10";life.defer=true;life.onload=loadVideo;life.onerror=loadVideo;document.body.appendChild(life);};document.body.appendChild(sc);}
     var spaceScript=document.createElement("script");spaceScript.src="/za-catspace.js?v=3";spaceScript.defer=true;spaceScript.onload=loadPair;spaceScript.onerror=loadPair;document.body.appendChild(spaceScript);
   }
 })();

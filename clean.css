@@ -84,9 +84,9 @@ html.za-clean .rounded-full[style*="border"]:not(button){background:transparent!
    停用：平的灰色。 */
 html.za-clean button{box-shadow:none!important;text-shadow:none!important;transition:background-color 150ms ease,color 150ms ease,border-color 150ms ease,box-shadow 150ms ease,opacity 150ms ease}
 html.za-clean .live-refresh-btn{box-shadow:none!important}
-/* 主要按鈕（背景＝重點色）：實心；hover/active 深一階（深色亮一階） */
+/* 主要按鈕（背景＝重點色）：實心；hover/active 深一階（深色亮一階）。
+   [style*=] 只能寫在選擇器最後一段：拿來當祖先條件，滑動換頁每動一格瀏覽器都會重算整頁樣式。 */
 html.za-clean button[style*="background: var(--z-gold"]{background:var(--c-btn)!important;color:var(--c-btn-ink)!important;border-color:var(--c-btn)!important;border-radius:calc(var(--radius) - 2px)}
-html.za-clean button[style*="background: var(--z-gold"] *{color:inherit!important}
 html.za-clean button[style*="background: var(--z-gold"]:not(:disabled):hover{background:hsl(var(--brand-btn-hover))!important;border-color:hsl(var(--brand-btn-hover))!important;color:hsl(var(--brand-foreground))!important}
 html.za-clean button[style*="background: var(--z-gold"]:not(:disabled):active{background:hsl(var(--brand-btn-hover))!important;border-color:hsl(var(--brand-btn-hover))!important;color:hsl(var(--brand-foreground))!important;opacity:.92}
 /* 「暫時不能按」只用半透明表示的按鈕，跟真正停用的一樣：平的灰色 */

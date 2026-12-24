@@ -242,10 +242,10 @@ test('loader: reduced motion never requests za-catvideo.js (so no mp4 is fetched
   for (const reduced of [true, false]) {
     const h = harness({reduced});
     const space = h.nodes.find(n => n.tag === 'script' && /za-catspace/.test(n.src)); space.onload();
-    const lifeScript = h.nodes.find(n => n.tag === 'script' && /za-catlife\.js\?v=9/.test(n.src));
+    const lifeScript = h.nodes.find(n => n.tag === 'script' && /za-catlife\.js\?v=10/.test(n.src));
     assert.ok(!h.scripts().some(s => /catvideo/.test(s)), 'not before the pair/life scripts');
     h.nodes.find(n => /za-catpair\.js\?v=8/.test(n.src || '')).onload();
-    h.nodes.find(n => /za-catlife\.js\?v=9/.test(n.src || '')).onload();
+    h.nodes.find(n => /za-catlife\.js\?v=10/.test(n.src || '')).onload();
     assert.equal(h.scripts().some(s => /za-catvideo\.js\?v=1/.test(s)), !reduced, 'reduced=' + reduced);
     void lifeScript;
     if (reduced) { h.motion(false); assert.ok(h.scripts().some(s => /za-catvideo\.js/.test(s)), 'loaded later when reduced motion is switched off'); }
