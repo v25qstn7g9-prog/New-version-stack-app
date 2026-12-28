@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   INTRADAY_CRON, isRecordingWindow, buildMinuteBar, mergeBar, aggregateBars,
-  usablePrices, recordIntradayMinute, readIntradayBars, intradaySymbols, readIntradayHealth,
+  usablePrices, livePrices, recordIntradayMinute, readIntradayBars, intradaySymbols, readIntradayHealth,
   describeIntradayRun, noteIntradayRun, readIntradayStatus,
   mergeTrackedSymbols, resolveIntradaySymbols, MAX_TRACKED_SYMBOLS,
 } from '../functions/intraday.js';
@@ -27,7 +27,7 @@ function fakeKV() {
   };
 }
 
-const q = (price, asOfDate, extra = {}) => ({ price, asOfDate, isStale: false, ...extra });
+const q = (price, asOfDate, extra = {}) => ({ price, asOfDate, isStale: false, priceSource: 'last', ...extra });
 
 // ── 時間窗 ─────────────────────────────────────────────
 
@@ -198,6 +198,32 @@ test('recordIntradayMinute: when the holiday calendar cannot be read it still re
   assert.deepEqual(res.recorded, ['0056']);
 });
 
+test('recordIntradayMinute: Yahoo delayed and last-seen fallbacks leave the minute empty instead of making the bars jump', async () => {
+  const kv = fakeKV();
+  const env = { health_kv: kv, INTRADAY_SYMBOLS: 'TAIEX' };
+  // 2026-12-28 10:41～10:43 的實際順序：即時 38114.08 → Yahoo 37722.75 → 稍早看到的 38106.62
+  const run = (iso, price, priceSource) => recordIntradayMinute(env, {
+    now: at(iso), marketClosed: async () => false,
+    fetchQuotes: async () => ({ quotes: { TAIEX: q(price, iso, { priceSource }) } }),
+  });
+  await run('2026-12-28T02:41:05Z', 38114.08, 'last');
+  assert.deepEqual(await run('2026-12-28T02:42:05Z', 37722.75, 'yahoo'), { ok: true, skipped: 'no_fresh_quotes' });
+  assert.deepEqual(await run('2026-12-28T02:43:05Z', 38106.62, 'last-seen'), { ok: true, skipped: 'no_fresh_quotes' });
+  await run('2026-12-28T02:44:05Z', 38120, 'last');
+  const rows = JSON.parse(kv.data.get('intraday:2026-12-28')).bars.TAIEX;
+  assert.deepEqual(rows.map((r) => [r[0], r[4]]), [['10:41', 38114.08], ['10:44', 38120]]);
+  const res = await readIntradayBars(env, { symbols: ['TAIEX'], interval: 5 }, new Date('2026-12-28T02:45:00Z'));
+  assert.deepEqual(res.bars.TAIEX, [{ time: '10:40', open: 38114.08, high: 38120, low: 38114.08, close: 38120, samples: 2, minutes: 2 }]);
+});
+
+test('livePrices keeps only real TWSE trades; usablePrices still serves the Yahoo close to the daily record', () => {
+  const iso = '2026-10-01T04:13:28.000Z';
+  const data = { quotes: Object.fromEntries(['last', 'last-seen', 'yahoo', 'open', 'bid', 'ask'].map((src, i) => [String(1101 + i), q(10 + i, iso, { priceSource: src })])) };
+  assert.deepEqual(livePrices(data, '2026-10-01'), { 1101: 10 });
+  assert.equal(Object.keys(usablePrices(data, '2026-10-01')).length, 6);
+  assert.deepEqual(livePrices(null, '2026-10-01'), {});
+});
+
 // ── 讀取 ───────────────────────────────────────────────
 
 test('readIntradayBars: aggregates stored 1-minute bars, reports coverage and missing symbols', async () => {
@@ -307,10 +333,16 @@ test('noteIntradayRun writes on first run and on a change, but throttles repeats
   const refreshed = await readIntradayStatus(env);
   assert.equal(refreshed.since, '2026-10-02T01:00:00.000Z'); // 同一種結果的起點不變
   assert.equal(refreshed.lastAt, '2026-10-02T01:10:00.000Z');
-  await noteIntradayRun(env, { ok: true, recorded: ['0056'] }, new Date('2026-10-02T01:11:00Z'));
+  // 證交所時好時壞：有記到／沒記到每分鐘互換也不多寫，滿 10 分鐘才更新
+  const recorded = { ok: true, recorded: ['0056'] };
+  assert.deepEqual(await noteIntradayRun(env, recorded, new Date('2026-10-02T01:11:00Z')), { ok: true, wrote: false });
+  assert.deepEqual(await noteIntradayRun(env, skipped, new Date('2026-10-02T01:12:00Z')), { ok: true, wrote: false });
+  await noteIntradayRun(env, recorded, new Date('2026-10-02T01:20:00Z'));
   const changed = await readIntradayStatus(env);
   assert.equal(changed.kind, 'recorded');
-  assert.equal(changed.since, '2026-10-02T01:11:00.000Z');
+  assert.equal(changed.since, '2026-10-02T01:20:00.000Z');
+  // 真的出錯仍立刻寫
+  assert.deepEqual(await noteIntradayRun(env, { ok: false, error: 'boom' }, new Date('2026-10-02T01:21:00Z')), { ok: true, wrote: true });
   assert.equal(kv.puts.at(-1).opts.expirationTtl, 60 * 60 * 36);
 });
 

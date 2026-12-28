@@ -11,7 +11,7 @@ function fakeKV() {
   const data = new Map();
   return { data, get: async (k) => data.get(k) ?? null, put: async (k, v) => { data.set(k, v); } };
 }
-const tw = (price, volume, asOfDate = '2026-10-01T04:13:00.000Z', extra = {}) => ({ price, volume, asOfDate, isStale: false, source: 'TWSE', ...extra });
+const tw = (price, volume, asOfDate = '2026-10-01T04:13:00.000Z', extra = {}) => ({ price, volume, asOfDate, isStale: false, source: 'TWSE', priceSource: 'last', ...extra });
 const row = (t, c, cum) => [t, c, c, c, c, 1, 1, cum];
 
 test('buildMinuteBar stores cumulative volume only when it is a valid number', () => {
