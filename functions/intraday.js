@@ -15,6 +15,8 @@
  *   - 36 小時 TTL：只暫存「今天（以及盤後／隔天早上還看得到昨天）」，之後自動消失
  *
  * 只寫在盤中（台北 09:00–13:45、週一到週五）；休市日抓到的報價不是今天的，會被丟掉、不寫入。
+ * 只收證交所當下的成交價（priceSource "last"）。證交所讀不到時 /quote 會用 Yahoo 延遲價或稍早的價格頂著給畫面看，
+ * 那些寫進分 K 會讓走勢來回跳，所以那一分鐘就空著。
  */
 import { onRequestGet as quoteGet } from "./quote.js";
 import { marketClosed } from "./market-calendar.js";
@@ -273,6 +275,11 @@ export function usablePrices(data, today) {
   return out;
 }
 
+/** 分 K 只收證交所當下的成交價；usablePrices 另外給每日紀錄用，那邊仍接受 Yahoo 收盤價。 */
+export function livePrices(data, today) {
+  return Object.fromEntries(Object.entries(usablePrices(data, today)).filter(([sym]) => data.quotes[sym].priceSource === "last"));
+}
+
 // ── 寫入（cron 每分鐘呼叫一次）────────────────────────────────
 
 /**
@@ -332,7 +339,7 @@ export async function recordIntradayMinute(env, deps = {}) {
   let volumes = {};
   try {
     raw = await fetchQuotes(symbols);
-    const prices = usablePrices(raw, start.day);
+    const prices = livePrices(raw, start.day);
     for (const [sym, price] of Object.entries(prices)) if (samples[sym]) samples[sym].push(price);
     volumes = usableVolumes(raw, start.day);
   } catch {
@@ -462,6 +469,9 @@ export function describeIntradayRun(result) {
   return { kind: "unknown", detail: null };
 }
 
+// 證交所時好時壞時，這兩種結果會每分鐘互換，視為同一種，避免每次都寫 KV。
+const FLAPPING_KINDS = ["recorded", "skipped:no_fresh_quotes"];
+
 /**
  * 結果種類改變，或同一種結果超過 10 分鐘沒更新時才寫 KV（平常幾乎不增加寫入）。
  * 任何失敗都吞掉：心跳不能反過來拖垮分 K 記錄。
@@ -479,7 +489,8 @@ export async function noteIntradayRun(env, result, now = new Date()) {
     }
     const nowIso = now.toISOString();
     const same = prev && prev.kind === kind;
-    if (same && now.getTime() - Date.parse(prev.lastAt) < STATUS_REFRESH_MS) return { ok: true, wrote: false };
+    const flapping = prev && FLAPPING_KINDS.includes(prev.kind) && FLAPPING_KINDS.includes(kind);
+    if ((same || flapping) && now.getTime() - Date.parse(prev.lastAt) < STATUS_REFRESH_MS) return { ok: true, wrote: false };
     const doc = { v: 1, kind, detail, since: same ? prev.since : nowIso, lastAt: nowIso };
     await env.health_kv.put(STATUS_KEY, JSON.stringify(doc), { expirationTtl: TTL_SECONDS });
     return { ok: true, wrote: true };
