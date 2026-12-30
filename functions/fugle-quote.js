@@ -5,7 +5,8 @@
 
 const FUGLE_BASE = "https://api.fugle.tw/marketdata/v1.0/stock/intraday/quote/";
 export const FUGLE_CACHE_MS = 20 * 1000;
-export const FUGLE_MAX_PER_MINUTE = 45;
+// 免費方案每分鐘 60 次，跟 AI 模擬器共用同一把金鑰：這邊最多 20 次，模擬器最多 35 次，留 5 次餘裕。
+export const FUGLE_MAX_PER_MINUTE = 20;
 const FUGLE_BACKOFF_MS = 60 * 1000;
 
 const limiter = { windowStart: 0, count: 0, pausedUntil: 0 };

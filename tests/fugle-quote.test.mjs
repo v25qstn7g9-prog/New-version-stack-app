@@ -144,3 +144,11 @@ test('/quote without the owner token never calls Fugle and does not read the own
     globalThis.fetch = original.fetch; globalThis.caches = original.caches;
   }
 });
+
+test('front end sends the token on /quote only when the server already confirmed this device is the owner', async () => {
+  const fs = await import('node:fs');
+  const src = fs.readFileSync(new URL('../src/app.jsx', import.meta.url), 'utf8');
+  assert.match(src, /setQuoteOwnerToken\(isOwner \? zinfSyncToken : ""\)/);
+  const fn = src.slice(src.indexOf('async function fetchQuotesWithFallback'), src.indexOf('async function fetchQuotesWithFallback') + 900);
+  assert.match(fn, /ownerToken \? \{ headers: \{ authorization: "Bearer " \+ ownerToken \} \}/);
+});
