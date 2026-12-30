@@ -1365,6 +1365,70 @@ async function fetchQuotesWithFallback(symbols, forceRefresh = false, signal = u
   };
 }
 
+// 擁有者裝置盤中每 4 秒讀富果即時成交（/api/fast-quotes，伺服器端一條 WebSocket）。
+// 只改價格與時間；昨收、成交量等其他欄位仍來自 15 秒一輪的 /quote。家人裝置不跑這段。
+const FAST_TICK_MS = 4000;
+const quoteTimeMs = (v) => (v instanceof Date ? v.getTime() : Date.parse(v || "")) || 0;
+
+function applyFastTicks(map, marketIndex, data) {
+  let changed = false;
+  const next = { ...(map || {}) };
+  Object.entries(data?.quotes || {}).forEach(([sym, q]) => {
+    const cur = next[sym], price = Number(q?.price), time = Number(q?.time);
+    if (!cur || !(price > 0) || !(time > quoteTimeMs(cur.asOfDate))) return;
+    next[sym] = { ...cur, price, asOfDate: new Date(time).toISOString(), isStale: false, fastTick: true };
+    changed = true;
+  });
+  let index = marketIndex;
+  const ip = Number(data?.index?.price), it = Number(data?.index?.time);
+  if (index && ip > 0 && it > quoteTimeMs(index.asOfDate)) {
+    index = { ...index, price: ip, asOfDate: new Date(it).toISOString(), isStale: false, fastTick: true };
+    changed = true;
+  }
+  return { map: next, marketIndex: index, changed };
+}
+
+// 15 秒一輪的報價比手上的富果成交舊時，保留富果的價格，價格才不會倒退回幾秒前。
+function keepNewerFastTick(fresh, prev) {
+  if (!fresh || !prev?.fastTick) return fresh;
+  const pt = quoteTimeMs(prev.asOfDate), ft = quoteTimeMs(fresh.asOfDate);
+  if (!pt || ft >= pt || taipeiDateKey(new Date(pt)) !== taipeiDateKey(new Date(ft || Date.now()))) return fresh;
+  return { ...fresh, price: prev.price, asOfDate: prev.asOfDate, isStale: false, fastTick: true };
+}
+
+function useOwnerFastTicks(holdings, ownerToken, enabled) {
+  const holdingsRef = useRef(holdings);
+  holdingsRef.current = holdings;
+  useEffect(() => {
+    if (!enabled || !ownerToken) return;
+    let cancelled = false, busy = false;
+    const tick = async () => {
+      if (busy || document.visibilityState === "hidden" || !isTwseTradingHours() || isMarketClosedToday()) return;
+      // 富果免費方案一條連線最多 5 個訂閱：4 檔持股＋加權指數；其餘持股照舊 15 秒更新。
+      const symbols = holdingsRef.current.filter((h) => Number(h.current || 0) > 0 && h.symbol && isTaiwanSymbol(h.symbol)).map((h) => h.symbol).slice(0, 4);
+      if (!symbols.length) return;
+      busy = true;
+      try {
+        const res = await fetchWithTimeout(`/api/fast-quotes?symbols=${encodeURIComponent(symbols.join(","))}`, { cache: "no-store", headers: { authorization: "Bearer " + ownerToken } }, 3500);
+        if (!res.ok) return;
+        const data = await res.json();
+        const cached = (await loadKey("livePrices", null)) || {};
+        const { map, marketIndex, changed } = applyFastTicks(cached.map, cached.marketIndex || null, data);
+        if (cancelled || !changed) return;
+        await saveKey("livePrices", { ...cached, map, marketIndex });
+        if (!cancelled) window.dispatchEvent(new CustomEvent("livePricesUpdated", { detail: { map, marketIndex, failedSymbols: cached.failedSymbols || [], at: Date.now(), fastTick: true } }));
+      } catch (e) {
+        // 這一輪沒拿到就等下一輪；15 秒一輪的 /quote 照常運作。
+      } finally {
+        busy = false;
+      }
+    };
+    tick();
+    const timer = setInterval(tick, FAST_TICK_MS);
+    return () => { cancelled = true; clearInterval(timer); };
+  }, [enabled, ownerToken]);
+}
+
 // 總覽不在畫面上時，盤中每 15 秒更新台股持股報價：寫回同一份 livePrices 快取並廣播
 // livePricesUpdated，持股頁與資產合計照原本的方式接收。收盤校準與盤中走勢紀錄仍由總覽負責。
 function useBackgroundTwQuotes(holdings, enabled) {
@@ -1386,8 +1450,8 @@ function useBackgroundTwQuotes(holdings, enabled) {
         if (cancelled) return;
         const at = fetchedAt || new Date().toISOString();
         const map = { ...(cached.map || {}) };
-        symbols.forEach((s) => { if (quotes?.[s]) map[s] = { ...quotes[s], fetchedAt: at }; });
-        const marketIndex = quotes?.TAIEX ? { ...quotes.TAIEX, fetchedAt: at } : (cached.marketIndex || null);
+        symbols.forEach((s) => { if (quotes?.[s]) map[s] = keepNewerFastTick({ ...quotes[s], fetchedAt: at }, cached.map?.[s]); });
+        const marketIndex = quotes?.TAIEX ? keepNewerFastTick({ ...quotes.TAIEX, fetchedAt: at }, cached.marketIndex) : (cached.marketIndex || null);
         await saveKey("livePrices", { ...cached, map, marketIndex, at, failedSymbols });
         if (!cancelled) window.dispatchEvent(new CustomEvent("livePricesUpdated", { detail: { map, marketIndex, failedSymbols, at: Date.now() } }));
       } catch (e) {
@@ -2872,6 +2936,7 @@ function AssetTracker() {
   // 即時報價面板只掛在「總覽」；換到其他分頁時由背景每 15 秒補抓，持股頁的價格與市值才會跟著更新。
   const dashboardMounted = tab === "dashboard" || transitionState?.from === "dashboard" || transitionState?.to === "dashboard";
   useBackgroundTwQuotes(holdingsWithShares, ready && !dashboardMounted);
+  useOwnerFastTicks(holdingsWithShares, zinfSyncToken, ready && isOwner);
 
   // Milestone celebration: show a one-time toast the first time total assets
   // cross 50% / 80% / 100% of the goal. celebratedMilestones is persisted so
@@ -4023,6 +4088,24 @@ function LivePricePanel({ onGoHoldings, holdings, usLive, ledger, onFillDailyTw,
   const [marketCalendarReady, setMarketCalendarReady] = useState(false);
   const dayKey = useTaipeiDayKey();
   const liveRef = useRef({});
+  const marketIndexRef = useRef(null);
+  useEffect(() => { marketIndexRef.current = marketIndex; }, [marketIndex]);
+  // 擁有者裝置每 4 秒的富果成交（useOwnerFastTicks）直接套到畫面上的價格。
+  useEffect(() => {
+    const onFast = (e) => {
+      if (!e?.detail?.fastTick) return;
+      const next = { ...liveRef.current };
+      let changed = false;
+      Object.entries(e.detail.map || {}).forEach(([sym, q]) => {
+        if (q?.fastTick && next[sym] && quoteTimeMs(q.asOfDate) > quoteTimeMs(next[sym].asOfDate)) { next[sym] = { ...next[sym], price: q.price, asOfDate: new Date(q.asOfDate), isStale: false, fastTick: true }; changed = true; }
+      });
+      if (changed) { liveRef.current = next; setLive(next); }
+      const mi = e.detail.marketIndex;
+      if (mi?.fastTick) setMarketIndex((prev) => prev && quoteTimeMs(mi.asOfDate) > quoteTimeMs(prev.asOfDate) ? { ...prev, price: mi.price, asOfDate: new Date(mi.asOfDate), isStale: false, fastTick: true } : prev);
+    };
+    window.addEventListener("livePricesUpdated", onFast);
+    return () => window.removeEventListener("livePricesUpdated", onFast);
+  }, []);
   const isFetchingRef = useRef(false);
   const lastFetchAtRef = useRef(0);
   const lastCompleteQuoteAtRef = useRef(0);
@@ -4142,7 +4225,7 @@ function LivePricePanel({ onGoHoldings, holdings, usLive, ledger, onFillDailyTw,
     const allMissing = quoteResult?.missing || requestSymbols.filter((s) => !quotes || !quotes[s]);
     // 大盤抓不到不能影響「持股報價是否完整」與每日紀錄寫入。
     const failed = allMissing.filter((s) => s !== "TAIEX");
-    const freshIndex = quotes?.TAIEX || null;
+    const freshIndex = quotes?.TAIEX ? keepNewerFastTick(quotes.TAIEX, marketIndexRef.current) : null;
     const now = new Date();
     const quoteAt = Number.isFinite(Date.parse(quoteResult?.fetchedAt || '')) ? new Date(quoteResult.fetchedAt) : now;
     const completeAt = twQuotesCompleteAt(quotes, requestSymbols, quoteAt.toISOString());
@@ -4156,7 +4239,7 @@ function LivePricePanel({ onGoHoldings, holdings, usLive, ledger, onFillDailyTw,
     targets.forEach((h) => {
       if (quotes && quotes[h.symbol]) {
         // Preserve the server's acquisition time, including cache hits.
-        mergedMap[h.symbol] = { ...quotes[h.symbol], fetchedAt: quoteAt.toISOString() };
+        mergedMap[h.symbol] = keepNewerFastTick({ ...quotes[h.symbol], fetchedAt: quoteAt.toISOString() }, liveRef.current[h.symbol]);
       } else if (liveRef.current[h.symbol]) {
         // Carry over the old entry as-is, fetchedAt included — so the UI
         // can tell "this is what we showed last time" from "this just came in".
@@ -6201,6 +6284,7 @@ function TrendRadarProvider({ holdings, children }) {
     let liveSyncTimer=null;
     const onLivePricesUpdated=(ev)=>{
       const d=ev?.detail||{};
+      if(d.fastTick)return; // 4 秒的富果更新不進這裡的短線紀錄，維持原本 15 秒一筆
       latestLive={...d,at:new Date(Number(d.at)||Date.now()).toISOString()};
       const quotes={},sourceTimes={};
       Object.entries(d.map||{}).forEach(([sym,q])=>{const px=Number(q?.price);if(px>0&&F.quoteFresh(q,new Date())){quotes[sym]=px;sourceTimes[sym]=Date.parse(q.asOfDate);}});
