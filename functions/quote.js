@@ -19,6 +19,8 @@
  *    overnight leading signal ahead of the next TWSE session.
  */
 
+import { fillFromFugle, fugleEnabledFor } from "./fugle-quote.js";
+
 const SYMBOL_PATTERN = /^[0-9]{4,6}[A-Z]?$/;
 const US_SYMBOL_PATTERN = /^[A-Z][A-Z0-9.-]{0,9}$/;
 const QUOTE_VERSION = "4.7-quote-schedule-7-closing-sync";
@@ -71,13 +73,15 @@ function isManualForceRefresh(url) {
   return String(url.searchParams.get("force") || "").toLowerCase() === "1";
 }
 
-function quoteCacheKey(symbols, day) {
+// variant 讓擁有者（含富果備援）的回應跟家人的分開快取，家人不會拿到富果價。
+function quoteCacheKey(symbols, day, variant = "") {
   const keySymbols = Array.isArray(symbols) ? [...new Set(symbols)].sort().join(",") : "";
-  return keySymbols ? `https://quote-cache.local/response/${QUOTE_VERSION}/${day}/${encodeURIComponent(keySymbols)}` : null;
+  const v = variant ? `${variant}/` : "";
+  return keySymbols ? `https://quote-cache.local/response/${QUOTE_VERSION}/${v}${day}/${encodeURIComponent(keySymbols)}` : null;
 }
 
-async function readQuoteResponseCache(symbols, day) {
-  const key = quoteCacheKey(symbols, day);
+async function readQuoteResponseCache(symbols, day, variant = "") {
+  const key = quoteCacheKey(symbols, day, variant);
   if (!key) return null;
   try {
     const hit = await caches.default.match(new Request(key));
@@ -88,8 +92,8 @@ async function readQuoteResponseCache(symbols, day) {
   }
 }
 
-async function writeQuoteResponseCache(symbols, day, payload) {
-  const key = quoteCacheKey(symbols, day);
+async function writeQuoteResponseCache(symbols, day, payload, variant = "") {
+  const key = quoteCacheKey(symbols, day, variant);
   if (!key || !payload || typeof payload !== "object") return;
   try {
     await caches.default.put(
@@ -702,7 +706,9 @@ export async function onRequestGet(context) {
     const liveAfterTwClose = symbols.some((s) => isUsEquitySymbol(s) || isGlobalSymbol(s));
     const autoStopped = shouldAutoStopQuoteRequests() && !liveAfterTwClose;
 
-    const cachedQuick = await readQuoteResponseCache(symbols, day);
+    const useFugle = fugleEnabledFor(context.request, context.env);
+    const cacheVariant = useFugle ? "fugle" : "";
+    const cachedQuick = await readQuoteResponseCache(symbols, day, cacheVariant);
     const cachedAt = Date.parse(cachedQuick?.fetchedAt || '');
     const cacheAge = Date.now() - cachedAt;
     const cacheTtl = autoStopped ? POST_CLOSE_CACHE_MS : QUOTE_REFRESH_INTERVAL_MS;
@@ -734,6 +740,7 @@ export async function onRequestGet(context) {
     }
     await fillTwseFromLastTrades(quotes, day);
     if (twseError) await fillWhenTwseDown(quotes, twseSymbols, day);
+    if (useFugle && twseSymbols.length) await fillFromFugle(quotes, twseSymbols, context.env, day);
 
     for (const sym of symbols) {
       if (quotes[sym] && Number.isFinite(quotes[sym].prevClose)) continue;
@@ -852,7 +859,7 @@ export async function onRequestGet(context) {
       warnings: errors.map((e) => String(e).startsWith("Yahoo") ? "Yahoo 報價來源暫時失敗" : "TWSE 報價來源暫時失敗"),
     };
 
-    await writeQuoteResponseCache(symbols, day, payload);
+    await writeQuoteResponseCache(symbols, day, payload, cacheVariant);
     if (twseSymbols.length) {
       const nonLast = twseSymbols.filter((sym) => quotes[sym]?.priceSource !== "last");
       const work = recordQuoteDiag(context.env, {

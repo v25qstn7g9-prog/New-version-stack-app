@@ -1333,11 +1333,18 @@ function assetAiLearningHint(profile){
   ].join("\n");
 }
 
+// 只有擁有者裝置會設：/quote 看到擁有者 token 才會在證交所沒給成交價時改用富果；家人裝置不帶，報價流程不變。
+let quoteOwnerToken = "";
+function setQuoteOwnerToken(token) { quoteOwnerToken = token || ""; }
+
 async function fetchQuotesWithFallback(symbols, forceRefresh = false, signal = undefined) {
   if (!Array.isArray(symbols) || !symbols.length) return { quotes: {}, missing: [], complete: true };
   const unique = [...new Set(symbols.map((s) => String(s).trim().toUpperCase()).filter(Boolean))];
   const url = `/quote?symbols=${encodeURIComponent(unique.join(","))}&force=${forceRefresh ? "1" : "0"}&_ts=${Date.now()}`;
-  const res = await fetchWithTimeout(url, signal ? { cache: "no-store", signal } : { cache: "no-store" }, 9000);
+  // typeof：幾個測試會把這個函式單獨抽出來執行，那時沒有模組變數。
+  const ownerToken = typeof quoteOwnerToken === "string" ? quoteOwnerToken : "";
+  const init = { cache: "no-store", ...(signal ? { signal } : {}), ...(ownerToken ? { headers: { authorization: "Bearer " + ownerToken } } : {}) };
+  const res = await fetchWithTimeout(url, init, 9000);
   let data = null;
   try {
     data = await res.json();
@@ -2260,6 +2267,8 @@ function AssetTracker() {
     })();
     return () => { cancelled = true; };
   }, [ready, zinfSyncToken]);
+
+  useEffect(() => { setQuoteOwnerToken(isOwner ? zinfSyncToken : ""); }, [isOwner, zinfSyncToken]);
 
   // Owner-only anonymous usage statistics. No names, holdings or raw IPs are stored.
   useEffect(() => {
