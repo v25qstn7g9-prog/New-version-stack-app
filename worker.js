@@ -70,6 +70,9 @@ import { onRequestGet as newsHandler } from "./functions/news.js";
 import { onRequestPost as askHandler } from "./functions/ask.js";
 // 呼叫 Claude 固定走美國出口（Durable Object 類別要從主程式匯出，Cloudflare 才找得到）
 export { ClaudeRelay } from "./functions/claude-relay.js";
+// 擁有者裝置盤中每幾秒的富果即時成交（一條 WebSocket 由 Durable Object 撐住）
+export { FugleStream } from "./functions/fugle-stream.js";
+import { onRequestFastQuotes } from "./functions/fugle-stream.js";
 import { onRequestGet as ownerModelGet, onRequestPost as ownerModelPost } from "./functions/owner-model.js";
 import { onRequestGet as dividendScheduleHandler } from "./functions/dividend-schedule.js";
 import { onRequestGet as dailyHistoryHandler } from "./functions/daily-history.js";
@@ -138,6 +141,7 @@ const API_METHODS = new Map([
   ["/api/portfolio-risk", ["GET"]],
   ["/api/auto-daily", ["GET"]],
   ["/api/owner-status", ["GET"]],
+  ["/api/fast-quotes", ["GET"]],
   ["/api/system-stats", ["GET"]],
   ["/api/owner-model", ["GET", "POST"]],
   ["/api/closes", ["GET"]],
@@ -217,6 +221,8 @@ export default {
       // 只回傳布林值；Secret 本身永遠不送到瀏覽器。
       return apiJson({ ok: true, owner: Boolean(supplied && owner && constantTimeEqual(supplied, owner)) });
     }
+
+    if (url.pathname === "/api/fast-quotes" && request.method === "GET") return onRequestFastQuotes({ request, env });
 
     if (url.pathname === "/api/owner-model" && request.method === "GET") return ownerModelGet({ request, env });
     if (url.pathname === "/api/owner-model" && request.method === "POST") return ownerModelPost({ request, env });
