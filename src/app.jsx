@@ -1412,6 +1412,8 @@ function useOwnerFastTicks(holdings, ownerToken, enabled) {
         const res = await fetchWithTimeout(`/api/fast-quotes?symbols=${encodeURIComponent(symbols.join(","))}`, { cache: "no-store", headers: { authorization: "Bearer " + ownerToken } }, 2500);
         if (!res.ok) return;
         const data = await res.json();
+        // 富果連線正常就讓狀態列顯示「每 3 秒」，即使這一輪價格沒變。
+        if (data?.stream === "connected") window.dispatchEvent(new CustomEvent("fastTicksAlive"));
         const cached = (await loadKey("livePrices", null)) || {};
         const { map, marketIndex, changed } = applyFastTicks(cached.map, cached.marketIndex || null, data);
         if (cancelled || !changed) return;
@@ -4105,8 +4107,10 @@ function LivePricePanel({ onGoHoldings, holdings, usLive, ledger, onFillDailyTw,
       const mi = e.detail.marketIndex;
       if (mi?.fastTick) setMarketIndex((prev) => prev && quoteTimeMs(mi.asOfDate) > quoteTimeMs(prev.asOfDate) ? { ...prev, price: mi.price, asOfDate: new Date(mi.asOfDate), isStale: false, fastTick: true } : prev);
     };
+    const onAlive = () => setFastAt(Date.now());
     window.addEventListener("livePricesUpdated", onFast);
-    return () => window.removeEventListener("livePricesUpdated", onFast);
+    window.addEventListener("fastTicksAlive", onAlive);
+    return () => { window.removeEventListener("livePricesUpdated", onFast); window.removeEventListener("fastTicksAlive", onAlive); };
   }, []);
   const isFetchingRef = useRef(false);
   const lastFetchAtRef = useRef(0);

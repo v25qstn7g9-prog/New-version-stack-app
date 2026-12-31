@@ -226,4 +226,7 @@ test('front end: fast ticks run only on the owner device and skip the 15-second 
   assert.match(src, /useOwnerFastTicks\(holdingsWithShares, zinfSyncToken, ready && isOwner\)/);
   assert.match(src, /if\(d\.fastTick\)return;/);
   assert.match(src, /const FAST_TICK_MS = 3000;/);
+  // 狀態列的「每 3 秒」只在富果連線真的回 connected 時出現
+  assert.match(src, /data\?\.stream === "connected"\) window\.dispatchEvent\(new CustomEvent\("fastTicksAlive"\)\)/);
+  assert.match(src, /window\.addEventListener\("fastTicksAlive", onAlive\)/);
 });
