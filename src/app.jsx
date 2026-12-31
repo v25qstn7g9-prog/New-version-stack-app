@@ -1365,9 +1365,9 @@ async function fetchQuotesWithFallback(symbols, forceRefresh = false, signal = u
   };
 }
 
-// 擁有者裝置盤中每 4 秒讀富果即時成交（/api/fast-quotes，伺服器端一條 WebSocket）。
+// 擁有者裝置盤中每 3 秒讀富果即時成交（/api/fast-quotes，伺服器端一條 WebSocket）。
 // 只改價格與時間；昨收、成交量等其他欄位仍來自 15 秒一輪的 /quote。家人裝置不跑這段。
-const FAST_TICK_MS = 4000;
+const FAST_TICK_MS = 3000;
 const quoteTimeMs = (v) => (v instanceof Date ? v.getTime() : Date.parse(v || "")) || 0;
 
 function applyFastTicks(map, marketIndex, data) {
@@ -1409,9 +1409,11 @@ function useOwnerFastTicks(holdings, ownerToken, enabled) {
       if (!symbols.length) return;
       busy = true;
       try {
-        const res = await fetchWithTimeout(`/api/fast-quotes?symbols=${encodeURIComponent(symbols.join(","))}`, { cache: "no-store", headers: { authorization: "Bearer " + ownerToken } }, 3500);
+        const res = await fetchWithTimeout(`/api/fast-quotes?symbols=${encodeURIComponent(symbols.join(","))}`, { cache: "no-store", headers: { authorization: "Bearer " + ownerToken } }, 2500);
         if (!res.ok) return;
         const data = await res.json();
+        // 富果連線正常就讓狀態列顯示「每 3 秒」，即使這一輪價格沒變。
+        if (data?.stream === "connected") window.dispatchEvent(new CustomEvent("fastTicksAlive"));
         const cached = (await loadKey("livePrices", null)) || {};
         const { map, marketIndex, changed } = applyFastTicks(cached.map, cached.marketIndex || null, data);
         if (cancelled || !changed) return;
@@ -4090,10 +4092,12 @@ function LivePricePanel({ onGoHoldings, holdings, usLive, ledger, onFillDailyTw,
   const liveRef = useRef({});
   const marketIndexRef = useRef(null);
   useEffect(() => { marketIndexRef.current = marketIndex; }, [marketIndex]);
-  // 擁有者裝置每 4 秒的富果成交（useOwnerFastTicks）直接套到畫面上的價格。
+  // 擁有者裝置每 3 秒的富果成交（useOwnerFastTicks）直接套到畫面上的價格。
+  const [fastAt, setFastAt] = useState(0);
   useEffect(() => {
     const onFast = (e) => {
       if (!e?.detail?.fastTick) return;
+      setFastAt(Date.now());
       const next = { ...liveRef.current };
       let changed = false;
       Object.entries(e.detail.map || {}).forEach(([sym, q]) => {
@@ -4103,8 +4107,10 @@ function LivePricePanel({ onGoHoldings, holdings, usLive, ledger, onFillDailyTw,
       const mi = e.detail.marketIndex;
       if (mi?.fastTick) setMarketIndex((prev) => prev && quoteTimeMs(mi.asOfDate) > quoteTimeMs(prev.asOfDate) ? { ...prev, price: mi.price, asOfDate: new Date(mi.asOfDate), isStale: false, fastTick: true } : prev);
     };
+    const onAlive = () => setFastAt(Date.now());
     window.addEventListener("livePricesUpdated", onFast);
-    return () => window.removeEventListener("livePricesUpdated", onFast);
+    window.addEventListener("fastTicksAlive", onAlive);
+    return () => { window.removeEventListener("livePricesUpdated", onFast); window.removeEventListener("fastTicksAlive", onAlive); };
   }, []);
   const isFetchingRef = useRef(false);
   const lastFetchAtRef = useRef(0);
@@ -4541,7 +4547,7 @@ function LivePricePanel({ onGoHoldings, holdings, usLive, ledger, onFillDailyTw,
               {marketClosedNow && <span className="live-closed-note">{UI_SHOW_ENGLISH
                 ? `${todayClosure?.name || "Market holiday"} · Taiwan market closed, auto refresh paused${staleOne ? ` · showing ${staleOne.asOfDate.getMonth() + 1}/${staleOne.asOfDate.getDate()} close` : ""}`
                 : `${todayClosure?.name || "今日休市"}・台股休市，已停止自動更新${staleOne ? `・顯示 ${staleOne.asOfDate.getMonth() + 1}/${staleOne.asOfDate.getDate()} 收盤價` : ""}`}</span>}
-              {!marketClosedNow && <span>{UI_SHOW_ENGLISH ? "TW: 15s when open" : "台股開盤每 15 秒"}</span>}
+              {!marketClosedNow && <span>{Date.now() - fastAt < 30000 ? (UI_SHOW_ENGLISH ? "TW: 3s when open" : "台股開盤每 3 秒") : (UI_SHOW_ENGLISH ? "TW: 15s when open" : "台股開盤每 15 秒")}</span>}
               {activeHoldings.some((h) => !isTaiwanSymbol(h.symbol)) && <span>{UI_SHOW_ENGLISH ? " · US: 30s when open" : "・美股開盤每 30 秒"}</span>}
               {liveAt && <span>・{liveAt.toLocaleTimeString("zh-TW", { hour12: false })}</span>}
               {liveStatus === "error" && <span>・{UI_SHOW_ENGLISH ? "TW quote unavailable" : "台股報價暫時失敗"}</span>}
@@ -6284,7 +6290,7 @@ function TrendRadarProvider({ holdings, children }) {
     let liveSyncTimer=null;
     const onLivePricesUpdated=(ev)=>{
       const d=ev?.detail||{};
-      if(d.fastTick)return; // 4 秒的富果更新不進這裡的短線紀錄，維持原本 15 秒一筆
+      if(d.fastTick)return; // 3 秒的富果更新不進這裡的短線紀錄，維持原本 15 秒一筆
       latestLive={...d,at:new Date(Number(d.at)||Date.now()).toISOString()};
       const quotes={},sourceTimes={};
       Object.entries(d.map||{}).forEach(([sym,q])=>{const px=Number(q?.price);if(px>0&&F.quoteFresh(q,new Date())){quotes[sym]=px;sourceTimes[sym]=Date.parse(q.asOfDate);}});

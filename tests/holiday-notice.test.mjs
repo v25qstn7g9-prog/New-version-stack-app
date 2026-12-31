@@ -10,5 +10,5 @@ test('live quotes show a market-holiday notice (weekend / national holiday / mak
   assert.match(html, /live-status-line text-\[11px\] \$\{marketClosedNow \? "is-closed" : ""\}/);
   assert.match(html, /marketClosedNow && <span className="live-closed-note">/);
   assert.match(html, /\$\{todayClosure\?\.name \|\| "今日休市"\}・台股休市，已停止自動更新/);
-  assert.match(html, /!marketClosedNow && <span>\{UI_SHOW_ENGLISH \? "TW: 15s when open" : "台股開盤每 15 秒"\}<\/span>/);
+  assert.match(html, /!marketClosedNow && <span>\{Date\.now\(\) - fastAt < 30000 \? \(UI_SHOW_ENGLISH \? "TW: 3s when open" : "台股開盤每 3 秒"\) : \(UI_SHOW_ENGLISH \? "TW: 15s when open" : "台股開盤每 15 秒"\)\}<\/span>/);
 });
