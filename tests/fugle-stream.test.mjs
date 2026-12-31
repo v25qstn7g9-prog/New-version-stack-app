@@ -225,5 +225,5 @@ test('front end: the 15-second quote keeps the newer fast price, but wins when i
 test('front end: fast ticks run only on the owner device and skip the 15-second radar tape', () => {
   assert.match(src, /useOwnerFastTicks\(holdingsWithShares, zinfSyncToken, ready && isOwner\)/);
   assert.match(src, /if\(d\.fastTick\)return;/);
-  assert.match(src, /const FAST_TICK_MS = 4000;/);
+  assert.match(src, /const FAST_TICK_MS = 3000;/);
 });
