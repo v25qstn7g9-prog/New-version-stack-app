@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="zh-Hant">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>今天視圖 · 持股與訓練</title>
+<style>
+* { box-sizing:border-box }
+body { margin:0; background:#e8ecf6; color:#162139; font:14px -apple-system,BlinkMacSystemFont,"PingFang TC",sans-serif; font-variant-numeric:tabular-nums }
+main { width:min(92%,360px); margin:32px auto }
+h1 { font-size:24px; margin:0 }
+p, h2 { color:#59657a; font-size:13px; margin:6px 0 }
+h2 { margin:24px 0 8px 4px }
+article {
+  --muted:#59657a; --rule:#dce2ef; --accent:#5846bc; --warn:#935000;
+  background:#fafbff; border-radius:23px; box-shadow:0 6px 18px #23315512;
+  padding:13px 14px 10px; height:clamp(148px,42vw,164px);
+  display:grid; grid-template-columns:49% 51%; grid-template-rows:100px auto;
+  white-space:nowrap; line-height:1.25
+}
+.dark { background:#151924; color:#f4f6ff; --muted:#adb8cf; --rule:#343d51; --accent:#b7abff; --warn:#ffca78 }
+section + section { border-left:1px solid var(--rule); padding-left:12px }
+header, small, footer { color:var(--muted); font-size:12px }
+header { font-weight:600 }
+strong { display:flex; align-items:center; height:30px; margin:3px 0 8px; font-size:clamp(17px,5vw,20px); letter-spacing:-.5px }
+section + section strong { color:var(--accent); font-size:26px }
+b { display:block; font-size:16px; margin-top:2px }
+.up { color:#c52c3d }
+.down { color:#57daa4 }
+i { font-style:normal; font-weight:700 }
+em { font-size:10px; margin-left:4px; letter-spacing:0 }
+em, span { font-style:normal; font-weight:600; color:var(--warn) }
+.partial { font-size:clamp(12px,3.8vw,16px) }
+footer { grid-column:1/-1; align-self:end; display:flex; justify-content:space-between; font-size:11px }
+@media(max-width:360px) { b { font-size:14px } article { padding-inline:10px } }
+</style>
+<main>
+<h1>持股與訓練</h1>
+<p>iPhone 今天視圖 · 中尺寸 · 範例資料</p>
+<h2>淺色 · 完整報價</h2>
+<article>
+  <section><header>持股總市值</header><strong>NT$ 1,234,567</strong>
+    <div class="up"><small>今日</small> <i>+NT$ 12,345</i><b>+1.01%</b></div>
+  </section>
+  <section><header>WHOOP 恢復</header><strong>72%</strong><small>今日訓練</small><b>力量訓練</b></section>
+  <footer>更新 09:41</footer>
+</article>
+<h2>深色 · 部分報價與待確認安排</h2>
+<article class="dark">
+  <section><header>持股總市值</header><strong class="partial">NT$ 1,208,800<em>部分報價</em></strong>
+    <div class="down"><small>今日</small> <i>−NT$ 8,200</i><b>−0.67%</b></div>
+  </section>
+  <section><header>WHOOP 恢復</header><strong>64%</strong><small>今日訓練</small><b>今日安排待確認</b></section>
+  <footer>更新 13:30</footer>
+</article>
+<h2>離線 · 僅持股有快取</h2>
+<article>
+  <section><header>持股總市值</header><strong>NT$ 1,234,567</strong>
+    <small>今日</small> <i>NT$ 0</i><b>0.00%</b>
+  </section>
+  <section><header>WHOOP 恢復</header><strong>—</strong><span>讀取失敗</span></section>
+  <footer>更新 08:15<span>持股舊資料</span></footer>
+</article>
+</main>
+</html>
