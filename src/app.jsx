@@ -14983,6 +14983,37 @@ function TabBar({ tabs = TABS, tab, setTab, rootRef, showEnglish }) {
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
   }, [moreOpen]);
+  // iPhone 主畫面 App 從別的 App 切回來時，WebKit 有時沿用切走前的視窗高度（例如鍵盤還開著時），
+  // 底部固定列就停在畫面中間，要捲一下才回去。切回來時讓它重新排版：當下、下一個畫面、
+  // 再等視窗尺寸回報正確後各一次。切走時收起輸入框的鍵盤，回來時就不會沿用鍵盤高度。
+  useEffect(() => {
+    const timers = [];
+    const relayout = () => {
+      const bar = rootRef?.current;
+      if (!bar) return;
+      bar.style.display = "none";
+      void bar.offsetHeight;
+      bar.style.display = "";
+      window.scrollTo(window.scrollX, window.scrollY);
+    };
+    const onResume = () => {
+      if (document.visibilityState === "hidden") {
+        const el = document.activeElement;
+        if (el && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName)) el.blur();
+        return;
+      }
+      relayout();
+      requestAnimationFrame(relayout);
+      timers.push(setTimeout(relayout, 350), setTimeout(relayout, 1000));
+    };
+    document.addEventListener("visibilitychange", onResume);
+    window.addEventListener("pageshow", onResume);
+    return () => {
+      timers.forEach(clearTimeout);
+      document.removeEventListener("visibilitychange", onResume);
+      window.removeEventListener("pageshow", onResume);
+    };
+  }, [rootRef]);
   const pick = (id) => { setMoreOpen(false); setTab(id); };
   const tabInner = (Icon, shown) => (<>
     <span className="flex items-center justify-center rounded-full"
